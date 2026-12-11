@@ -6,7 +6,7 @@ Builds SolsticeSetup.exe: one program that installs or updates Project Solstice 
 Builds the launcher and the console check, packages the release with New-SolsticeRelease.ps1 (the runtime DLL
 must already be built), and embeds that ZIP in SolsticeSetup.exe. Writes
 <BuildRoot>\releases\ProjectSolstice-Setup-<release>.exe. Everything is built under BuildRoot.
-Nothing is uploaded anywhere.
+Also writes <setup>.sha256, which the launcher's updates require. Nothing is uploaded anywhere.
 .EXAMPLE
 .\New-SolsticeSetup.ps1 -Release 0.2.0
 #>
@@ -46,4 +46,7 @@ $setupBin = Join-Path $BuildRoot 'setup\bin'
 Invoke-Build 'SolsticeSetup.vcxproj' $setupBin (Join-Path $BuildRoot 'setup\obj') @("/p:SetupGenerated=$generated")
 $output = Join-Path $releases "ProjectSolstice-Setup-$Release.exe"
 Copy-Item -LiteralPath (Join-Path $setupBin 'SolsticeSetup.exe') -Destination $output -Force
+# The launcher downloads the setup and checks it against this file before running it.
+$hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -LiteralPath "$output.sha256" -Encoding ascii -Value "$hash  $(Split-Path -Leaf $output)"
 Write-Host "Setup: $output"

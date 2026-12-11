@@ -2,7 +2,8 @@
  * Project Solstice setup: finds the Destiny 2 folder, installs or updates the runtime and the launcher from the
  * release embedded in this executable, and adds shortcuts to the launcher.
  *
- * Usage: SolsticeSetup.exe [--game <Destiny 2 folder>] [--install] [--test] [--screenshot <file.png>]
+ * Usage: SolsticeSetup.exe [--game <Destiny 2 folder>] [--install] [--relaunch] [--test] [--screenshot <file.png>]
+ * --relaunch opens the launcher and closes this window once the install succeeds (used by the launcher
  * --install starts at once; --test skips shortcuts and the remembered folder (for a scratch game folder);
  * --screenshot saves the window once it settles, then exits (the reproducible check for docs/TESTING.md).
  */
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 
+#include "game_language.h"
 #include "gui_host.h"
 #include "launcher_model.h"
 #include "launcher_ui.h"
@@ -31,6 +33,7 @@ struct Actions final {
     bool openLauncher{};
     bool close{};
     bool toggleDesktop{};
+    int language{-1};
 };
 
 [[nodiscard]] std::string path_text(const std::filesystem::path& path) {
@@ -100,7 +103,7 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
     ImGui::EndChild();
     ui::card_gap(scale);
 
-    if (ui::begin_card("contents", 134.0F * scale, scale)) {
+    if (ui::begin_card("contents", 184.0F * scale, scale)) {
         ui::card_title("SE INSTALARÁ");
         ImGui::Text("Project Solstice %s y su launcher", state.packageRelease.c_str());
         if (state.phase == setup::Phase::done) {
@@ -118,6 +121,14 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
         if (toggled) {
             actions.toggleDesktop = true;
         }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Idioma del juego");
+        ImGui::SameLine(0.0F, 12.0F * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10.0F * scale, 5.0F * scale});
+        if (const int picked = ui::language_combo("##setup-language", state.language, 240.0F * scale); picked >= 0) {
+            actions.language = picked;
+        }
+        ImGui::PopStyleVar();
         ImGui::EndDisabled();
     }
     ImGui::EndChild();
@@ -178,6 +189,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
     launcher::host::Options options{L"ProjectSolsticeSetup", L"Instalar Project Solstice", {}};
     bool autoInstall = false;
     bool testMode = false;
+    bool relaunch = false;
+    bool relaunched = false;
     for (int index = 1; index < __argc; ++index) {
         const std::wstring_view option = __wargv[index];
         const bool hasValue = index + 1 < __argc;
@@ -189,6 +202,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             autoInstall = true;
         } else if (option == L"--test") {
             testMode = true;
+        } else if (option == L"--relaunch") {
+            relaunch = true;
         }
     }
     if (gameRoot.empty()) {
@@ -207,6 +222,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         }
         const setup::Snapshot state = model.snapshot();
         const Actions actions = draw(state, frame.assets, frame.scale);
+        if (actions.language >= 0) {
+            model.set_language(launcher::game_languages()[static_cast<std::size_t>(actions.language)].token);
+        }
+        if (relaunch && state.phase == setup::Phase::done && !relaunched) {
+            relaunched = true;
+            model.open_launcher();
+            PostMessageW(frame.window, WM_CLOSE, 0, 0);
+        }
         if (actions.toggleDesktop) {
             model.set_desktop_shortcut(!state.desktopShortcut);
         }

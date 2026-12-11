@@ -37,3 +37,19 @@ Options: `--game <folder>`, `--install` (start at once), `--test` (no shortcuts,
 `--screenshot <file.png>`. Reproducible check on a scratch folder holding a copy of `destiny2.exe`:
 `SolsticeSetup.exe --game <scratch> --test --install --screenshot done.png`, then compare
 `bin\x64\steam_api64.dll` with the built DLL and look for `.solstice\launcher\SolsticeLauncher.exe`.
+
+## Updates and language
+
+On start the launcher reads `https://api.github.com/repos/KIexster/ProjectSolstice/releases/latest` (public, no
+token). When the tag is newer than the installed release and the release carries
+`ProjectSolstice-Setup-<x.y.z>.exe` and `ProjectSolstice-Setup-<x.y.z>.exe.sha256` (both written by
+`New-SolsticeSetup.ps1`), the Installation tab offers the update. The setup is downloaded to `<game>\.solstice\update`,
+checked against the SHA-256 file and started with `--game <folder> --install --relaunch`. To publish an update, upload
+both files to a GitHub release tagged `v<x.y.z>`.
+
+Test options: `--update-feed <local JSON>` (asset URLs may be local paths) and `--auto-update <setup args>` (starts the
+update at once and passes the arguments, such as `--test`, to the setup).
+
+The game language is `steam.language` in `bin\x64\Sunrise\settings.json`, which Sunrise answers to the game's
+GetCurrentGameLanguage. The setup offers it (first guess: the existing setting, else the Windows locale) and writes it
+after installing; the launcher changes it on the Play and Installation tabs while the game is closed.

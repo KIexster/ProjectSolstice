@@ -25,6 +25,17 @@ enum class Simulation : std::uint8_t {
     noSteam,  ///< Steam closed.
 };
 
+/** Where the launcher's own update stands. */
+enum class UpdatePhase : std::uint8_t {
+    idle,
+    checking,
+    upToDate,
+    available,
+    downloading,
+    starting,  ///< The verified setup is starting; the launcher closes so the setup can replace it.
+    failed,
+};
+
 /** A copy of everything the window shows, taken once per frame. */
 struct Snapshot final {
     std::filesystem::path gameRoot;
@@ -38,6 +49,13 @@ struct Snapshot final {
     Simulation simulation{Simulation::none};
     /** Last launch error, empty when none. */
     std::string launchError;
+    /** The game's language: "steam.language" in bin\x64\Sunrise\settings.json. */
+    std::string language{"english"};
+    std::string languageError;
+    UpdatePhase updatePhase{UpdatePhase::idle};
+    /** The newest published release, once checked. */
+    std::string latestRelease;
+    std::string updateError;
 };
 
 /**
@@ -62,11 +80,24 @@ public:
     void play();
     /** Uses another game folder (remembered for next time) and checks again. @return False when it has no destiny2.exe. */
     bool set_game_root(const std::filesystem::path& root);
+    /** Saves the game's language for the next start. */
+    void set_language(const std::string& token);
+    /** Asks GitHub (or a test feed) for the newest release, on a worker thread. */
+    void start_update_check(std::wstring feed);
+    /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */
+    void start_update();
+    /** Extra arguments for the setup an update starts (tests pass --test so no shortcuts are made). */
+    void set_setup_arguments(std::wstring extra) { m_setupExtra = std::move(extra); }
 
 private:
     mutable std::mutex m_lock;
     Snapshot m_state;
     std::thread m_worker;
+    std::thread m_updateWorker;
+    std::wstring m_feed;
+    std::wstring m_setupExtra;
+    std::string m_setupUrl;
+    std::string m_checksumUrl;
 };
 
 /**

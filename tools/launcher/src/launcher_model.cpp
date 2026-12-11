@@ -1,5 +1,8 @@
 #include "launcher_model.h"
 
+#include "game_language.h"
+#include "update_client.h"
+
 #include <Windows.h>
 #include <ShlObj.h>
 #include <TlHelp32.h>
@@ -289,6 +292,118 @@ Model::~Model() {
     if (m_worker.joinable()) {
         m_worker.join();
     }
+    if (m_updateWorker.joinable()) {
+        m_updateWorker.join();
+    }
+}
+
+void Model::set_language(const std::string& token) {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        root = m_state.gameRoot;
+        if (!m_state.gameFound || m_state.gameRunning) {
+            m_state.languageError = "Cierra Destiny 2 para cambiar el idioma.";
+            return;
+        }
+    }
+    std::string failure = write_game_language(root, token);
+    const std::scoped_lock lock(m_lock);
+    m_state.languageError = std::move(failure);
+    if (m_state.languageError.empty()) {
+        m_state.language = token;
+    }
+}
+
+void Model::start_update_check(std::wstring feed) {
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.updatePhase == UpdatePhase::checking || m_state.updatePhase == UpdatePhase::downloading
+            || m_state.updatePhase == UpdatePhase::starting) {
+            return;
+        }
+        m_state.updatePhase = UpdatePhase::checking;
+        m_state.updateError.clear();
+        m_feed = std::move(feed);
+    }
+    if (m_updateWorker.joinable()) {
+        m_updateWorker.join();
+    }
+    m_updateWorker = std::thread([this] {
+        std::wstring source;
+        {
+            const std::scoped_lock lock(m_lock);
+            source = m_feed;
+        }
+        update::Release release;
+        std::string failure = update::fetch_latest(source, release);
+        const std::scoped_lock lock(m_lock);
+        if (!failure.empty()) {
+            m_state.updatePhase = UpdatePhase::failed;
+            m_state.updateError = std::move(failure);
+            return;
+        }
+        m_state.latestRelease = release.version;
+        m_setupUrl = release.setupUrl;
+        m_checksumUrl = release.checksumUrl;
+        const bool newer = m_state.installedRelease.empty()
+                           || update::compare_versions(release.version, m_state.installedRelease) > 0;
+        if (newer && (m_setupUrl.empty() || m_checksumUrl.empty())) {
+            m_state.updatePhase = UpdatePhase::failed;
+            m_state.updateError = "La versión " + release.version + " no trae el instalador y su SHA-256: instálala a mano.";
+            return;
+        }
+        m_state.updatePhase = newer ? UpdatePhase::available : UpdatePhase::upToDate;
+    });
+}
+
+void Model::start_update() {
+    update::Release release;
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.updatePhase != UpdatePhase::available && m_state.updatePhase != UpdatePhase::failed) {
+            return;
+        }
+        if (m_state.latestRelease.empty() || m_setupUrl.empty() || !m_state.gameFound) {
+            return;
+        }
+        if (m_state.gameRunning) {
+            m_state.updatePhase = UpdatePhase::failed;
+            m_state.updateError = "Cierra Destiny 2 para actualizar.";
+            return;
+        }
+        release.version = m_state.latestRelease;
+        release.setupUrl = m_setupUrl;
+        release.checksumUrl = m_checksumUrl;
+        root = m_state.gameRoot;
+        m_state.updatePhase = UpdatePhase::downloading;
+        m_state.updateError.clear();
+    }
+    if (m_updateWorker.joinable()) {
+        m_updateWorker.join();
+    }
+    m_updateWorker = std::thread([this, release, root, extra = m_setupExtra] {
+        std::filesystem::path setup;
+        std::string failure = update::download_setup(release, root / L".solstice" / L"update", setup);
+        if (failure.empty()) {
+            // The setup closes this launcher, installs with backups, then opens the new launcher (--relaunch).
+            std::wstring command = L"\"" + setup.wstring() + L"\" --game \"" + root.wstring() + L"\" --install --relaunch" + extra;
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION process{};
+            if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, setup.parent_path().c_str(),
+                               &startup, &process)) {
+                CloseHandle(process.hThread);
+                CloseHandle(process.hProcess);
+            } else {
+                failure = "No se pudo abrir el instalador descargado.";
+            }
+        }
+        const std::scoped_lock lock(m_lock);
+        m_state.updatePhase = failure.empty() ? UpdatePhase::starting : UpdatePhase::failed;
+        m_state.updateError = std::move(failure);
+    });
 }
 
 void Model::refresh_game() {
@@ -301,7 +416,9 @@ void Model::refresh_game() {
     const bool found = !root.empty() && std::filesystem::exists(root / L"destiny2.exe", error);
     std::string release = found ? installed_release(root) : std::string{};
     const bool running = game_running();
+    std::string language = found ? read_game_language(root) : std::string("english");
     const std::scoped_lock lock(m_lock);
+    m_state.language = std::move(language);
     m_state.gameFound = found;
     m_state.installedRelease = std::move(release);
     m_state.gameRunning = running;

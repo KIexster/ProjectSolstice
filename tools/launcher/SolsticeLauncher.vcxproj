@@ -46,7 +46,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>kernel32.lib;user32.lib;ole32.lib;shell32.lib;advapi32.lib;version.lib;windowscodecs.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;wintrust.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;ole32.lib;shell32.lib;advapi32.lib;version.lib;windowscodecs.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;wintrust.lib;crypt32.lib;winhttp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
@@ -68,15 +68,19 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\game_language.cpp" />
     <ClCompile Include="src\gui_host.cpp" />
     <ClCompile Include="src\gui_main.cpp" />
     <ClCompile Include="src\launcher_model.cpp" />
     <ClCompile Include="src\launcher_ui.cpp" />
     <ClCompile Include="src\steam_ownership.cpp" />
+    <ClCompile Include="src\update_client.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\steam_ownership.h" />
+    <ClInclude Include="src\game_language.h" />
     <ClInclude Include="src\gui_host.h" />
+    <ClInclude Include="src\update_client.h" />
     <ClInclude Include="src\launcher_model.h" />
     <ClInclude Include="src\launcher_resources.h" />
     <ClInclude Include="src\launcher_ui.h" />

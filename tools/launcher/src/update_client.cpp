@@ -1,0 +1,242 @@
+#include "update_client.h"
+
+#include <Windows.h>
+#include <bcrypt.h>
+#include <winhttp.h>
+
+#include <cctype>
+#include <fstream>
+#include <iterator>
+#include <regex>
+#include <sstream>
+#include <vector>
+
+namespace solstice::launcher::update {
+namespace {
+
+[[nodiscard]] std::wstring widen(const std::string& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), size);
+    return wide;
+}
+
+[[nodiscard]] bool is_web(const std::wstring& url) { return url.rfind(L"https://", 0) == 0; }
+
+/** GET over HTTPS (redirects followed, as GitHub's asset links need), streamed to sink. */
+template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& url, Sink&& sink) {
+    URL_COMPONENTS parts{sizeof(parts)};
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+    wchar_t extra[2048]{};
+    parts.lpszExtraInfo = extra;
+    parts.dwExtraInfoLength = static_cast<DWORD>(std::size(extra));
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) {
+        return "Dirección de actualización no válida.";
+    }
+    const std::wstring object = std::wstring(path) + extra;
+    const HINTERNET session = WinHttpOpen(L"ProjectSolstice-Launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (session == nullptr) {
+        return "No se pudo abrir la conexión.";
+    }
+    std::string failure;
+    const HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
+    const HINTERNET request = connection != nullptr
+                                  ? WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                       WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                                  : nullptr;
+    const wchar_t* headers = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
+    if (request == nullptr || !WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+        || !WinHttpReceiveResponse(request, nullptr)) {
+        failure = "Sin conexión con GitHub.";
+    } else {
+        DWORD status = 0;
+        DWORD size = sizeof(status);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &status, &size, WINHTTP_NO_HEADER_INDEX);
+        if (status == 404U) {
+            failure = "Todavía no hay versiones publicadas.";
+        } else if (status != 200U) {
+            failure = "GitHub respondió " + std::to_string(status) + ".";
+        } else {
+            std::vector<char> buffer(64 * 1024);
+            for (;;) {
+                DWORD read = 0;
+                if (!WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
+                    failure = "La descarga se cortó.";
+                    break;
+                }
+                if (read == 0U) {
+                    break;
+                }
+                if (!sink(buffer.data(), read)) {
+                    failure = "No se pudo guardar la descarga.";
+                    break;
+                }
+            }
+        }
+    }
+    if (request != nullptr) {
+        WinHttpCloseHandle(request);
+    }
+    if (connection != nullptr) {
+        WinHttpCloseHandle(connection);
+    }
+    WinHttpCloseHandle(session);
+    return failure;
+}
+
+[[nodiscard]] std::string get_text(const std::wstring& url, std::string& text) {
+    text.clear();
+    if (!is_web(url)) {
+        std::ifstream in(std::filesystem::path(url), std::ios::binary);
+        if (!in) {
+            return "No se encontró el origen de actualizaciones.";
+        }
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return {};
+    }
+    return http_get(url, [&text](const char* data, DWORD size) {
+        text.append(data, size);
+        return text.size() < 8U * 1024U * 1024U;
+    });
+}
+
+[[nodiscard]] std::string get_file(const std::wstring& url, const std::filesystem::path& file) {
+    std::error_code error;
+    if (!is_web(url)) {
+        std::filesystem::copy_file(std::filesystem::path(url), file, std::filesystem::copy_options::overwrite_existing, error);
+        return error ? "No se pudo copiar la actualización." : std::string();
+    }
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return "No se pudo crear el archivo de la actualización.";
+    }
+    return http_get(url, [&out](const char* data, DWORD size) {
+        out.write(data, static_cast<std::streamsize>(size));
+        return static_cast<bool>(out);
+    });
+}
+
+[[nodiscard]] std::string sha256_hex(const std::filesystem::path& file) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::string hex;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
+        return hex;
+    }
+    if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0) {
+        std::ifstream in(file, std::ios::binary);
+        std::vector<char> buffer(1 << 16);
+        bool ok = static_cast<bool>(in);
+        while (ok && in) {
+            in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            const auto got = static_cast<ULONG>(in.gcount());
+            if (got > 0U) {
+                ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()), got, 0) == 0;
+            }
+        }
+        unsigned char digest[32]{};
+        if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+            static const char* kDigits = "0123456789abcdef";
+            for (const unsigned char byte : digest) {
+                hex.push_back(kDigits[byte >> 4U]);
+                hex.push_back(kDigits[byte & 0x0FU]);
+            }
+        }
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return hex;
+}
+
+[[nodiscard]] std::vector<int> parts_of(const std::string& version) {
+    std::vector<int> parts;
+    std::stringstream stream(version);
+    for (std::string part; std::getline(stream, part, '.');) {
+        parts.push_back(std::atoi(part.c_str()));
+    }
+    parts.resize(4, 0);
+    return parts;
+}
+
+} // namespace
+
+int compare_versions(const std::string& a, const std::string& b) {
+    const auto left = parts_of(a);
+    const auto right = parts_of(b);
+    return left < right ? -1 : left == right ? 0 : 1;
+}
+
+std::string fetch_latest(const std::wstring& feed, Release& release) {
+    std::string json;
+    if (std::string failure = get_text(feed, json); !failure.empty()) {
+        return failure;
+    }
+    static const std::regex kTag(R"re("tag_name"\s*:\s*"v?([0-9]+(\.[0-9]+){1,3})")re");
+    std::smatch match;
+    if (!std::regex_search(json, match, kTag)) {
+        return "La última versión publicada no tiene un número válido.";
+    }
+    release = {};
+    release.version = match[1].str();
+    const std::string setupName = "ProjectSolstice-Setup-" + release.version + ".exe";
+    static const std::regex kUrl(R"re("browser_download_url"\s*:\s*"([^"]+)")re");
+    for (auto it = std::sregex_iterator(json.begin(), json.end(), kUrl); it != std::sregex_iterator(); ++it) {
+        std::string url = (*it)[1].str();
+        for (std::size_t at = url.find("\\\\"); at != std::string::npos; at = url.find("\\\\", at + 1)) {
+            url.erase(at, 1);
+        }
+        const std::size_t slash = url.find_last_of("/\\");
+        const std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
+        if (name == setupName) {
+            release.setupUrl = url;
+        } else if (name == setupName + ".sha256") {
+            release.checksumUrl = url;
+        }
+    }
+    return {};
+}
+
+std::string download_setup(const Release& release, const std::filesystem::path& folder, std::filesystem::path& setup) {
+    std::string checksum;
+    if (std::string failure = get_text(widen(release.checksumUrl), checksum); !failure.empty()) {
+        return failure;
+    }
+    std::string expected;
+    for (const char character : checksum) {
+        if (std::isxdigit(static_cast<unsigned char>(character)) != 0) {
+            expected.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
+        } else if (!expected.empty()) {
+            break;
+        }
+    }
+    if (expected.size() != 64U) {
+        return "El SHA-256 publicado no es válido.";
+    }
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    setup = folder / ("ProjectSolstice-Setup-" + release.version + ".exe");
+    const std::filesystem::path partial = setup.wstring() + L".part";
+    if (std::string failure = get_file(widen(release.setupUrl), partial); !failure.empty()) {
+        std::filesystem::remove(partial, error);
+        return failure;
+    }
+    if (sha256_hex(partial) != expected) {
+        std::filesystem::remove(partial, error);
+        return "La descarga no coincide con el SHA-256 publicado; se ha borrado.";
+    }
+    std::filesystem::remove(setup, error);
+    std::filesystem::rename(partial, setup, error);
+    return error ? "No se pudo preparar el instalador descargado." : std::string();
+}
+
+} // namespace solstice::launcher::update

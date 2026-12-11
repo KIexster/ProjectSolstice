@@ -10,6 +10,7 @@
 #include <sstream>
 #include <utility>
 
+#include "game_language.h"
 #include "launcher_model.h"
 #include "launcher_resources.h"
 
@@ -183,6 +184,41 @@ bool close_launchers(const std::filesystem::path& root) {
     return false;
 }
 
+/** A first guess from the Windows display language, for a game that has never started. */
+[[nodiscard]] std::string windows_language() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) == 0) {
+        return "english";
+    }
+    const std::wstring locale = name;
+    const auto starts = [&locale](const wchar_t* prefix) { return locale.rfind(prefix, 0) == 0; };
+    if (starts(L"es-ES")) {
+        return "spanish";
+    }
+    if (starts(L"es")) {
+        return "latam";
+    }
+    if (starts(L"pt-BR") || starts(L"pt")) {
+        return "brazilian";
+    }
+    if (starts(L"zh-TW") || starts(L"zh-HK") || starts(L"zh-MO")) {
+        return "tchinese";
+    }
+    if (starts(L"zh")) {
+        return "schinese";
+    }
+    static const std::pair<const wchar_t*, const char*> kSimple[] = {
+        {L"fr", "french"}, {L"de", "german"}, {L"it", "italian"}, {L"pl", "polish"},
+        {L"ru", "russian"}, {L"ja", "japanese"}, {L"ko", "koreana"},
+    };
+    for (const auto& [prefix, token] : kSimple) {
+        if (starts(prefix)) {
+            return token;
+        }
+    }
+    return "english";
+}
+
 } // namespace
 
 int Snapshot::installed_vs_package() const {
@@ -222,9 +258,15 @@ void Model::refresh() {
     std::string version = found ? game_file_version(root) : std::string();
     std::string installed = found ? read_installed_release(root) : std::string();
     const bool running = destiny_running();
+    std::error_code settingsError;
+    const bool hasSettings = found && std::filesystem::exists(root / L"bin" / L"x64" / L"Sunrise" / L"settings.json", settingsError);
+    std::string language = hasSettings ? read_game_language(root) : windows_language();
     const std::scoped_lock lock(m_lock);
     if (m_state.gameRoot != root) {
         return;
+    }
+    if (!m_languageChosen) {
+        m_state.language = std::move(language);
     }
     m_state.gameFound = found;
     m_state.gameVersion = std::move(version);
@@ -263,6 +305,12 @@ void Model::set_desktop_shortcut(bool enabled) {
     m_state.desktopShortcut = enabled;
 }
 
+void Model::set_language(const std::string& token) {
+    const std::scoped_lock lock(m_lock);
+    m_state.language = token;
+    m_languageChosen = true;
+}
+
 void Model::start_install() {
     std::filesystem::path root;
     bool desktop = false;
@@ -276,6 +324,7 @@ void Model::start_install() {
         m_state.error.clear();
         root = m_state.gameRoot;
         desktop = m_state.desktopShortcut;
+        m_installLanguage = m_state.language;
     }
     if (m_worker.joinable()) {
         m_worker.join();
@@ -403,7 +452,19 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
         return;
     }
 
-    // 3. Shortcuts and the remembered folder, so the launcher opens on this copy of the game.
+    // 3. The game language the player chose.
+    std::string language;
+    {
+        const std::scoped_lock lock(m_lock);
+        language = m_installLanguage;
+    }
+    if (const std::string failure = write_game_language(root, language); failure.empty()) {
+        append("Idioma del juego: " + std::string(game_languages()[language_index(language)].label) + ".");
+    } else {
+        append("No se pudo guardar el idioma: " + failure);
+    }
+
+    // 4. Shortcuts and the remembered folder, so the launcher opens on this copy of the game.
     const std::filesystem::path launcherExe = root / L".solstice" / L"launcher" / L"SolsticeLauncher.exe";
     if (!m_testMode) {
         remember_game_root(root);

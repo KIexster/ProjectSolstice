@@ -23,6 +23,8 @@ struct Snapshot final {
     std::string installedRelease;
     std::string packageRelease;
     bool desktopShortcut{true};
+    /** The game language to set after installing (Steam API token, see game_language.h). */
+    std::string language{"english"};
     std::vector<std::string> log;
     std::string error;
     std::filesystem::path launcherPath;
@@ -52,6 +54,7 @@ public:
     [[nodiscard]] Snapshot snapshot() const;
     bool set_game_root(const std::filesystem::path& root);
     void set_desktop_shortcut(bool enabled);
+    void set_language(const std::string& token);
     void start_install();
     /** Opens the installed launcher. */
     void open_launcher() const;
@@ -64,6 +67,9 @@ private:
     mutable std::mutex m_lock;
     Snapshot m_state;
     bool m_testMode{};
+    /** True once the user picked a language, so a folder change no longer replaces it. */
+    bool m_languageChosen{};
+    std::string m_installLanguage;
     std::thread m_worker;
 };
 

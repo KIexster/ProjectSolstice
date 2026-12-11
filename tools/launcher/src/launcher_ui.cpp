@@ -1,5 +1,7 @@
 #include "launcher_ui.h"
 
+#include "game_language.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -167,6 +169,13 @@ void apply_theme(float scale) {
     colors[ImGuiCol_ButtonActive] = kAccentActive;
     colors[ImGuiCol_Separator] = kBorder;
     colors[ImGuiCol_NavCursor] = kAccent;
+    colors[ImGuiCol_FrameBg] = kControl;
+    colors[ImGuiCol_FrameBgHovered] = kControlHovered;
+    colors[ImGuiCol_FrameBgActive] = kControlHovered;
+    colors[ImGuiCol_Header] = kControlHovered;
+    colors[ImGuiCol_HeaderHovered] = kControlHovered;
+    colors[ImGuiCol_HeaderActive] = kAccentActive;
+    colors[ImGuiCol_CheckMark] = kAccent;
     style.ScaleAllSizes(scale);
     ImGui::GetStyle() = style;
 }
@@ -652,6 +661,19 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
     }
     const std::string release = state.installedRelease.empty() ? std::string("Solstice no instalado") : "Solstice " + state.installedRelease;
     x += tag(list, {x, tagY}, release.c_str(), state.installedRelease.empty() ? kWarn : kGood, assets, scale) + gap;
+    if (state.updatePhase == UpdatePhase::available) {
+        const std::string text = "Actualización " + state.latestRelease + " disponible";
+        const ImVec2 tagAt{x, tagY};
+        const float tagWidth = tag(list, tagAt, text.c_str(), kAccent, assets, scale);
+        ImGui::SetCursorScreenPos(tagAt);
+        if (ImGui::InvisibleButton("##update-tag", {tagWidth, 28.0F * scale})) {
+            g_tab = Tab::install;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        x += tagWidth + gap;
+    }
     if (state.gameRunning) {
         tag(list, {x, tagY}, "Destiny 2 abierto", kWarn, assets, scale);
     } else if (!state.gameFound) {
@@ -677,7 +699,17 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
                   colour(state.launchError.empty() ? kMutedText : kBad), detail.c_str());
     const ImVec2 button{170.0F * scale, 50.0F * scale};
     const ImVec2 buttonAt{barEnd.x - 20.0F * scale - button.x, bar.y + (barHeight - button.y) * 0.5F};
-    const float trackEnd = buttonAt.x - 28.0F * scale;
+    const float comboWidth = 190.0F * scale;
+    const float comboX = buttonAt.x - 16.0F * scale - comboWidth;
+    list->AddText(assets.body, assets.body->LegacySize * 0.78F, {comboX, bar.y + 14.0F * scale}, colour(kMutedText),
+                  "Idioma del juego");
+    ImGui::SetCursorScreenPos({comboX, bar.y + 36.0F * scale});
+    ImGui::BeginDisabled(state.gameRunning || !state.gameFound);
+    if (const int picked = language_combo("##language-play", state.language, comboWidth); picked >= 0) {
+        actions.language = picked;
+    }
+    ImGui::EndDisabled();
+    const float trackEnd = comboX - 28.0F * scale;
     const float trackY = bar.y + 68.0F * scale;
     list->AddRectFilled({bar.x + 20.0F * scale, trackY}, {trackEnd, trackY + 3.0F * scale}, colour(kControl), 2.0F * scale);
     const float trackWidth = trackEnd - bar.x - 20.0F * scale;
@@ -773,13 +805,92 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
                  kGood, state.gameFound ? "ABRIR" : nullptr, assets, scale, width)) {
         actions.openBackups = true;
     }
+    {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        info_row("language", "Idioma del juego",
+                 state.languageError.empty() ? std::string("Se guarda en bin\\x64\\Sunrise\\settings.json y se usa al jugar")
+                                             : state.languageError,
+                 state.languageError.empty() ? kGood : kBad, nullptr, assets, scale, width);
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        const float comboWidth = 210.0F * scale;
+        ImGui::SetCursorScreenPos({at.x + width - comboWidth - 12.0F * scale, at.y + 13.0F * scale});
+        ImGui::BeginDisabled(state.gameRunning || !state.gameFound);
+        if (const int picked = language_combo("##language-install", state.language, comboWidth); picked >= 0) {
+            actions.language = picked;
+        }
+        ImGui::EndDisabled();
+        ImGui::SetCursorScreenPos(after);
+    }
     ImGui::Dummy({0.0F, 6.0F * scale});
-    section_heading("ACTUALIZAR", assets, scale);
-    info_row("update", "Nuevas versiones", "Abre ProjectSolstice-Setup con el juego cerrado y pulsa Actualizar.", kAccent,
-             nullptr, assets, scale, width);
+    section_heading("ACTUALIZACIONES", assets, scale);
+    std::string detail;
+    ImVec4 dot = kMutedText;
+    const char* button = nullptr;
+    switch (state.updatePhase) {
+    case UpdatePhase::idle:
+        detail = "Sin comprobar.";
+        button = "BUSCAR";
+        break;
+    case UpdatePhase::checking:
+        detail = "Buscando la última versión en GitHub…";
+        dot = kAccent;
+        break;
+    case UpdatePhase::upToDate:
+        detail = "Tienes la última versión publicada (" + state.latestRelease + ").";
+        dot = kGood;
+        button = "BUSCAR";
+        break;
+    case UpdatePhase::available:
+        detail = "Versión nueva: " + state.latestRelease + ". Se descarga, se verifica y se instala con copia de seguridad.";
+        dot = kAccent;
+        button = "ACTUALIZAR";
+        break;
+    case UpdatePhase::downloading:
+        detail = "Descargando y comprobando la versión " + state.latestRelease + "…";
+        dot = kAccent;
+        break;
+    case UpdatePhase::starting:
+        detail = "Abriendo el instalador…";
+        dot = kAccent;
+        break;
+    case UpdatePhase::failed:
+        detail = state.updateError;
+        dot = kBad;
+        button = state.latestRelease.empty() ? "BUSCAR" : "REINTENTAR";
+        break;
+    }
+    if (info_row("update", "Project Solstice", detail, dot, button, assets, scale, width)) {
+        if (state.updatePhase == UpdatePhase::available || (state.updatePhase == UpdatePhase::failed && !state.latestRelease.empty())) {
+            actions.update = true;
+        } else {
+            actions.checkUpdates = true;
+        }
+    }
 }
 
 } // namespace
+
+int language_combo(const char* id, const std::string& token, float width) {
+    const auto languages = game_languages();
+    const std::size_t current = language_index(token);
+    int picked = -1;
+    ImGui::SetNextItemWidth(width);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6.0F);
+    if (ImGui::BeginCombo(id, languages[current].label, ImGuiComboFlags_HeightLarge)) {
+        for (std::size_t index = 0; index < languages.size(); ++index) {
+            const bool selected = index == current;
+            if (ImGui::Selectable(languages[index].label, selected)) {
+                picked = static_cast<int>(index);
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PopStyleVar();
+    return picked;
+}
 
 void set_page(int page) { g_tab = page == 1 ? Tab::expansions : page == 2 ? Tab::install : Tab::play; }
 

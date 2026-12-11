@@ -2,3 +2,4 @@
 
 IDI_LAUNCHER_ICON ICON "launcher.ico"
 IDR_LAUNCHER_LOGO RCDATA "logo.png"
+IDR_DEFAULT_SETTINGS RCDATA "../../../Sunrise/resources/default_settings.json"

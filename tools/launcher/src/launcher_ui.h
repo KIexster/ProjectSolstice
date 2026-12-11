@@ -2,6 +2,8 @@
 
 #include <imgui.h>
 
+#include <string>
+
 #include "launcher_model.h"
 
 namespace solstice::launcher::ui {
@@ -33,7 +35,14 @@ struct Actions final {
     /** The user pressed on an empty part of the title bar: move the window. */
     bool drag{};
     bool openBackups{};
+    /** Index in game_languages() the user picked, or -1. */
+    int language{-1};
+    bool checkUpdates{};
+    bool update{};
 };
+
+/** A combo box listing the game's languages; returns the picked index or -1. */
+[[nodiscard]] int language_combo(const char* id, const std::string& token, float width);
 
 // Building blocks shared with the setup program, so both windows look the same.
 

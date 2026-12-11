@@ -2,6 +2,7 @@
 
 IDI_LAUNCHER_ICON ICON "launcher.ico"
 IDR_LAUNCHER_LOGO RCDATA "logo.png"
+IDR_DEFAULT_SETTINGS RCDATA "../../../Sunrise/resources/default_settings.json"
 
 // setup_release.rc2 is generated next to setup_release.h by New-SolsticeSetup.ps1: it names the release ZIP to embed.
 #include "setup_release.rc2"
