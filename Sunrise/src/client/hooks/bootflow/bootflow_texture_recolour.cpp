@@ -35,12 +35,13 @@ constexpr float kLetterGain = 0.92F;
 constexpr float kArcLightness = 0.80F;
 constexpr float kArcOut = 0.62F;
 constexpr float kHalf = 0.5F;
-/** Character select's dark theme (the user's reference shots, 2026-12-11, 8-bit): the reference reads 8..18 over most
- * of the screen and about 45 in the light at the top left. The marble's glow (224) comes out at 42, its upper middle
- * (194) near 31, its lower middle (168) near 24 and its edges (134) near 15: a floor plus a gentle power curve, so\r\n * the glow stays a broad light and the class crests, drawn from the same marble, keep their contrast. */
+/** Character select's dark theme (the user's reference shots, 2026-12-11, 8-bit): the reference reads 3..10 over the
+ * top and the right of the screen; the light at the top left and the lift at the bottom are drawn by the overlay
+ * (graphics_select_light). The marble's middle (170) comes out near 13, its edges (134) near 9 and its glow (224)
+ * near 21: a floor plus a gentle power curve, so the glow stays broad and the titan's crest keeps its contrast. */
 constexpr float kDimReference = 224.0F / 255.0F;
-constexpr float kDimFloor = 2.0F / 255.0F;
-constexpr float kDimPeak = 40.0F / 255.0F;
+constexpr float kDimFloor = 3.0F / 255.0F;
+constexpr float kDimPeak = 18.0F / 255.0F;
 constexpr float kDimGamma = 2.2F;
 /** The rays of the line art: white at this brightness (the reference shows them barely). */
 constexpr float kFadeGain = 0.3F;

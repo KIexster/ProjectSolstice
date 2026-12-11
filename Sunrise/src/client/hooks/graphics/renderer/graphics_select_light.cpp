@@ -26,19 +26,27 @@ constexpr std::string_view kSelectState = "character:signin";
 constexpr int kRed = 255;
 constexpr int kGreen = 236;
 constexpr int kBlue = 205;
-/** Opacity at the top of the band: 8-bit 10 under it comes out near the reference 45. */
-constexpr float kPeakAlpha = 0.21F;
+/** Opacity at the top of the band: the reference reads 45..57 there over a dark ground. */
+constexpr float kPeakAlpha = 0.30F;
 /** How the opacity falls along the band: (1 - t)^kFalloff. */
-constexpr float kFalloff = 1.6F;
+constexpr float kFalloff = 0.75F;
 /** The band's axis, as fractions of the viewport (x of width, y of height), from above the top edge... */
-constexpr float kTopX = 0.07F;
-constexpr float kTopY = -0.03F;
+constexpr float kTopX = 0.11F;
+constexpr float kTopY = -0.05F;
 /** ...to where it has faded out, past the character's shoulders. */
-constexpr float kBottomX = 0.30F;
-constexpr float kBottomY = 0.85F;
+constexpr float kBottomX = 0.24F;
+constexpr float kBottomY = 0.75F;
 /** Its width, as a fraction of the viewport width, at the top and at the bottom. */
-constexpr float kTopWidth = 0.11F;
-constexpr float kBottomWidth = 0.34F;
+constexpr float kTopWidth = 0.22F;
+constexpr float kBottomWidth = 0.16F;
+/** The faint lift of the floor under the character (the reference reads 15..19 at the bottom middle): an ellipse
+ * centred below the bottom edge, fading to its rim. Centre and radii as fractions of the viewport. */
+constexpr float kFloorX = 0.42F;
+constexpr float kFloorY = 1.02F;
+constexpr float kFloorRadiusX = 0.34F;
+constexpr float kFloorRadiusY = 0.40F;
+constexpr float kFloorAlpha = 0.06F;
+constexpr int kFloorSegments = 48;
 /** Segments along the band (the fade is drawn per segment). */
 constexpr int kSegments = 24;
 /** Fade in after character select appears, and out when it ends. */
@@ -132,6 +140,25 @@ bool draw() noexcept {
             list->PrimWriteIdx(d);
             list->PrimWriteIdx(c);
         }
+    }
+
+    // The floor's lift: a fan from the centre (lit) to the rim (clear).
+    const ImVec2 centre{origin.x + kFloorX * size.x, origin.y + kFloorY * size.y};
+    list->PrimReserve(kFloorSegments * 3, kFloorSegments + 2);
+    const auto hub = static_cast<ImDrawIdx>(list->_VtxCurrentIdx);
+    list->PrimWriteVtx(centre, uv, colour(level * kFloorAlpha));
+    constexpr float kTurn = 6.28318530718F;
+    for (int segment = 0; segment <= kFloorSegments; ++segment) {
+        const float angle = kTurn * static_cast<float>(segment) / static_cast<float>(kFloorSegments);
+        list->PrimWriteVtx(ImVec2{centre.x + std::cos(angle) * kFloorRadiusX * size.x,
+                                  centre.y + std::sin(angle) * kFloorRadiusY * size.y},
+                           uv,
+                           colour(0.0F));
+    }
+    for (int segment = 0; segment < kFloorSegments; ++segment) {
+        list->PrimWriteIdx(hub);
+        list->PrimWriteIdx(static_cast<ImDrawIdx>(hub + 1 + segment));
+        list->PrimWriteIdx(static_cast<ImDrawIdx>(hub + 2 + segment));
     }
     return true;
 }
