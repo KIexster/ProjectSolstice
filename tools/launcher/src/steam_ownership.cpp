@@ -76,16 +76,16 @@ const char* describe(Failure failure) noexcept {
     case Failure::none:
         return "ok";
     case Failure::dllNotFound:
-        return "No se encontro la steam_api64.dll original de Valve en la carpeta del juego ni en sus copias de "
+        return "No se encontró la steam_api64.dll original de Valve en la carpeta del juego ni en sus copias de "
                "seguridad.";
     case Failure::dllUnsigned:
-        return "La DLL indicada no esta firmada por Valve.";
+        return "La DLL indicada no está firmada por Valve.";
     case Failure::dllLoad:
         return "No se pudo cargar la DLL de Steam o le faltan funciones.";
     case Failure::steamNotRunning:
-        return "Steam no respondio: abre Steam e inicia sesion con la cuenta que tiene Destiny 2.";
+        return "Steam no respondió: abre Steam e inicia sesión con la cuenta que tiene Destiny 2.";
     case Failure::interfaces:
-        return "El cliente de Steam no entrego las interfaces necesarias.";
+        return "El cliente de Steam no entregó las interfaces necesarias.";
     }
     return "error desconocido";
 }

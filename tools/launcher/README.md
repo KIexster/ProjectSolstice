@@ -1,6 +1,6 @@
 # Solstice launcher
 
-Phase 1 of the launcher plan: `SolsticeLauncher.exe` asks the Steam client on this PC which Destiny 2 content the
+Two programs: `SolsticeLauncher.exe` (the window: Steam account, required expansions, installed release, Play) and `SolsticeCheck.exe` (the same check in a console). Both ask the Steam client on this PC which Destiny 2 content the
 signed-in account owns. It never asks for, sees or stores a password, Steam Guard code or session token.
 
 - It loads the game's original `steam_api64.dll`, accepted only when its Authenticode signature verifies and names
@@ -15,4 +15,9 @@ Build (outside the repository):
 MSBuild tools\launcher\SolsticeLauncher.vcxproj /p:Configuration=Release /p:Platform=x64 /p:OutDir=F:\Compilaciones\ProjectSolstice\launcher\bin\ /p:IntDir=F:\Compilaciones\ProjectSolstice\launcher\obj\
 ```
 
-Run: `SolsticeLauncher.exe --game "F:\Games\Destiny 2" [--app <app id>]...`
+Build both `SolsticeCheck.vcxproj` and `SolsticeLauncher.vcxproj` the same way.
+
+- `SolsticeCheck.exe --game "F:\Games\Destiny 2" [--app <app id>]...`: exit 0 meets the requirements, 1 lacks one, 2 could not check.
+- `SolsticeLauncher.exe [--game <folder>] [--simulate missing|nosteam] [--screenshot <file.png>]`: `--simulate` shows a test state with Play disabled; `--screenshot` saves the window once the check settles and exits.
+
+Required: Destiny 2: Forsaken (1090150) and Destiny 2: Shadowkeep (1090200), both. Play also needs Project Solstice installed in the folder and the game closed.

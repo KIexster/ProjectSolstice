@@ -1,0 +1,4 @@
+#include "../src/launcher_resources.h"
+
+IDI_LAUNCHER_ICON ICON "launcher.ico"
+IDR_LAUNCHER_LOGO RCDATA "logo.png"

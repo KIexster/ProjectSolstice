@@ -12,7 +12,7 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
-    <ProjectGuid>{6B1E3C52-9F0A-4D7E-8A41-3C5D2E7F9B10}</ProjectGuid>
+    <ProjectGuid>{8D2F4A61-0B1C-4E8F-9A52-4D6E3F8A0C21}</ProjectGuid>
     <RootNamespace>SolsticeLauncher</RootNamespace>
     <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
@@ -30,6 +30,9 @@
     <UseDebugLibraries>true</UseDebugLibraries>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <ExternalIncludePath>$(ExternalIncludePath);$(ProjectDir)..\..\Sunrise\vendor\imgui;$(ProjectDir)..\..\Sunrise\vendor\imgui\backends</ExternalIncludePath>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -37,12 +40,13 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <ConformanceMode>true</ConformanceMode>
       <SDLCheck>true</SDLCheck>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>kernel32.lib;wintrust.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>kernel32.lib;user32.lib;ole32.lib;windowscodecs.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;wintrust.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
@@ -64,11 +68,27 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\gui_main.cpp" />
+    <ClCompile Include="src\launcher_model.cpp" />
+    <ClCompile Include="src\launcher_ui.cpp" />
     <ClCompile Include="src\steam_ownership.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\steam_ownership.h" />
+    <ClInclude Include="src\launcher_model.h" />
+    <ClInclude Include="src\launcher_resources.h" />
+    <ClInclude Include="src\launcher_ui.h" />
+  </ItemGroup>
+  <ItemGroup Label="Dear ImGui (shared with Sunrise)">
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\imgui.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\imgui_draw.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\imgui_tables.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\imgui_widgets.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\backends\imgui_impl_win32.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\..\Sunrise\vendor\imgui\backends\imgui_impl_dx11.cpp"><WarningLevel>TurnOffAllWarnings</WarningLevel><TreatWarningAsError>false</TreatWarningAsError><SDLCheck>false</SDLCheck></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="resources\launcher.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
