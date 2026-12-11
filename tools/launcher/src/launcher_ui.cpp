@@ -27,6 +27,8 @@ constexpr float kCardGap = 14.0F;
 
 [[nodiscard]] ImU32 colour(const ImVec4& value) { return ImGui::ColorConvertFloat4ToU32(value); }
 
+} // namespace
+
 /** A round mark: a gold-green disc with a tick when met, a red ring with a cross when not. */
 void status_mark(bool ok, float scale) {
     const float size = ImGui::GetTextLineHeight();
@@ -64,6 +66,28 @@ void card_title(const char* text) {
     return open;
 }
 
+void card_gap(float scale) { ImGui::Dummy({0.0F, kCardGap * scale - ImGui::GetStyle().ItemSpacing.y}); }
+
+bool gold_button(const char* label, const Assets& assets, ImVec2 size) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHovered);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccentActive);
+    ImGui::PushStyleColor(ImGuiCol_Text, kInkOnGold);
+    ImGui::PushFont(assets.button, 0.0F);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopFont();
+    ImGui::PopStyleColor(4);
+    return pressed;
+}
+
+void error_text(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, kBad);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+namespace {
+
 /** Why Play is disabled, in one line; empty when it is enabled. */
 [[nodiscard]] std::string blocked_reason(const Snapshot& state) {
     if (!state.gameFound) {
@@ -90,7 +114,7 @@ void card_title(const char* text) {
     return {};
 }
 
-void draw_brand(const Snapshot& state, const Assets& assets, float scale) {
+void draw_brand(const char* subtitle, const Assets& assets, float scale) {
     const float logo = 168.0F * scale;
     const float column = kLeftColumn * scale;
     ImGui::SetCursorPosX((column - logo) * 0.5F);
@@ -110,10 +134,8 @@ void draw_brand(const Snapshot& state, const Assets& assets, float scale) {
     ImGui::SetCursorPosX((column - ImGui::CalcTextSize(build).x) * 0.5F);
     ImGui::TextDisabled("%s", build);
     ImGui::Spacing();
-    const std::string release =
-        state.installedRelease.empty() ? std::string("No instalado") : "Versión " + state.installedRelease;
-    ImGui::SetCursorPosX((column - ImGui::CalcTextSize(release.c_str()).x) * 0.5F);
-    ImGui::TextDisabled("%s", release.c_str());
+    ImGui::SetCursorPosX((column - ImGui::CalcTextSize(subtitle).x) * 0.5F);
+    ImGui::TextDisabled("%s", subtitle);
 }
 
 } // namespace
@@ -145,8 +167,7 @@ void apply_theme(float scale) {
     ImGui::GetStyle() = style;
 }
 
-Actions draw(const Snapshot& state, const Assets& assets, float scale) {
-    Actions actions{};
+void begin_page(const char* subtitle, const Assets& assets, float scale) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -178,7 +199,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     }
 
     ImGui::BeginGroup();
-    draw_brand(state, assets, scale);
+    draw_brand(subtitle, assets, scale);
     ImGui::EndGroup();
 
     ImGui::SetCursorPos({kLeftColumn * scale, 28.0F * scale});
@@ -186,6 +207,23 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     const float width = viewport->WorkSize.x - kLeftColumn * scale - 28.0F * scale;
     ImGui::PushItemWidth(width);
     ImGui::BeginChild("cards", {width, 0.0F}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+}
+
+void end_page() {
+    ImGui::EndChild();
+    ImGui::PopItemWidth();
+    ImGui::EndGroup();
+    ImGui::PopFont();
+    ImGui::End();
+}
+
+float foot_y(float buttonHeight, float scale) { return ImGui::GetWindowHeight() - buttonHeight - 64.0F * scale; }
+
+Actions draw(const Snapshot& state, const Assets& assets, float scale) {
+    Actions actions{};
+    const std::string release =
+        state.installedRelease.empty() ? std::string("No instalado") : "Versión " + state.installedRelease;
+    begin_page(release.c_str(), assets, scale);
 
     if (begin_card("steam", 104.0F * scale, scale)) {
         const float titleY = ImGui::GetCursorPosY();
@@ -211,7 +249,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
         }
     }
     ImGui::EndChild();
-    ImGui::Dummy({0.0F, kCardGap * scale - ImGui::GetStyle().ItemSpacing.y});
+    card_gap(scale);
 
     if (begin_card("requirements", 128.0F * scale, scale)) {
         card_title("REQUISITOS");
@@ -228,7 +266,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
         }
     }
     ImGui::EndChild();
-    ImGui::Dummy({0.0F, kCardGap * scale - ImGui::GetStyle().ItemSpacing.y});
+    card_gap(scale);
 
     if (begin_card("install", 104.0F * scale, scale)) {
         const float titleY = ImGui::GetCursorPosY();
@@ -258,7 +296,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
 
     // The actions sit at the foot of the column.
     const float buttonHeight = 52.0F * scale;
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - buttonHeight - 64.0F * scale);
+    ImGui::SetCursorPosY(foot_y(buttonHeight, scale));
     const std::string reason = blocked_reason(state);
     if (reason.empty()) {
         ImGui::TextDisabled("Todo listo.");
@@ -267,35 +305,14 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     }
     const bool playable = Model::can_play(state);
     ImGui::BeginDisabled(!playable);
-    ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccentActive);
-    ImGui::PushStyleColor(ImGuiCol_Text, kInkOnGold);
-    ImGui::PushFont(assets.button, 0.0F);
-    if (ImGui::Button("JUGAR", {220.0F * scale, buttonHeight})) {
+    if (gold_button("JUGAR", assets, {220.0F * scale, buttonHeight})) {
         actions.play = true;
     }
-    ImGui::PopFont();
-    ImGui::PopStyleColor(4);
     ImGui::EndDisabled();
-    ImGui::SameLine(0.0F, 12.0F * scale);
-    ImGui::BeginDisabled(true);
-    ImGui::Button("Instalar o actualizar", {0.0F, buttonHeight});
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("Llega en la siguiente fase.");
-    }
     if (!state.launchError.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kBad);
-        ImGui::TextUnformatted(state.launchError.c_str());
-        ImGui::PopStyleColor();
+        error_text(state.launchError.c_str());
     }
-
-    ImGui::EndChild();
-    ImGui::PopItemWidth();
-    ImGui::EndGroup();
-    ImGui::PopFont();
-    ImGui::End();
+    end_page();
     return actions;
 }
 

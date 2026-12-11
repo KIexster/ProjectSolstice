@@ -5,7 +5,7 @@ Packages a Project Solstice release: <OutputDirectory>\ProjectSolstice-<release>
 .DESCRIPTION
 Adapted from Project Rising's New-RisingRelease.ps1 (itself from Project Dawn's New-DawnRelease.ps1,
 github.com/isinternets/Dawn, GPL-3.0). Takes the Release DLL, the installer scripts from tools\install and
-the licenses from rising\licenses plus LICENSE and THIRD_PARTY_NOTICES.md, and writes release.json with each
+the launcher from tools\launcher, the licenses from rising\licenses plus LICENSE and THIRD_PARTY_NOTICES.md, and writes release.json with each
 payload file's size and SHA-256. Nothing is uploaded anywhere.
 .EXAMPLE
 .\New-SolsticeRelease.ps1 -Release 0.1.0
@@ -13,6 +13,8 @@ payload file's size and SHA-256. Nothing is uploaded anywhere.
 param(
     [Parameter(Mandatory)] [ValidatePattern('^[0-9]+(\.[0-9]+){1,3}$')] [string] $Release,
     [string] $DllPath = 'F:\Compilaciones\ProjectSolstice\build\x64\Release\steam_api64.dll',
+    # SolsticeLauncher.exe and SolsticeCheck.exe, built from tools\launcher.
+    [string] $LauncherDirectory = 'F:\Compilaciones\ProjectSolstice\launcher\bin',
     [string] $OutputDirectory = 'F:\Compilaciones\ProjectSolstice\releases'
 )
 
@@ -44,6 +46,11 @@ function Add-Payload([string] $Source, [string] $Relative) {
 }
 
 Add-Payload $DllPath 'bin/x64/steam_api64.dll'
+foreach ($program in 'SolsticeLauncher.exe', 'SolsticeCheck.exe') {
+    $path = Join-Path $LauncherDirectory $program
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Build the launcher first: $path" }
+    Add-Payload $path ('.solstice/launcher/' + $program)
+}
 Add-Payload (Join-Path $repo 'LICENSE') '.solstice/licenses/Solstice-LICENSE.txt'
 Add-Payload (Join-Path $repo 'THIRD_PARTY_NOTICES.md') '.solstice/licenses/Solstice-THIRD_PARTY_NOTICES.md'
 foreach ($license in Get-ChildItem -LiteralPath (Join-Path $repo 'rising\licenses') -File) {

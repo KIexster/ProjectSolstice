@@ -1,0 +1,7 @@
+#include "../src/launcher_resources.h"
+
+IDI_LAUNCHER_ICON ICON "launcher.ico"
+IDR_LAUNCHER_LOGO RCDATA "logo.png"
+
+// setup_release.rc2 is generated next to setup_release.h by New-SolsticeSetup.ps1: it names the release ZIP to embed.
+#include "setup_release.rc2"

@@ -100,7 +100,9 @@ void simulate(Simulation simulation, Snapshot& state) {
     return std::filesystem::path(std::u8string(line.begin(), line.end()));
 }
 
-void remember_root(const std::filesystem::path& root) {
+} // namespace
+
+void remember_game_root(const std::filesystem::path& root) {
     const std::filesystem::path file = settings_file();
     if (file.empty()) {
         return;
@@ -111,6 +113,8 @@ void remember_root(const std::filesystem::path& root) {
     const std::u8string text = root.u8string();
     out.write(reinterpret_cast<const char*>(text.data()), static_cast<std::streamsize>(text.size()));
 }
+
+namespace {
 
 /** "steamapps\common\Destiny 2" under each library listed in Steam's libraryfolders.vdf. */
 [[nodiscard]] std::filesystem::path steam_library_root() {
@@ -169,8 +173,68 @@ std::filesystem::path find_game_root() {
         }
         folder = parent;
     }
-    return steam_library_root();
+    if (auto steam = steam_library_root(); !steam.empty()) {
+        return steam;
+    }
+    // Copies kept outside Steam, such as D:\Games\Destiny 2, on any fixed drive.
+    const DWORD drives = GetLogicalDrives();
+    for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
+        if ((drives & (1U << (letter - L'A'))) == 0U) {
+            continue;
+        }
+        const std::wstring drive = std::wstring(1, letter) + L":\\";
+        if (GetDriveTypeW(drive.c_str()) != DRIVE_FIXED) {
+            continue;
+        }
+        for (const wchar_t* place : {L"Destiny 2", L"Games\\Destiny 2", L"SteamLibrary\\steamapps\\common\\Destiny 2",
+                                      L"Program Files (x86)\\Steam\\steamapps\\common\\Destiny 2"}) {
+            const std::filesystem::path candidate = std::filesystem::path(drive) / place;
+            if (has_game(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return {};
 }
+
+std::string game_file_version(const std::filesystem::path& root) {
+    const std::wstring exe = (root / L"destiny2.exe").wstring();
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(exe.c_str(), &ignored);
+    if (size == 0U) {
+        return {};
+    }
+    std::vector<std::byte> data(size);
+    if (!GetFileVersionInfoW(exe.c_str(), 0, size, data.data())) {
+        return {};
+    }
+    struct Translation {
+        WORD language;
+        WORD codePage;
+    };
+    Translation* translations = nullptr;
+    UINT length = 0;
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translations), &length)
+        || length < sizeof(Translation)) {
+        return {};
+    }
+    wchar_t key[64]{};
+    swprintf_s(key, L"\\StringFileInfo\\%04x%04x\\FileVersion", translations->language, translations->codePage);
+    wchar_t* value = nullptr;
+    if (!VerQueryValueW(data.data(), key, reinterpret_cast<void**>(&value), &length) || length == 0U) {
+        return {};
+    }
+    const std::wstring wide(value, wcsnlen(value, length));
+    std::string narrow;
+    for (const wchar_t character : wide) {
+        narrow.push_back(character < 0x80 ? static_cast<char>(character) : '?');
+    }
+    return narrow;
+}
+
+bool destiny_running() { return game_running(); }
+
+std::string read_installed_release(const std::filesystem::path& root) { return installed_release(root); }
 
 std::filesystem::path pick_folder(void* owner) {
     IFileOpenDialog* dialog = nullptr;
@@ -209,7 +273,7 @@ bool Model::set_game_root(const std::filesystem::path& root) {
         m_state.gameRoot = root;
         m_state.phase = CheckPhase::idle;
     }
-    remember_root(root);
+    remember_game_root(root);
     refresh_game();
     start_check();
     return true;

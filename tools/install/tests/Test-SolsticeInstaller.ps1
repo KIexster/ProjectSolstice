@@ -49,9 +49,12 @@ Check 'install places the Solstice DLL' ((Hash $binDll) -eq $solstice)
 Check 'install moves the root DLL aside' (-not (Test-Path -LiteralPath $rootDll))
 Check 'install keeps bin\x64\Sunrise' ((Get-Content -LiteralPath (Join-Path $game 'bin\x64\Sunrise\settings.json')) -eq '{"keep":"me"}')
 Check 'install writes the receipt' (Test-Path -LiteralPath (Join-Path $game '.solstice\release.json'))
+$launcher = Join-Path $game '.solstice\launcher\SolsticeLauncher.exe'
+Check 'install places the launcher' (Test-Path -LiteralPath $launcher)
 $r = Run @('-Restore');     Check 'restore returns the previous files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
 $r = Run @();               $r = Run @('-Update'); Check 'update over an installation' ($r.Code -eq 0 -and (Hash $binDll) -eq $solstice)
 $r = Run @('-Uninstall');   Check 'uninstall returns the original files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
+Check 'uninstall removes the launcher' (-not (Test-Path -LiteralPath $launcher))
 
 $bad = Join-Path $WorkDirectory 'bad'
 Copy-Item -LiteralPath $extract -Destination $bad -Recurse

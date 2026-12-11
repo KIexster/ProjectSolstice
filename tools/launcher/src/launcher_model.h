@@ -76,6 +76,18 @@ private:
  */
 [[nodiscard]] std::filesystem::path find_game_root();
 
+/** Saves the game folder for the launcher's next start (one line in %LOCALAPPDATA%\ProjectSolstice\launcher.txt). */
+void remember_game_root(const std::filesystem::path& root);
+
+/** @return destiny2.exe's FileVersion string, such as 86657.20.08.23.1800.d2_rc, or empty when unreadable. */
+[[nodiscard]] std::string game_file_version(const std::filesystem::path& root);
+
+/** @return True while a destiny2.exe process is running. */
+[[nodiscard]] bool destiny_running();
+
+/** @return The release recorded in <root>\.solstice\release.json, or empty when Project Solstice is not installed. */
+[[nodiscard]] std::string read_installed_release(const std::filesystem::path& root);
+
 /** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
 [[nodiscard]] std::filesystem::path pick_folder(void* owner);
 

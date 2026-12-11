@@ -11,7 +11,7 @@ folder, so an installation replaces only:
   - bin\x64\steam_api64.dll   the Project Solstice runtime;
   - steam_api64.dll           a root copy is moved aside (never replaced): it loads before
                               bin\x64 and would hide Project Solstice;
-  - .solstice\release.json and .solstice\licenses.
+  - .solstice\release.json, .solstice\licenses and .solstice\launcher (the launcher, from release 0.2).
 The bin\x64\Sunrise folder (account, mods, mission scripts, settings), the Dawn folders and the
 display preferences are never touched.
 
@@ -43,7 +43,9 @@ $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 $script:GameVersion = '86657.20.08.23.1800.d2_rc'
 $script:RuntimeVersion = '0.6.0.0'
 $script:Marker = 'PROJECT SOLSTICE'
-$script:Targets = @('bin/x64/steam_api64.dll', 'steam_api64.dll', '.solstice/release.json', '.solstice/licenses')
+$script:Targets = @('bin/x64/steam_api64.dll', 'steam_api64.dll', '.solstice/release.json', '.solstice/licenses', '.solstice/launcher')
+# Journals written before the launcher joined the release list only the first four targets.
+$script:LegacyTargetCount = 4
 # Targets an installation empties without placing anything new.
 $script:MovedAside = @('steam_api64.dll')
 
@@ -156,7 +158,7 @@ function Read-Release([string] $PackageRoot) {
     $known = @{}
     foreach ($entry in $manifest.files) {
         $path = [string]$entry.path
-        $allowed = $path -cmatch '^(bin/x64/steam_api64\.dll|\.solstice/licenses/[A-Za-z0-9_.-]+)$'
+        $allowed = $path -cmatch '^(bin/x64/steam_api64\.dll|\.solstice/(licenses|launcher)/[A-Za-z0-9_.-]+)$'
         if (-not $allowed -or $known.ContainsKey($path) -or $entry.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
             throw "Invalid or duplicate release entry: $path"
         }
@@ -196,7 +198,8 @@ function Restore-Transaction([string] $Root, [string] $Transaction) {
     if ($journal.schema -ne 1 -or $journal.gameRoot -ne $Root -or $journal.state -eq 'restored') {
         throw 'This backup belongs to another installation or has already been restored.'
     }
-    if (@($journal.operations).Count -ne $script:Targets.Count) { throw 'Invalid backup operation count.' }
+    $count = @($journal.operations).Count
+    if ($count -ne $script:Targets.Count -and $count -ne $script:LegacyTargetCount) { throw 'Invalid backup operation count.' }
     $seen = @{}
     foreach ($operation in $journal.operations) {
         if ($operation.target -cnotin $script:Targets -or $seen.ContainsKey($operation.target) -or
