@@ -19,6 +19,7 @@
 #include "../../teleport/runtime.h"
 #include "../input/input.h"
 #include "graphics_renderer_report.h"
+#include "graphics_select_light.h"
 #include "graphics_splash_invert.h"
 #include "graphics_title_filigree.h"
 #include "state.h"
@@ -156,6 +157,8 @@ void render_frame_locked() noexcept {
                                                     g_resources.context,
                                                     splash_invert::acting(),
                                                     splash_invert::covering());
+    // Character select's light from the top left (the stock dark theme), in the same list.
+    const bool lightDrawn = select_light::draw();
     // A hidden surface still draws until its close animation ends, so the layout decides. The
     // HUD, running-work and notice overlays draw whether the surface is open or not. The HUD
     // goes first, so the surface stays above it when the two meet.
@@ -180,7 +183,7 @@ void render_frame_locked() noexcept {
                              && sunrise::client::ui::activity::authored_placement_marker::draw(
                                  markerSource, markerCamera, !spatialMarkerDrawn);
     if (!hudDrawn && !surfaceDrawn && !busyDrawn && !noticeDrawn && !spatialMarkerDrawn
-        && !markerDrawn && !invertDrawn && !filigreeDrawn) {
+        && !markerDrawn && !invertDrawn && !filigreeDrawn && !lightDrawn) {
         // A frame nobody claimed still drains backend state, and sends no draw data.
         ImGui::EndFrame();
         return;

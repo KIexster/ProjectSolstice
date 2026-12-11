@@ -8,6 +8,7 @@
 
 #include "../../../core/logging/log.h"
 #include "../../targets/game.h"
+#include "../graphics/renderer/graphics_select_light.h"
 #include "../graphics/renderer/graphics_splash_invert.h"
 #include "../graphics/renderer/graphics_title_filigree.h"
 #include "../network/investment/internal.h"
@@ -106,6 +107,7 @@ void capture_line(std::int32_t siteId, const char* text) noexcept {
         state = state.substr(0, state.find('\''));
         graphics::renderer::splash_invert::note_state(state);
         graphics::renderer::title_filigree::note_state(state);
+        graphics::renderer::select_light::note_state(state);
     }
     if (!core::log::accepts(core::log::Channel::client, core::log::Level::info)) {
         return;
