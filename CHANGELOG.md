@@ -18,6 +18,7 @@
   vienen y los rayos se suavizan. Pendiente: los emblemas del cazador y del hechicero siguen oscuros (su color no
   está en una textura).
 - Haz de luz de la selección de personaje: una capa nueva (`graphics_select_light`) dibuja la luz cálida que cae
+- Title music: The project's own theme (composed for Project Solstice, embedded as `IDR_TITLE_THEME`) plays from the BUNGIE logo through the title screen and fades out when the title screen is left; the stock boot music (Wwise event 13B5F5DD) is dropped. A `title_theme.mp3` in `bin\x64\Sunrise` replaces it. Pending in-game check.
   desde arriba a la izquierda mientras el cliente está en el estado `character:signin`.
 - Diagnóstico `client.dump_gpu_entries`: ahora guarda todas las entradas (también sombreadores y datos de material).
 - Pruebas unitarias del núcleo (72 comprobaciones) y ejecución en CI.

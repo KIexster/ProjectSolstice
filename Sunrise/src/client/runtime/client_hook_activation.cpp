@@ -21,6 +21,7 @@
 #include "../hooks/assert_handler/assert_handler_lifecycle.h"
 #include "../hooks/async_io/async_io_lifetime_guard.h"
 #include "../hooks/bootflow/bootflow_hook_lifecycle.h"
+#include "../hooks/audio/title_music.h"
 #include "../hooks/camera/runtime.h"
 #include "../hooks/cine_probe/cine_probe.h"
 #include "../hooks/config_getter/config_getter_lifecycle.h"
@@ -190,6 +191,8 @@ void clear_game_targets() noexcept {
     (void)hooks::package_path::install();
     // Boot-step and slice-set accessors plus the lifetime gate probe; each reports its own outcome.
     (void)hooks::bootflow::install();
+    // Solstice: the user's own title theme, when bin\x64\Sunrise\title_theme.mp3 is there.
+    (void)hooks::audio::title_music::install();
     // The launcher calls the Director's own selection entry points; nothing is detoured.
     (void)activity::mission_launch::install();
     // Always attached: its hooks also carry fly, sword skate and the frame polls.

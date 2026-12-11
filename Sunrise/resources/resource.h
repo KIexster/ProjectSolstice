@@ -40,6 +40,9 @@
 #define IDR_BOOTFLOW_TEXTURE_80A14604 2038
 #define IDR_BOOTFLOW_TEXTURE_80A146D3 2039
 
+/** The project's title theme, composed for Project Solstice (MP3). */
+#define IDR_TITLE_THEME 2100
+
 /** The four numeric fields of the version resource, in FILEVERSION order. */
 #define SUNRISE_VER_MAJOR 0
 #define SUNRISE_VER_MINOR 6

@@ -8,6 +8,7 @@
 
 #include "../../../core/logging/log.h"
 #include "../../targets/game.h"
+#include "../audio/title_music.h"
 #include "../graphics/renderer/graphics_select_light.h"
 #include "../graphics/renderer/graphics_splash_invert.h"
 #include "../graphics/renderer/graphics_title_filigree.h"
@@ -108,6 +109,7 @@ void capture_line(std::int32_t siteId, const char* text) noexcept {
         graphics::renderer::splash_invert::note_state(state);
         graphics::renderer::title_filigree::note_state(state);
         graphics::renderer::select_light::note_state(state);
+        audio::title_music::note_state(state);
     }
     if (!core::log::accepts(core::log::Channel::client, core::log::Level::info)) {
         return;
