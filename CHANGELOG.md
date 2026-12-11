@@ -19,6 +19,7 @@
   está en una textura).
 - Haz de luz de la selección de personaje: una capa nueva (`graphics_select_light`) dibuja la luz cálida que cae
 - Title music: The project's own theme (composed for Project Solstice, embedded as `IDR_TITLE_THEME`) plays from the BUNGIE logo through the title screen and fades out when the title screen is left; the stock boot music (Wwise event 13B5F5DD) is dropped. A `title_theme.mp3` in `bin\x64\Sunrise` replaces it. Pending in-game check.
+- Launcher, phase 1: `tools/launcher` console check of the Destiny 2 content the signed-in Steam account owns, through the game's own Valve-signed `steam_api64.dll` (no credentials handled). Checked on one account: 32 DLC listed, a known unowned app reported as not owned.
   desde arriba a la izquierda mientras el cliente está en el estado `character:signin`.
 - Diagnóstico `client.dump_gpu_entries`: ahora guarda todas las entradas (también sombreadores y datos de material).
 - Pruebas unitarias del núcleo (72 comprobaciones) y ejecución en CI.
