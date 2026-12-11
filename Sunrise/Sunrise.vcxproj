@@ -177,6 +177,10 @@
     <ClCompile Include="src\core\json\json_reader_number.cpp" />
     <ClCompile Include="src\core\json\json_reader_scalar.cpp" />
     <ClCompile Include="src\core\json\json_reader_structure.cpp" />
+    <ClCompile Include="src\solstice\core\module_registry.cpp" />
+    <ClCompile Include="src\solstice\config\solstice_config.cpp" />
+    <ClCompile Include="src\solstice\compatibility\client_identity.cpp" />
+    <ClCompile Include="src\solstice\runtime\solstice_runtime.cpp" />
     <ClCompile Include="src\core\settings\settings_runtime.cpp" />
     <ClCompile Include="src\core\settings\client\client_settings_parser.cpp" />
     <ClCompile Include="src\core\settings\client\client_ui_settings_parser.cpp" />
@@ -1428,6 +1432,11 @@
     <ClInclude Include="src\core\ui\modules\mods\mods.h" />
     <ClInclude Include="src\core\ui\modules\mods\internal.h" />
     <ClInclude Include="src\core\json\reader.h" />
+    <ClInclude Include="src\solstice\version.h" />
+    <ClInclude Include="src\solstice\core\module_registry.h" />
+    <ClInclude Include="src\solstice\config\solstice_config.h" />
+    <ClInclude Include="src\solstice\compatibility\client_identity.h" />
+    <ClInclude Include="src\solstice\runtime\solstice_runtime.h" />
     <ClInclude Include="src\core\settings\parser.h" />
     <ClInclude Include="src\core\settings\client\definition.h" />
     <ClInclude Include="src\core\settings\server\definition.h" />

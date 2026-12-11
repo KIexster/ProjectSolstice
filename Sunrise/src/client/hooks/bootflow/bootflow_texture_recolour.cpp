@@ -17,15 +17,23 @@ namespace {
 // arithmetic below follows its float32 numpy expressions operation for operation, so the bytes come out the same.
 /** = kBootGain of the boot-screen inversion: the splash and the inverted loading screen match. */
 constexpr float kGain = 0.45F;
-/** = kBootTintRed/Green/Blue of the inversion. */
-constexpr float kTintRed = 0.55F;
-constexpr float kTintGreen = 0.72F;
-constexpr float kTintBlue = 1.0F;
+/** = kBootTintRed/Green/Blue of the inversion: neutral, so the splash keeps Bungie's own black, grey and blue palette
+ * ("su paleta de colores", 2026-12-11), at the luma of Dawn's blue tint (0.55, 0.72, 1.0). */
+constexpr float kTintRed = 0.70F;
+constexpr float kTintGreen = 0.70F;
+constexpr float kTintBlue = 0.70F;
 /** A wordmark texel is the tittle as its blue minus red (8-bit) rises between these. */
 constexpr float kTittleChromaLow = 10.0F;
 constexpr float kTittleChromaHigh = 50.0F;
-/** The tittle keeps its stock sky blue at this brightness ("the bungie blue tittle is too bright" at 1.0). */
-constexpr float kTittleGain = 0.55F;
+/** The tittle keeps its stock blue at this brightness (Dawn: 0.55). */
+constexpr float kTittleGain = 1.0F;
+/** The wordmark in Bungie's palette on the dark splash: the black letters turn white at this brightness, the grey
+ * arc stays a light grey, and white (any opaque ground) still goes dark. Lightness in, lightness out: 0 -> 1,
+ * 0.5 -> 0.5, kArcLightness -> kArcOut, 1 -> 0, straight between. */
+constexpr float kLetterGain = 0.92F;
+constexpr float kArcLightness = 0.80F;
+constexpr float kArcOut = 0.62F;
+constexpr float kHalf = 0.5F;
 constexpr float kByteScale = 255.0F;
 constexpr float kRoundingOffset = 0.5F;
 constexpr std::size_t kTexelBytes = 4;
@@ -52,6 +60,18 @@ void darken_texel(const std::uint8_t* in, std::uint8_t* out, bool wordmark) noex
         dark[channel] = (1.0F - c[channel]) * kTint[channel];
     }
     if (wordmark) {
+        for (std::size_t channel = 0; channel < kColourChannels; ++channel) {
+            const float v = c[channel];
+            float lightness = 0.0F;
+            if (v <= kHalf) {
+                lightness = 1.0F - v;
+            } else if (v <= kArcLightness) {
+                lightness = kHalf + (kArcOut - kHalf) * (v - kHalf) / (kArcLightness - kHalf);
+            } else {
+                lightness = kArcOut * (1.0F - v) / (1.0F - kArcLightness);
+            }
+            dark[channel] = lightness * kLetterGain;
+        }
         const float chroma = static_cast<float>(in[2]) - static_cast<float>(in[0]) - kTittleChromaLow;
         const float t = std::clamp(chroma / (kTittleChromaHigh - kTittleChromaLow), 0.0F, 1.0F);
         for (std::size_t channel = 0; channel < kColourChannels; ++channel) {

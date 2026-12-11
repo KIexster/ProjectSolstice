@@ -35,6 +35,7 @@
 #include "../ui/notice/ui_notice_overlay.h"
 #include "../ui/runtime/ui_visibility_runtime.h"
 #include "core/threading/srw_lock.h"
+#include "../../solstice/runtime/solstice_runtime.h"
 
 namespace sunrise::core {
 namespace {
@@ -236,7 +237,11 @@ bool initialize(void* module) noexcept {
         // The sinks exist only from here, so this is the earliest a begin marker can reach a
         // channel. The duration it pairs with still counts from function entry.
         log::write(log::Channel::core, log::Level::debug, "ev=initialize phase=begin");
-        if (!ui::runtime::initialize(settings::get().client.userInterface)) {
+        if (!solstice::runtime::initialize(module)) {
+            // Solstice Core: configuration, client compatibility and feature flags come before
+            // anything they gate. It only refuses for an unsupported client, after telling the user.
+            stage = "solstice";
+        } else if (!ui::runtime::initialize(settings::get().client.userInterface)) {
             stage = "ui";
         } else if (!ui::modules::hud::initialize(module)) {
             // Registered before logs, which is the order the menu lists the Core pages in.
@@ -245,8 +250,9 @@ bool initialize(void* module) noexcept {
             stage = "ui_logs";
         } else if (!ui::modules::mods::initialize()) {
             stage = "ui_mods";
-        } else if (!ui::modules::loadout::initialize()) {
-            // Project Rising: Dawn's Loadout Studio page.
+        } else if (solstice::runtime::features().loadoutStudio
+                   && !ui::modules::loadout::initialize()) {
+            // Dawn's Loadout Studio page, behind the Solstice `loadoutStudio` flag.
             stage = "ui_loadout";
         } else if (!initialize_content_manifest(module)) {
             // The build-data cache in State keys on the content, mods included, so this goes first.
@@ -286,6 +292,7 @@ bool initialize(void* module) noexcept {
         ui::modules::hud::shutdown();
         ui::modules::registry::shutdown();
         ui::runtime::shutdown();
+        solstice::runtime::shutdown();
         log::shutdown();
         settings::shutdown();
         return false;
@@ -320,6 +327,7 @@ bool shutdown() noexcept {
     ui::modules::hud::shutdown();
     ui::modules::registry::shutdown();
     ui::runtime::shutdown();
+    solstice::runtime::shutdown();
     log::write(log::Channel::core, log::Level::info, "ev=shutdown result=ok");
     log::shutdown();
     settings::shutdown();

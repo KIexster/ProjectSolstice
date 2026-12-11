@@ -67,4 +67,38 @@
     <None Include="vendor\lua\README.md"><Filter>Vendor\Lua</Filter></None>
     <None Include="vendor\lua\UPSTREAM_README"><Filter>Vendor\Lua</Filter></None>
   </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Solstice">
+      <UniqueIdentifier>{5d1c3e2a-7b4f-4c8e-9a61-50a7c0e5f101}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\solstice\core\module_registry.cpp">
+      <Filter>Solstice</Filter>
+    </ClCompile>
+    <ClCompile Include="src\solstice\config\solstice_config.cpp">
+      <Filter>Solstice</Filter>
+    </ClCompile>
+    <ClCompile Include="src\solstice\compatibility\client_identity.cpp">
+      <Filter>Solstice</Filter>
+    </ClCompile>
+    <ClCompile Include="src\solstice\runtime\solstice_runtime.cpp">
+      <Filter>Solstice</Filter>
+    </ClCompile>
+    <ClInclude Include="src\solstice\version.h">
+      <Filter>Solstice</Filter>
+    </ClInclude>
+    <ClInclude Include="src\solstice\core\module_registry.h">
+      <Filter>Solstice</Filter>
+    </ClInclude>
+    <ClInclude Include="src\solstice\config\solstice_config.h">
+      <Filter>Solstice</Filter>
+    </ClInclude>
+    <ClInclude Include="src\solstice\compatibility\client_identity.h">
+      <Filter>Solstice</Filter>
+    </ClInclude>
+    <ClInclude Include="src\solstice\runtime\solstice_runtime.h">
+      <Filter>Solstice</Filter>
+    </ClInclude>
+  </ItemGroup>
 </Project>

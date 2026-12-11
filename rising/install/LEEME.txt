@@ -3,7 +3,7 @@ PROJECT RISING
 
 Runtime de Destiny 2 (build 86657.20.08.23.1800.d2_rc) basado en Project Sunrise 0.6, con
 funciones de Project Dawn: cámara en tercera persona (F5/F6/F7) y movimiento sin modo trampas.
-Compatible con los mods de Sundial (mapas como Haven, armas como Furias III).
+Compatible con los mods de Sundial (mapas y armas).
 
 Desde la 0.2.3, pantalla de título de Project Rising sobre el diseño de Dawn 1.7.3: fondo azul
 marino, emblema propio (sol en el horizonte con dos alas que se elevan), rótulo PROJECT RISING

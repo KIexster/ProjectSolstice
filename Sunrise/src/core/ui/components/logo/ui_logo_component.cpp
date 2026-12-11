@@ -1,5 +1,5 @@
 /**
- * The animated Sunrise logo. One bundled sprite sheet is uploaded as a single texture, and each
+ * The animated Project Solstice logo (Sunrise's component). One bundled sprite sheet is uploaded as a single texture, and each
  * frame is picked out of it with texture coordinates.
  */
 
@@ -21,9 +21,10 @@ constexpr int kFrameColumns = 11;
 constexpr int kFrameCount = 112;
 /** Every frame is shown for the same 33 ms, so one loop runs 3.696 seconds. */
 constexpr double kFrameSeconds = 0.033;
-/** The art is grayscale, so this gold pair colors it, deep at the top and light at the bottom. */
-constexpr ImU32 kGradientTop = IM_COL32(0xCB, 0x9B, 0x51, 0xFF);
-constexpr ImU32 kGradientBottom = IM_COL32(0xF6, 0xE2, 0x7A, 0xFF);
+/** Project Solstice: the sheet is drawn in the logo's own gold and cream, so both ends are white (no
+ * tint). Sunrise's grayscale sheet took a gold pair here, 0xCB9B51 at the top and 0xF6E27A below. */
+constexpr ImU32 kGradientTop = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+constexpr ImU32 kGradientBottom = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
 /** One quad is two triangles: six indices over four corner vertices. */
 constexpr int kQuadIndexCount = 6;
 constexpr int kQuadVertexCount = 4;

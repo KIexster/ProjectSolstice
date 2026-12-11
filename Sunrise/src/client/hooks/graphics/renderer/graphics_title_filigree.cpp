@@ -22,8 +22,9 @@
  * the lines blended in. Points that do not escape within the budget, the fuzz packed against the
  * dendrite, are left undrawn.
  *
- * The blue of the logo is a hitbox. Once the title is up the frame is read back and its brand-blue
- * pixels are masked. The mask is blurred and its gradient becomes a pull (a small texture) that
+ * The logo (Dawn's blue, Solstice's gold and cream) is a hitbox. Once the title is up the frame is read
+ * back and its brand-colour pixels are masked. The mask is blurred and its gradient becomes a pull
+ * (a small texture) that
  * moves every sampling point towards the logo, so the Julia plane is compressed against the logo
  * and the lines lean along it; and the mask's exact distance transform, at full resolution in a
  * second texture, stops the lines a couple of pixels short of the blue and draws one outline line
@@ -113,10 +114,38 @@ constexpr float kKeepLow = 0.20F;
 constexpr float kKeepHigh = 0.30F;
 /** Half-width in pixels of the soft mirror seam at the centre line. */
 constexpr float kBlendPixels = 80.0F;
+/** Project Solstice: sun rays instead of the Julia medallions ("quiero los Rayos de sol", 2026-12-11). Thin rays
+ * leave the logo's sun, folded about the centre line so the two halves mirror, drifting slowly from the top
+ * towards the horizon on both sides; each ray has its own length and strength and a glint runs outwards along
+ * it. The logo stays a hitbox: the rays stop at the outline round it. tools/branding/preview_title_rays.py is a
+ * numpy port of the pattern with these constants. False brings back Dawn's medallions. */
+constexpr bool kRays = true;
+/** The sun's centre (the logo's horizon line) as a fraction of the frame height: screen y 231 at 1080p. */
+constexpr float kRayCentreY = 0.214F;
+/** Rays on each half, and ray spacings per second they drift. */
+constexpr float kRayCount = 34.0F;
+constexpr float kRayDriftPerSec = 0.07F;
+/** Radius over which the rays fade in, past the logo (fractions of the frame height). */
+constexpr float kRayStartLow = 0.13F;
+constexpr float kRayStartHigh = 0.22F;
+/** Each ray ends at kRayLengthMin + kRayLengthSpan * its hash, fading over kRayTail. */
+constexpr float kRayLengthMin = 0.42F;
+constexpr float kRayLengthSpan = 0.55F;
+constexpr float kRayTail = 0.18F;
+/** Glints: their spacing along a ray (fraction of the height), the seconds one takes to travel that spacing,
+ * their Gaussian width and their brightness gain. */
+constexpr float kRayGlintSpacing = 0.75F;
+constexpr float kRayGlintPeriodS = 7.0F;
+constexpr float kRayGlintWidth = 0.035F;
+constexpr float kRayGlintGain = 2.2F;
+/** On-screen opacity of a ray at its steady brightness (a glint lifts it by up to kRayGlintGain), and its half-width in
+ * pixels: 0.20 and 1.3 until "puedes hacer que los rayos de sol se noten mucho mas?" (2026-12-11). */
+constexpr float kRayAlpha = 0.50F;
+constexpr float kRayLinePixels = 1.7F;
 /** The logo as a solid wall ("the background lines should bounce off the dawn logo and treat it as a
  * solid wall", then "the white fractal waves should touch the borders of the blue dawn logo, not
  * disappear around a radius of it", 2026-09-20). The wall is the logo's own outline, read off the
- * frame: a mask of its brand-blue texels is blurred and the sampling point is pulled towards the
+ * frame: a mask of its brand-colour texels is blurred and the sampling point is pulled towards the
  * logo by the blurred mask's gradient. An ellipse round the icon with a potential-flow map was tried
  * first and rejected for the empty margin it left. */
 constexpr bool kWall = true;
@@ -125,16 +154,20 @@ constexpr float kWallSigma = 0.040F;
 /** Pull of the sampling point at a straight logo edge, as a fraction of the frame height (70 px at
  * 1080p); a straight edge's blurred-mask gradient peaks at 1 / (sigma * sqrt(2 pi)). */
 constexpr float kWallPush = 0.065F;
-/** A frame texel is logo when its blue is above this and its red below the next (stored values):
- * the icon's #0859F2 and the DAWN glow, not the white text. */
-constexpr float kWallBlueMin = 0.5F;
-constexpr float kWallRedMax = 0.35F;
+/** A frame texel is logo when its red is above this and exceeds its blue by the next (stored values).
+ * Project Solstice: the emblem is gold (228, 183, 100) and cream (248, 236, 208), the wordmark cream with a
+ * gold glow, on a midnight navy; white text (the prompts) has red equal to blue and stays out, as do the
+ * navy background and the blue-grey boot screens. Dawn and Rising keyed on their brand blue instead
+ * (blue above 0.5, red below 0.35). */
+constexpr float kWallRedMin = 0.55F;
+constexpr float kWallWarmMin = 0.08F;
 /** The field is computed at this fraction of the frame's resolution (a 4x4 block average). */
 constexpr unsigned kWallDownsample = 4;
-/** At least this many logo cells at that resolution (the icon is ~3800 at 1080p) or the frame is not
+/** At least this many logo cells at that resolution (Dawn's icon was ~3800 at 1080p; the Solstice emblem's
+ * thin strokes and the wordmark make fewer, so the floor is lower) or the frame is not
  * the title yet (the dark Bungie splash, most often) and the field is tried again later; nothing is drawn
  * until it succeeds... */
-constexpr unsigned kWallMinCells = 800;
+constexpr unsigned kWallMinCells = 400;
 /** ...every this many frames, at most this often (the splash can sit under the layer for ten seconds). */
 constexpr unsigned kWallRetryFrames = 16;
 constexpr unsigned kWallMaxAttempts = 600;
@@ -166,7 +199,7 @@ constexpr float kJunctionGain = 1.5F;
 /** The DAWN wordmark breathes ("make the dawn text pulse with a glow slightly", 2026-09-21). The wordmark is a
  * static texture the game draws once, so the pulse is this layer's: inside a window round the wordmark strip
  * the light glyphs are found on the frame (bright and low in saturation; nothing else in the window is, the
- * icon and the strip's own glow being blue), blurred into a soft halo that is added in the colour below, and
+ * strip's own glow being gold and the emblem ending above the window but for its lower point's tip), blurred into a soft halo that is added in the colour below, and
  * lifted a little themselves, all scaled by a cosine of this period (seconds per breath)... */
 constexpr float kPulsePeriodS = 4.0F;
 /** ...the halo's peak strength next to a glyph (additive, times the colour)... */
@@ -178,17 +211,18 @@ constexpr float kPulseCoreGain = 0.10F;
 /** The window, as fractions of the frame: the wordmark strip (render y 542..602 at 1080p, DAWN at 557..588)
  * with a margin for the halo, below DESTINY 2 (ends at 0.46) and above the prompt (0.73). Project Rising:
  * PROJECT RISING is wider than DAWN (render x 775..1144 at 1080p, 0.40..0.60), so the window is widened to
- * keep the halo's two sigma inside it. */
+ * keep the halo's two sigma inside it. Project Solstice: PROJECT SOLSTICE spans render x 745..1176
+ * (0.39..0.61), still inside the same window. */
 constexpr float kPulseLeft = 0.30F;
 constexpr float kPulseTop = 0.49F;
 constexpr float kPulseRight = 0.70F;
 constexpr float kPulseBottom = 0.565F;
-/** A frame pixel is a glyph as its darkest channel rises between these (the core is (205, 228, 255) so its
- * darkest channel is 0.80; the blue glow's and the icon's red is near 0). */
+/** A frame pixel is a glyph as its darkest channel rises between these (the Solstice core is (248, 236, 208)
+ * so its darkest channel is 0.82; the gold glow's blue is below 0.40). */
 constexpr float kPulseGlyphLow = 0.55F;
 constexpr float kPulseGlyphHigh = 0.75F;
-/** Halo colour: between the wordmark's inner glow (96, 156, 255) and its core. */
-constexpr std::array<float, 3> kPulseColour{110.0F / 255.0F, 170.0F / 255.0F, 1.0F};
+/** Halo colour: a warm gold between the wordmark's glow (214, 160, 72) and its cream core. */
+constexpr std::array<float, 3> kPulseColour{1.0F, 196.0F / 255.0F, 110.0F / 255.0F};
 /** Texture slots the pull field and the distance are read from, and their sampler's slot (Dear ImGui's
  * sampler is slot 0). */
 constexpr UINT kWallSlot = 2;
@@ -201,10 +235,10 @@ constexpr unsigned kFieldChannels = 2;
 /** Squared distance of a cell that is not the logo before the transform runs. */
 constexpr float kFarSquared = 1.0e12F;
 constexpr float kByteMax = 255.0F;
-/** Line colours, cycled by band. */
-constexpr std::array<float, 3> kColourA{150.0F / 255.0F, 205.0F / 255.0F, 1.0F};
-constexpr std::array<float, 3> kColourB{70.0F / 255.0F, 140.0F / 255.0F, 1.0F};
-constexpr std::array<float, 3> kColourC{205.0F / 255.0F, 232.0F / 255.0F, 1.0F};
+/** Line colours, cycled by band: the logo's gold, a deeper amber and its cream (Dawn's were three blues). */
+constexpr std::array<float, 3> kColourA{236.0F / 255.0F, 196.0F / 255.0F, 120.0F / 255.0F};
+constexpr std::array<float, 3> kColourB{196.0F / 255.0F, 140.0F / 255.0F, 62.0F / 255.0F};
+constexpr std::array<float, 3> kColourC{250.0F / 255.0F, 238.0F / 255.0F, 210.0F / 255.0F};
 
 /** The filigree fades in over this once it starts... */
 constexpr ULONGLONG kFadeInMs = 1'500;
@@ -254,6 +288,10 @@ struct alignas(16) Params {
     float colourA[4];
     float colourB[4];
     float colourC[4];
+    float raysOn, rayCentreY, rayCount, rayDriftPhase;
+    float rayStartLow, rayStartHigh, rayLengthMin, rayLengthSpan;
+    float rayTail, rayGlintSpacing, rayGlintPhase, rayGlintWidth;
+    float rayGlintGain, padding5, padding6, padding7;
 };
 static_assert(sizeof(Params) % 16 == 0, "constant buffers are sized in 16-byte rows");
 
@@ -284,7 +322,31 @@ cbuffer Params : register(b%u)
     float4 colourA;
     float4 colourB;
     float4 colourC;
+    float4 rays;        // on (0 / 1), sun centre y (fraction), rays per half, drift phase (ray spacings)
+    float4 raysShape;   // fade-in start, fade-in end, shortest length, length spread (fractions of the height)
+    float4 raysGlint;   // end fade, glint spacing (fraction of the height), glint phase, glint width
+    float4 raysExtra;   // glint gain, unused, unused, unused
 };
+float ray_hash(float k, float salt)
+{
+    return frac(sin(k * 12.9898 + salt * 78.233) * 43758.5453);
+}
+// Sun rays: the ray coordinate (an integer on a ray) and the ray's brightness there, at most 1 at a glint.
+float2 ray_at(float2 p)
+{
+    float dx = abs(p.x - 0.5 * frameTime.x);
+    float dy = p.y - rays.y * frameTime.y;
+    float r = sqrt(dx * dx + dy * dy) / frameTime.y;
+    float a = atan2(dx, -dy);                               // 0 straight up, pi straight down
+    float u = a * rays.z / 3.14159265 - rays.w;
+    float k = floor(u + 0.5);
+    float len = raysShape.z + raysShape.w * ray_hash(k, 1.0);
+    float strength = 0.45 + 0.55 * ray_hash(k, 2.0);
+    float fade = smoothstep(raysShape.x, raysShape.y, r) * (1.0 - smoothstep(len - raysGlint.x, len, r));
+    float g = (frac(r / raysGlint.y - raysGlint.z + ray_hash(k, 3.0)) - 0.5) * raysGlint.y / raysGlint.w;
+    float glint = exp(-g * g);
+    return float2(u, fade * strength * (1.0 + raysExtra.x * glint) / (1.0 + raysExtra.x));
+}
 // Smooth escape time of z under z -> z*z + c, or -1 when it stays bounded for the whole budget.
 float escape(float2 z, float2 c)
 {
@@ -298,7 +360,7 @@ float escape(float2 z, float2 c)
     return e;
 }
 // Unwrapped band coordinate of the left medallion at pixel p, and its radial fade (0 where undrawn).
-float2 band_at(float2 p)
+float2 julia_at(float2 p)
 {
     float2 centre = medallion.xy * frameTime.xy;
     float2 rel = (p - centre) / (medallion.z * frameTime.y);
@@ -333,6 +395,20 @@ float2 band_at(float2 p)
     float u = e * bandsLook.x / bandsLook.y + shape.w;
     return float2(u, e < 0.0 ? 0.0 : fade);
 }
+// The pattern at p: sun rays, or Dawn's Julia medallion.
+float2 band_at(float2 p)
+{
+    float2 b;
+    [branch] if (rays.x > 0.5)
+    {
+        b = ray_at(p);
+    }
+    else
+    {
+        b = julia_at(p);
+    }
+    return b;
+}
 // A thin line where the band coordinate crosses an integer, about linePixels wide either side.
 float line_of(float u, float fw)
 {
@@ -362,7 +438,9 @@ float4 main(PS_INPUT input) : SV_Target
     float l2 = line_of(b2.x, fw2) * b2.y;
     float wgt = 0.5 + 0.5 * smoothstep(0.0, shape.z, dist);
     float a = wgt * l1 + (1.0 - wgt) * l2;
-    float3 col = (wgt * l1 * palette(b1.x) + (1.0 - wgt) * l2 * palette(b2.x)) / max(a, 1e-5);
+    // A ray sits on an integer, where the palette would switch; half a band on, each ray keeps one colour.
+    float shift = 0.5 * rays.x;
+    float3 col = (wgt * l1 * palette(b1.x + shift) + (1.0 - wgt) * l2 * palette(b2.x + shift)) / max(a, 1e-5);
     if (packing.w > 0.5)
     {
         // The hitbox: the fractal lines stop at the outer edge of the outline line, which sits wrap.x
@@ -376,7 +454,10 @@ float4 main(PS_INPUT input) : SV_Target
         a = raw * stop * (1.0 + swirl.z * (1.0 - stop));
         float2 relHere = (float2(mid - dist, px.y) - medallion.xy * frameTime.xy) / (medallion.z * frameTime.y);
         float radial = 1.0 - smoothstep(medallion.w, 1.0, length(relHere));
-        float outline = (1.0 - smoothstep(0.0, wrap.y, abs(wallDist - wrap.x))) * radial * (1.0 + swirl.z * raw);
+        // No outline under the sun rays: it read as a gold rim round the logo ("se ve raro el logo tiene como un
+        // reborde dorado", 2026-12-11). The rays still stop short of the logo.
+        float outline = (1.0 - smoothstep(0.0, wrap.y, abs(wallDist - wrap.x))) * radial * (1.0 + swirl.z * raw)
+                        * (1.0 - rays.x);
         float3 outlineColour = lerp(colourA.rgb, colourC.rgb, raw);
         col = (a * col + outline * outlineColour) / max(a + outline, 1e-5);
         a = max(a, outline);
@@ -697,7 +778,7 @@ void distance_transform_1d(const float* f, std::size_t stride, int n, float* d, 
 }
 
 /**
- * Builds the logo wall from the frame: reads the back buffer back once, averages its brand-blue mask
+ * Builds the logo wall from the frame: reads the back buffer back once, averages its brand-colour mask
  * into cells of kWallDownsample texels, blurs the cells with a Gaussian of kWallSigma and turns the
  * gradient into the pull (pixels, towards the logo), and takes the cells' exact distance transform
  * (pixels to the nearest logo cell); both go into one RGBA32F texture.
@@ -743,8 +824,8 @@ void distance_transform_1d(const float* f, std::size_t stride, int n, float* d, 
             const auto* rows = static_cast<const std::byte*>(mapped.pData);
             const unsigned redOffset = layout == WallLayout::rgba8 ? 0 : 2;
             const unsigned blueOffset = layout == WallLayout::rgba8 ? 2 : 0;
-            const auto blueMin = static_cast<unsigned>(kWallBlueMin * kByteMax);
-            const auto redMax = static_cast<unsigned>(kWallRedMax * kByteMax);
+            const auto redMin = static_cast<unsigned>(kWallRedMin * kByteMax);
+            const auto warmMin = static_cast<unsigned>(kWallWarmMin * kByteMax);
             for (unsigned y = 0; y < height; ++y) {
                 for (unsigned x = 0; x < width; ++x) {
                     unsigned hits = 0;
@@ -764,7 +845,7 @@ void distance_transform_1d(const float* f, std::size_t stride, int n, float* d, 
                             const auto red = static_cast<unsigned>(texel[redOffset]);
                             const auto blue = static_cast<unsigned>(texel[blueOffset]);
                             ++count;
-                            const bool logo = blue > blueMin && red < redMax;
+                            const bool logo = red > redMin && red > blue + warmMin;
                             hits += logo ? 1U : 0U;
                             full[static_cast<std::size_t>(sy) * shape.Width + sx] = logo ? 1U : 0U;
                         }
@@ -1003,8 +1084,9 @@ void draw_shader_pass(const ImGuiViewport& viewport) noexcept {
     params.keepHigh = kKeepHigh;
     params.bands = kBands;
     params.bandPeriod = kBandPeriod;
-    params.lineAlpha = kLineAlpha;
-    params.linePixels = kLinePixels;
+    // A ray's brightness is scaled so a glint peaks at 1, so its opacity carries the glint's gain.
+    params.lineAlpha = kRays ? kRayAlpha * (1.0F + kRayGlintGain) : kLineAlpha;
+    params.linePixels = kRays ? kRayLinePixels : kLinePixels;
     params.packStart = kPackStart;
     params.packWidth = kPackWidth;
     params.wallPull = kWallPull;
@@ -1026,6 +1108,19 @@ void draw_shader_pass(const ImGuiViewport& viewport) noexcept {
     params.pulseBottom = kPulseBottom;
     params.pulseGlyphLow = kPulseGlyphLow;
     params.pulseGlyphHigh = kPulseGlyphHigh;
+    params.raysOn = kRays ? 1.0F : 0.0F;
+    params.rayCentreY = kRayCentreY;
+    params.rayCount = kRayCount;
+    params.rayDriftPhase = kRayDriftPerSec * seconds;
+    params.rayStartLow = kRayStartLow;
+    params.rayStartHigh = kRayStartHigh;
+    params.rayLengthMin = kRayLengthMin;
+    params.rayLengthSpan = kRayLengthSpan;
+    params.rayTail = kRayTail;
+    params.rayGlintSpacing = kRayGlintSpacing;
+    params.rayGlintPhase = seconds / kRayGlintPeriodS;
+    params.rayGlintWidth = kRayGlintWidth;
+    params.rayGlintGain = kRayGlintGain;
     for (std::size_t channel = 0; channel < 3; ++channel) {
         params.pulseColour[channel] = kPulseColour[channel];
         params.colourA[channel] = kColourA[channel];

@@ -1,0 +1,58 @@
+# Project Solstice — Matriz de funcionalidades
+
+- Versión: 0.1.0-dev (11-12-2026). Se actualiza en cada bloque de trabajo.
+- Referencias de código: Sunrise = `F:\Compilaciones\sunrise` @ `9ab7b50b` (salvo que se indique `ec2df8bd`);
+  Dawn = `F:\Compilaciones\dawn` @ `f58981c` (v1.7.2 + commits posteriores); Rising = `F:\Compilaciones\project-rising`;
+  Misiones = `bin\x64\Sunrise\scripts` (SunriseMissions @ `71aa99a`).
+
+## Estados
+
+**IV** implementada y validada · **IP** implementada parcialmente · **EX** experimental · **PNF** presente pero no funcional ·
+**NI** no implementada · **INC** incompatible · **?** desconocida.
+
+**Regla de esta versión:** ninguna funcionalidad se ha validado todavía en el juego dentro de Project Solstice, así que
+nada se marca **IV**. Lo que se apoya solo en código, README o notas de los autores se marca **IP/EX** con la nota
+"no verificado aquí". La columna Solstice es el *plan*, no un estado.
+
+## Matriz
+
+| Subsistema | Dawn | Sunrise | Rising (antecedente) | Solstice (plan) | Evidencia |
+|---|---|---|---|---|---|
+| Inicialización del cliente | IP — proxy `steam_api64.dll`, `state/runtime/state_runtime.cpp` | IP — proxy `steam_api64.dll`, `core` + servidor embebido | IP — arranque registrado en `sunrise.log` 18-11-2026 | Integrar (base Sunrise) | árboles `src/`, log |
+| Gameplay offline | IP | IP — "Load into any Destination (matchmade activities are currently broken)" | IP | Integrar | README Sunrise |
+| Actividades (motor) | IP — `state/activity` (442 arch.), motor `coo` (77), `server/runtime/activity` (140) | IP — `client/content/activity` (159), SDK Lua, `activity_sdk.pack` | IP — usa el de Sunrise | Integrar: motor Sunrise + registro común | árboles `src/` |
+| Misiones de campaña | IP — 8 guiones (Omega, Beyond Infinity, Gateway, Deadly Trial, Deep Storage, Pact, Hijacked, New Light) + Adieu/Homecoming/One AU nativos | IP — 47 actividades en SunriseMissions, incluidas las de Dawn portadas con huecos | IP — reutiliza SunriseMissions | Integrar; clasificar cada misión (cargada/parcial/jugable) | `Dawn/scripts/*.lua`, `DAWN_MISSION_GAPS.md` |
+| Campañas (encadenado) | ? | IP — `mission_*` Red War/Shadowkeep, `RED_WAR.md` | ? | Investigar | `scripts/RED_WAR.md` |
+| Strikes | IP — `strike_pact.lua`, `strike_bond.lua` | IP — `strike_pact`, `strike_bond` (huecos listados) | IP | Integrar | `DAWN_MISSION_GAPS.md` |
+| Raids | NI | EX — `raid_gluttony_0` | ? | Investigar | `scripts/raid_gluttony_0` |
+| Patrullas | IP — `*_freeroam.json` | IP — `*_freeroam` (EDZ, Luna, Mercurio, Nessus, Tangled Shore, Dreaming City…) | IP | Integrar | carpetas de scripts |
+| Personajes | IP — `state/account`, editor | IP — `state/account` (25) | IP | Unificar | árboles `src/` |
+| Inventario | IP — Loadout Studio | IP — `state/investment` | IP — Loadout Studio sobre `investment::store` | Unificar (almacén Sunrise) | `PROJECT-RISING.md` Fase 3 |
+| Equipamiento | IP — `core/ui/modules/loadout` (27) | IP — `state/equipment`, `middleware/datagen/family4/loadout` | IP — probado: un arma de mod se da y aparece en el inventario | Unificar | `PROJECT-RISING.md` |
+| Subclases | IP — selección de subclase y sintonía en Loadout | IP | IP | Unificar | README Dawn |
+| Habilidades | IP — habilidades por subclase en editor | IP — nativas del cliente | IP — `kAbilityFields` | Extender (framework propio, post-MVP) | `PROJECT-RISING.md` |
+| IA de enemigos | IP — nativa del cliente, controlada por pasos de misión | IP — nativa; escuadrones del SDK | ? | Integrar (sin reimplementar la IA) | `DAWN_MISSION_GAPS.md` |
+| Loot | IP — `forest_candy_drops`, tablas de recompensa autoradas | IP — `state/rewards` | ? | Integrar | `client/hooks/bootflow/forest_candy_drops.h` |
+| NPC / vendedores | IP — `state/vendors` (11), `vendor_*.txt` | IP — `client/content/vendors`, `web_service_vendor_actions.cpp` | ? | Integrar (comparar implementaciones) | árboles `src/` |
+| Eventos estacionales | IP — `event_presets/*.txt` (Dawning, FotL, Iron Banner, Solstice…) | ? | ? | Integrar como módulo de Dawn | `payload/Dawn/event_presets` |
+| Guardado persistente | IP — `player-state.db` (SQLite WAL) | IP — `investment.sqlite3` (SQLite v3) | IP — usa Sunrise + copias en `editor-backups` | Integrar (Sunrise) + migrador desde `player-state.db` | §6 C1 del informe |
+| Cooperativo | NI (sin `state/coop`) | EX — `state/coop`, `middleware/gameplay/peer`, solo LAN, ECDH (solo en `master` posterior a `ec2df8bd`) | NI (base `ec2df8bd`) | Integrar desde Sunrise `master` | commits `e4b20e8d`, `235bdfcf`, `343be965` |
+| Scripting | IP — Lua con grafos de pasos y capacidades nativas | IP — Lua 5.4.8, API de misiones, declaraciones generadas | IP | Unificar sobre la API de Sunrise | `vendor/lua`, SDK |
+| Paquetes personalizados / mods | NI (README avisa de conflictos) | IP — `state/mods` (27), `mod.json` v3, Sunrise Studio | IP — admite paquetes 0x0C00–0x0FFF | Integrar | `state/mods/manifest/mod_manifest_parser.cpp` |
+| Localización | IP — `steam.language`, copias "antes-idioma" | IP — `steam.language` | ? | Unificar; es-419/es-ES/en según paquetes instalados (hoy: depot 1085668, español de España) | `settings.json` |
+| Launcher | NI — instalador PowerShell transaccional | NI — instalación manual | IP — `Install-Rising.ps1` (instalar, actualizar, restaurar, desinstalar) | IP — `Install-Solstice.ps1` probado sobre copia desechable (12/12); launcher gráfico en 0.4.0 | `tools/install` |
+| Herramientas de depuración | IP — sondas y trazas (58 arch. `probe/trace`), diagnósticos de misión | IP — overlay ImGui (Insert), logging por niveles, `studio_attach` | IP | Integrar | árboles `src/` |
+| Cámara en tercera persona | IP — `client/camera`, `client/hooks/camera` | NI | IP — probado en un mapa de mod | Integrar desde Rising | `PROJECT-RISING.md` Fase 1 |
+| Movimiento (teleport, noclip, vuelo) | IP — sin requerir trampas | IP — noclip/vuelo exigen `client.cheats` | IP — criterio de Dawn | Integrar con *feature flag* | `PROJECT-RISING.md` |
+| HUD | IP — `core/ui/hud` (10) | IP — `core/ui/hud` (16), más capas | IP | Integrar (Sunrise) | árboles `src/` |
+| Pantalla de título / splash | IP — v1.7.3 | NI | IP — 0.2.3 sin probar en juego | IP — logo y paleta de Solstice (`tools/branding/`), sin probar en juego | `PROJECT-RISING.md` |
+| Instalación transaccional | IP — `.dawn/release-backups`, diario, SHA-256 | NI | IP | Integrar | `Install-Dawn.ps1` |
+| Pruebas automáticas | IP — pruebas del instalador | NI — `tests/` retirado en `958eed0a` | ? | IP — 72 comprobaciones unitarias del núcleo, en CI | `tests/unit`, `docs/TESTING.md` |
+| Solstice Core (registro de módulos) | — | — | — | IP — implementado y probado con pruebas unitarias; sin prueba en el juego | `src/solstice/core` |
+| Configuración `solstice.json` | — | — | — | IP — esquema 1, recuperación, flags; sin prueba en el juego | `src/solstice/config` |
+| Comprobación del cliente | — | Dispersa (`kClientBuild`…) | — | IP — central, por cabecera PE; sin prueba en el juego | `src/solstice/compatibility` |
+
+## Pruebas de referencia pendientes (antes de integrar)
+
+Ninguna se ha ejecutado aún. Para cada fila con IP se definirá en `docs/TESTING.md` un smoke test manual reproducible
+(pasos, resultado esperado, log esperado) contra la DLL de referencia correspondiente de `.runtime-backups`.

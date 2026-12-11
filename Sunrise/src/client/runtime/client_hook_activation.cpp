@@ -6,6 +6,7 @@
 #include <span>
 #include <string_view>
 
+#include "../../solstice/runtime/solstice_runtime.h"
 #include "../../core/logging/log.h"
 #include "../../core/settings/settings.h"
 #include "../../core/ui/busy/busy.h"
@@ -194,13 +195,17 @@ void clear_game_targets() noexcept {
     // Always attached: its hooks also carry fly, sword skate and the frame polls.
     // Project Rising: the third-person camera reads its keys on that frame poll, so it attaches
     // only when teleport did, as in Dawn.
-    if (hooks::teleport::install()) {
+    if (hooks::teleport::install() && solstice::runtime::features().thirdPersonCamera) {
         (void)hooks::camera::install();
     }
     // Project Rising: noclip attaches whether or not cheats are on, as in Dawn; it does nothing
     // until the Movement page enables it. Noclip owns its Havok-step target, so a patch-specific
     // miss cannot disable teleport.
-    (void)hooks::noclip::install();
+    // Solstice: `movementWithoutCheats` false restores Sunrise's rule (noclip needs cheats).
+    if (solstice::runtime::features().movementWithoutCheats
+        || core::settings::get().client.cheats) {
+        (void)hooks::noclip::install();
+    }
     // Infinite ammo stays a cheat; the flag is fixed for the session.
     if (core::settings::get().client.cheats) {
         (void)hooks::infinite_ammo::install();

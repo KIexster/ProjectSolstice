@@ -3,6 +3,7 @@
  * survives the next launch with no settings edit.
  */
 
+#include "../../../solstice/runtime/solstice_runtime.h"
 #include "movement_panel.h"
 
 #include <Windows.h>
@@ -129,7 +130,13 @@ key_picker(const char* id, CaptureTarget target, std::uint32_t& virtualKey, floa
 
 /** Draws the movement module inside the active Core UI frame. */
 void draw() noexcept {
-    // Project Rising: unlocked without cheats, as in Dawn.
+    // Solstice: unlocked without cheats (Dawn's rule) unless `movementWithoutCheats` is off.
+    if (!solstice::runtime::features().movementWithoutCheats
+        && !core::settings::get().client.cheats) {
+        ImGui::TextWrapped("Noclip and fly need client.cheats in settings.json, because "
+                           "movementWithoutCheats is off in solstice.json.");
+        ImGui::Spacing();
+    }
     client::movement::Settings settings = client::movement::get();
     bool changed = false;
 

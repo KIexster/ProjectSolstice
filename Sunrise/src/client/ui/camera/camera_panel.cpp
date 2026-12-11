@@ -118,7 +118,7 @@ void draw_bindings() noexcept {
         }
         ImGui::EndTable();
     }
-    if (g_reservedKey) { ImGui::TextWrapped("That key opens the Project Rising menu. Choose another key."); }
+    if (g_reservedKey) { ImGui::TextWrapped("That key opens the Project Solstice menu. Choose another key."); }
     if (ImGui::Button("Reset key bindings")) {
         settings::reset_bindings();
         g_capturing = Action::count;

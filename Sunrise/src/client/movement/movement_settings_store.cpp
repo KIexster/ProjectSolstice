@@ -4,6 +4,7 @@
  * read once and never change after that.
  */
 
+#include "../../solstice/runtime/solstice_runtime.h"
 #include "movement_settings_store.h"
 
 #include <Windows.h>
@@ -262,6 +263,13 @@ Settings get() noexcept {
     AcquireSRWLockShared(&g_lock);
     Settings snapshot = g_settings;
     ReleaseSRWLockShared(&g_lock);
+    // Solstice: with `movementWithoutCheats` off, noclip and fly need client.cheats again, as in
+    // Sunrise. The stored choices stay on disk and come back when the flag or cheats allow them.
+    if (!solstice::runtime::features().movementWithoutCheats
+        && !core::settings::get().client.cheats) {
+        snapshot.noclipEnabled = false;
+        snapshot.flyEnabled = false;
+    }
     return snapshot;
 }
 

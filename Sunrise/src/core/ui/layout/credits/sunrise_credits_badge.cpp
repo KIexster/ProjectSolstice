@@ -59,8 +59,8 @@ void draw() noexcept {
         // Shell work waits until the synchronous present call has unwound.
         request_open();
     }
-    // Project Rising credits both runtimes it is built from (GPL-3.0).
-    ImGui::SetItemTooltip("Project Rising is built on Project Sunrise (stanuwu and the Sunrise "
+    // Project Solstice credits both runtimes it is built from (GPL-3.0).
+    ImGui::SetItemTooltip("Project Solstice is built on Project Sunrise (stanuwu and the Sunrise "
                           "contributors) with features ported from Project Dawn (isinternets and "
                           "the Dawn contributors). GPL-3.0. Click to open the Sunrise source.");
 }

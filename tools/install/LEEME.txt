@@ -1,0 +1,40 @@
+PROJECT SOLSTICE
+================
+
+Beyond the First Light.
+
+Runtime unificado de Project Sunrise 0.6 y Project Dawn para Destiny 2 (build
+86657.20.08.23.1800.d2_rc). Versión de desarrollo: todavía no está validada en el juego.
+
+Configuración propia: bin\x64\Sunrise\solstice.json (se crea en el primer arranque).
+  "enforceClientCheck"       comprueba que el cliente es la build 86657 (true por defecto)
+  "features" > "thirdPersonCamera"      cámara en tercera persona de Dawn (F5/F6/F7)
+  "features" > "loadoutStudio"          página Loadout de Dawn
+  "features" > "movementWithoutCheats"  noclip y vuelo sin client.cheats (regla de Dawn)
+Si el archivo se daña, Solstice lo renombra a solstice.json.invalid y crea uno nuevo.
+
+Instalar
+--------
+1. Cierra Destiny 2.
+2. Ejecuta Install-Solstice.cmd y escribe la carpeta del juego (la que tiene destiny2.exe).
+
+Solo se reemplaza bin\x64\steam_api64.dll (por ejemplo, el de Project Rising). Si hay un
+steam_api64.dll en la carpeta principal del juego, se aparta a la copia de seguridad.
+No se tocan bin\x64\Sunrise (cuenta, mods, guiones, ajustes), las carpetas de Dawn ni los
+ajustes de pantalla.
+
+Actualizar:   Update-Solstice.cmd      (conserva todo; no baja de versión)
+Deshacer:     Restore-Solstice.cmd     (vuelve al estado anterior a la última instalación)
+Desinstalar:  Uninstall-Solstice.cmd   (deshace todas las instalaciones y devuelve el runtime
+                                        que había antes, por ejemplo Project Rising)
+
+Copias de seguridad en <juego>\.solstice\release-backups. Nada se borra: lo que una
+restauración reemplaza queda en la carpeta after-restore de esa copia.
+Para ver qué haría sin cambiar nada: Install-Solstice.cmd -WhatIf
+
+Licencia
+--------
+GPL-3.0-only. Project Solstice se basa en Project Sunrise (stanuwu y colaboradores,
+github.com/stanuwu/Sunrise) e incorpora código de Project Dawn (isinternets y colaboradores,
+github.com/isinternets/Dawn), que incluye partes derivadas de Sundial (KyleThmpsn). Las
+licencias están en .solstice\licenses.

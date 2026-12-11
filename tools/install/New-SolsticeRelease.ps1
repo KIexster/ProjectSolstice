@@ -1,0 +1,65 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+Packages a Project Solstice release: <OutputDirectory>\ProjectSolstice-<release>.zip.
+.DESCRIPTION
+Adapted from Project Rising's New-RisingRelease.ps1 (itself from Project Dawn's New-DawnRelease.ps1,
+github.com/isinternets/Dawn, GPL-3.0). Takes the Release DLL, the installer scripts from tools\install and
+the licenses from rising\licenses plus LICENSE and THIRD_PARTY_NOTICES.md, and writes release.json with each
+payload file's size and SHA-256. Nothing is uploaded anywhere.
+.EXAMPLE
+.\New-SolsticeRelease.ps1 -Release 0.1.0
+#>
+param(
+    [Parameter(Mandatory)] [ValidatePattern('^[0-9]+(\.[0-9]+){1,3}$')] [string] $Release,
+    [string] $DllPath = 'F:\Compilaciones\ProjectSolstice\build\x64\Release\steam_api64.dll',
+    [string] $OutputDirectory = 'F:\Compilaciones\ProjectSolstice\releases'
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) { throw "Build the Release DLL first: $DllPath" }
+# The runtime keeps Sunrise's version resource so Sundial still recognises it.
+if ((Get-Item -LiteralPath $DllPath).VersionInfo.FileVersion -ne '0.6.0.0') { throw 'Unexpected runtime version.' }
+if (-not (Select-String -LiteralPath $DllPath -Pattern 'PROJECT SOLSTICE' -SimpleMatch -Encoding ascii -Quiet)) {
+    throw 'The Release DLL is not a Project Solstice build.'
+}
+
+$name = "ProjectSolstice-$Release"
+$folder = Join-Path $OutputDirectory $name
+$zip = "$folder.zip"
+if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath $zip)) { throw "Release $Release already exists in $OutputDirectory." }
+$payload = Join-Path $folder 'payload'
+[IO.Directory]::CreateDirectory($payload) | Out-Null
+
+$files = New-Object 'System.Collections.Generic.List[object]'
+function Add-Payload([string] $Source, [string] $Relative) {
+    $target = Join-Path $payload ($Relative.Replace('/', '\'))
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $target
+    $item = Get-Item -LiteralPath $target
+    $files.Add([ordered]@{ path = $Relative; size = $item.Length; sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash })
+}
+
+Add-Payload $DllPath 'bin/x64/steam_api64.dll'
+Add-Payload (Join-Path $repo 'LICENSE') '.solstice/licenses/Solstice-LICENSE.txt'
+Add-Payload (Join-Path $repo 'THIRD_PARTY_NOTICES.md') '.solstice/licenses/Solstice-THIRD_PARTY_NOTICES.md'
+foreach ($license in Get-ChildItem -LiteralPath (Join-Path $repo 'rising\licenses') -File) {
+    Add-Payload $license.FullName ('.solstice/licenses/' + $license.Name)
+}
+foreach ($script in 'Install-Solstice.ps1', 'Install-Solstice.cmd', 'Update-Solstice.cmd', 'Restore-Solstice.cmd',
+                    'Uninstall-Solstice.cmd', 'LEEME.txt') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $folder $script)
+}
+$commit = (& git -C $repo rev-parse --short HEAD 2>$null)
+$manifest = [ordered]@{
+    schema = 1; product = 'Project Solstice'; release = $Release; gameBuild = 86657
+    runtime = '0.6.0.0'; base = "Solstice $commit"; createdUtc = [DateTime]::UtcNow.ToString('o')
+    files = $files.ToArray()
+}
+[IO.File]::WriteAllText((Join-Path $folder 'release.json'), (ConvertTo-Json -InputObject $manifest -Depth 10), $utf8)
+Compress-Archive -Path (Join-Path $folder '*') -DestinationPath $zip
+Write-Host "Release: $zip"
+Write-Host "Folder:  $folder"

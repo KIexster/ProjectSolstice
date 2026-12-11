@@ -24,7 +24,7 @@ constexpr float kLabelInset = 10.0F;
 constexpr float kSelectedTextShift = 4.0F;
 /** 2 authored pixels give hovered text a smaller move than selected text. */
 constexpr float kHoveredTextShift = 2.0F;
-/** 3 authored pixels keep the orange rail visible without taking label space. */
+/** 3 authored pixels keep the accent rail visible without taking label space. */
 constexpr float kSelectionRailWidth = 3.0F;
 /** 7 authored pixels shorten each end of the rail inside the rounded tab. */
 constexpr float kSelectionRailInset = 7.0F;

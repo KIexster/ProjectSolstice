@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.0-dev — en curso
+
+- Solstice Core: registro de módulos, `solstice.json` (esquema 1) y comprobación central del cliente 86657.
+- Feature flags para las funciones de Dawn: `thirdPersonCamera`, `loadoutStudio`, `movementWithoutCheats`.
+- Marca "PROJECT SOLSTICE" en el HUD, el menú y los créditos y en las texturas del título (`tools/branding/make_title_textures.py`, generadas sobre la base de Dawn 1.7.3).
+- Logo de Project Solstice (`tools/branding/solstice_logo.png`, diseño del usuario) en la pantalla de título y en el
+  logo animado del HUD y del menú (`make_logo_sheet.py`); paleta acorde: azul noche, oro y crema en el fondo del
+  título, la filigrana animada (que ahora detecta el logo por su color cálido) y el tema de la interfaz (acento oro
+  en lugar del naranja de Sunrise).
+- Rayos de sol animados detrás del logo y del título en lugar de los medallones fractales de Dawn (vista previa:
+  `tools/branding/preview_title_rays.py`); quitadas las espirales fijas de las esquinas.
+- Pantalla de Bungie con la paleta de Bungie (letras blancas sobre fondo carbón, arco gris, punto azul) en lugar del
+  azul de Dawn; las pantallas de carga del arranque en el mismo gris neutro.
+- Pruebas unitarias del núcleo (72 comprobaciones) y ejecución en CI.
+- Instalador transaccional `Install-Solstice.ps1` y empaquetador `New-SolsticeRelease.ps1`, con prueba automática sobre una copia desechable del juego. Corregida la vista previa `-WhatIf` heredada.
+
+## 0.0.1-dev — 11-12-2026
+
+- Fase Cero: informe de descubrimiento, matriz de funcionalidades y decisiones de arquitectura (`docs/`).
+- Importada la historia de Sunrise hasta `ec2df8bd` (0.6.0) y el trabajo de Project Rising 0.2.3 como base.
+- Documentación inicial: README, AGENTS, avisos de terceros ampliados con Dawn y Sundial.

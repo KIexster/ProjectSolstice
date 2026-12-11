@@ -7,9 +7,9 @@ GPL-3.0-only y conserva los créditos y avisos de los dos proyectos.
 ## Base
 
 - Sunrise, commit `ec2df8bd` (20-10-2026, versión 0.6.0, ajustes esquema 18, cuenta SQLite v3):
-  la versión con la que es compatible Sundial 0.6, que instala Haven y Furias III.
+  la versión con la que es compatible Sundial 0.6 y los mods que instala.
 - Rama `project-rising` (worktree de `F:\Compilaciones\sunrise`).
-- Parche de Haven: `Sunrise/src/server/bap/encrypted/push/activity/activity_mission_seed_roster.cpp`
+- Parche para mapas de mod: `Sunrise/src/server/bap/encrypted/push/activity/activity_mission_seed_roster.cpp`
   publica la burbuja de una actividad añadida por un mod en lugar de rechazarla
   (el catálogo `activity_sdk.pack` solo contiene contenido original).
 - Se mantienen la carpeta `Sunrise`, la versión 0.6.0 y el esquema de ajustes para que Sundial
@@ -50,7 +50,7 @@ interfaces de Sunrise.
 
 ## Progreso
 
-### Fase 1 (12-11-2026) — probada en el juego: funciona (tercera persona en Haven, marca visible)
+### Fase 1 (12-11-2026) — probada en el juego: funciona (tercera persona en un mapa de mod, marca visible)
 
 - Cámara en tercera persona de Dawn: `client/camera/*` (ajustes en `Sunrise\camera.json`,
   mismo formato que Dawn), `client/hooks/camera/third_person.cpp` y `policy.h`,
@@ -83,7 +83,7 @@ interfaces de Sunrise.
 - Probado en el juego del usuario: instalar, restaurar (vuelve la DLL exacta), reinstalar y
   desinstalar en simulación. Instalada la 0.1.0.
 
-### Fase 3 (12-11-2026) — Loadout Studio: probado en el juego con la 0.2.1 (funciona: Furias III se da y aparece en el inventario)
+### Fase 3 (12-11-2026) — Loadout Studio: probado en el juego con la 0.2.1 (funciona: un arma de mod se da y aparece en el inventario)
 
 - Copiados de Dawn: `core/ui/modules/loadout/**` (página "Loadout"), `state/editor/**`,
   `state/account/inventory/placement.h`, `client/hooks/bootflow/bc7_codec.*`, `vendor/sundial/*`.
@@ -105,7 +105,7 @@ interfaces de Sunrise.
   `graphics_window_input.cpp` (portapapeles). Instalada como 0.2.0 con `-Update`.
 - 0.2.1 (primera prueba en el juego: la página carga):
   - Sunrise `tables::package_of` no reconoce paquetes desde 0x0C00 y los mods de Sundial usan
-    0x0CFA–0x0CFF, así que los objetos de mods (Furias III) parecían marcadores y se ocultaban
+    0x0CFA–0x0CFF, así que los objetos de mods parecían marcadores y se ocultaban
     con los "Dummy Items". `readable_tag` (catalog_packages.cpp) y `valid_tag` (preview.cpp)
     aceptan hasta 0x0FFF.
   - El Apply se rechazaba ("Equipped gear must match its equipment slot") por equipo que el

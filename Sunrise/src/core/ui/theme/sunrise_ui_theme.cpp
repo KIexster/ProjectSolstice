@@ -23,34 +23,34 @@ constexpr ImVec2 kItemSpacing{10.0F, 6.0F};
 /** 7 by 4 padding gives navigation and settings controls one shared spacing. */
 constexpr ImVec2 kFramePadding{7.0F, 4.0F};
 
-/** Near-white text stays readable on every Sunrise panel. */
-constexpr ImVec4 kText{0.92F, 0.94F, 0.97F, 1.0F};
-/** Muted blue-gray text marks inactive or explanatory content. */
-constexpr ImVec4 kMutedText{0.48F, 0.53F, 0.61F, 1.0F};
-/** The darkest blue-gray forms the main window canvas. */
-constexpr ImVec4 kWindow{0.035F, 0.043F, 0.058F, 0.98F};
-/** A raised blue-gray separates child panels from the main canvas. */
-constexpr ImVec4 kPanel{0.055F, 0.066F, 0.087F, 1.0F};
+/** Warm near-white text, the logo's cream, stays readable on every panel. */
+constexpr ImVec4 kText{0.96F, 0.94F, 0.89F, 1.0F};
+/** Muted gray-violet text marks inactive or explanatory content. */
+constexpr ImVec4 kMutedText{0.56F, 0.56F, 0.64F, 1.0F};
+/** Project Solstice: the title screen's midnight navy forms the main window canvas. */
+constexpr ImVec4 kWindow{0.035F, 0.040F, 0.075F, 0.98F};
+/** A raised navy separates child panels from the main canvas. */
+constexpr ImVec4 kPanel{0.052F, 0.058F, 0.100F, 1.0F};
 /** A lighter panel tone marks passive controls and scrollbars. */
-constexpr ImVec4 kControl{0.095F, 0.11F, 0.14F, 1.0F};
+constexpr ImVec4 kControl{0.090F, 0.098F, 0.160F, 1.0F};
 /** The hover tone gives a restrained pointer response. */
-constexpr ImVec4 kControlHovered{0.14F, 0.16F, 0.20F, 1.0F};
-/** Sunrise orange identifies selection and active controls. */
-constexpr ImVec4 kAccent{0.95F, 0.42F, 0.16F, 1.0F};
-/** A brighter orange keeps hovered active controls distinct. */
-constexpr ImVec4 kAccentHovered{1.0F, 0.52F, 0.22F, 1.0F};
-/** A deeper orange keeps text contrast on pressed controls. */
-constexpr ImVec4 kAccentActive{0.82F, 0.31F, 0.10F, 1.0F};
+constexpr ImVec4 kControlHovered{0.135F, 0.145F, 0.225F, 1.0F};
+/** The logo's gold identifies selection and active controls (Sunrise: orange 0.95, 0.42, 0.16). */
+constexpr ImVec4 kAccent{0.89F, 0.72F, 0.39F, 1.0F};
+/** A lighter gold keeps hovered active controls distinct. */
+constexpr ImVec4 kAccentHovered{0.96F, 0.82F, 0.52F, 1.0F};
+/** A deep amber keeps text contrast on pressed controls. */
+constexpr ImVec4 kAccentActive{0.60F, 0.42F, 0.15F, 1.0F};
 /** A cool low-contrast edge separates panels without bright outlines. */
-constexpr ImVec4 kBorder{0.16F, 0.19F, 0.24F, 1.0F};
+constexpr ImVec4 kBorder{0.17F, 0.18F, 0.27F, 1.0F};
 /** Selection uses a translucent accent so selected text stays readable. */
-constexpr ImVec4 kSelection{0.95F, 0.42F, 0.16F, 0.28F};
+constexpr ImVec4 kSelection{0.89F, 0.72F, 0.39F, 0.28F};
 /** An unselected tab sits between the panel and a passive control. */
-constexpr ImVec4 kTab{0.075F, 0.088F, 0.113F, 1.0F};
+constexpr ImVec4 kTab{0.070F, 0.078F, 0.128F, 1.0F};
 /** A selected tab reads as part of the panel below it. */
-constexpr ImVec4 kTabSelected{0.12F, 0.14F, 0.175F, 1.0F};
+constexpr ImVec4 kTabSelected{0.115F, 0.125F, 0.195F, 1.0F};
 /** A table header sits one step above the panel it is drawn on. */
-constexpr ImVec4 kTableHeader{0.10F, 0.12F, 0.155F, 1.0F};
+constexpr ImVec4 kTableHeader{0.098F, 0.106F, 0.172F, 1.0F};
 /** Alternate table rows shift just enough to follow a wide row across. */
 constexpr ImVec4 kTableRowAlt{1.0F, 1.0F, 1.0F, 0.025F};
 /** A zero-alpha shadow turns off the unused second window edge. */

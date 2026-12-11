@@ -76,7 +76,7 @@ void draw() noexcept {
     ImGui::SameLine();
     ImGui::TextUnformatted(key.data());
     ImGui::SameLine();
-    ImGui::TextDisabled("to open the Sunrise overlay");
+    ImGui::TextDisabled("to open the Solstice overlay");
 }
 
 } // namespace sunrise::core::ui::hud::overlays::startup_hint

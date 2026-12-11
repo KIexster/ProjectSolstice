@@ -11,6 +11,7 @@
 #include "../modules/registry/ui_module_registry.h"
 #include "../runtime/ui_visibility_runtime.h"
 #include "../scaling/dpi/ui_dpi_scaling.h"
+#include "../../../solstice/version.h"
 #include "navigation/ui_layout_navigation.h"
 #include "ui_layout_lifecycle.h"
 
@@ -58,7 +59,7 @@ constexpr float kTitleTextRatio = 1.5F;
 /** Half a difference centers one item against a taller one. */
 constexpr float kHalfExtent = 2.0F;
 /** The surface names the tool with the same wordmark the HUD card carries. */
-constexpr char kTitle[] = "PROJECT RISING";
+constexpr char kTitle[] = "PROJECT SOLSTICE";
 /** The hidden close action label is scoped by the main window. */
 constexpr char kCloseWidgetId[] = "##close";
 /** The close cross spans this fraction of its button, so it reads as a glyph and not a frame. */
@@ -157,7 +158,8 @@ void draw_companion_windows() noexcept {
     // again, centered on it because it stays at body size.
     ImGui::SetCursorPosY(
         titleY + ((std::max)(titleHeight - ImGui::GetTextLineHeight(), 0.0F) / kHalfExtent));
-    ImGui::TextDisabled(SUNRISE_VER_STRING);
+    // Project Solstice shows its own version; Sunrise's (SUNRISE_VER_STRING) is the base's.
+    ImGui::TextDisabled("%.*s", static_cast<int>(solstice::kVersion.size()), solstice::kVersion.data());
 
     // A cross at the right edge of the title row, centered on it. It stays on the row the logo
     // opened, like the version, so the row and the separator below keep their places.

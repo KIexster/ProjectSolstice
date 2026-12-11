@@ -37,7 +37,7 @@ namespace layouts = state::build_data::scenarios;
 namespace sdk = state::activity_sdk;
 
 /**
- * Haven port (Claude): the installed SDK pack is built from installed packages only, so an
+ * Mod map port (Claude): the installed SDK pack is built from installed packages only, so an
  * activity row a mod appends (a Sundial map) never has an SDK row and its mission seed can never
  * resolve. @return False only when the session's activity index is valid and absent from the pack.
  */

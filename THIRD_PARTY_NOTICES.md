@@ -1,5 +1,24 @@
 # Third-party notices
 
+Project Solstice is distributed under GPL-3.0-only. It is built on the following projects.
+
+## Project Sunrise
+
+Source: https://github.com/stanuwu/Sunrise (base commit `ec2df8bd`, version 0.6.0).
+License: GPL-3.0. Copyright: stan (stanuwu) and the Sunrise contributors. The full git history is
+kept in this repository. The original README with its credits is in `docs/upstream/SUNRISE_README.md`.
+
+## Project Dawn
+
+Source: https://github.com/isinternets/Dawn (code ported from `production` @ `f58981c`, v1.7.2 era,
+through Project Rising). License: GPL-3.0. Copyright: isinternets and the Dawn contributors.
+Ported parts include the third-person camera, Loadout Studio, title screen layers and the installer.
+
+## Sundial
+
+Source: https://github.com/KyleThmpsn/sundial. License: GPL-3.0-only. Copyright: KyleThmpsn and the
+Sundial contributors. Adapted code reaches Solstice through Dawn; see `Sunrise/vendor/sundial/NOTICE.md`
+and `rising/licenses/Dawn-Sundial-NOTICE.md`.
 ## SQLite
 
 Sunrise compiles SQLite 3.53.4 into the production DLL. SQLite is dedicated to the public domain.

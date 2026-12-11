@@ -1,3 +1,4 @@
+# Editores y herramientas
 /.vs/
 /.idea/
 /.vscode/
@@ -10,10 +11,27 @@
 *.sln.docstates
 *.aps
 *.log
-/Sunrise/build/
 
-# CMake build files
+# Compilación (se compila en F:\Compilaciones\ProjectSolstice, nunca aquí)
 /build/
 /out/
-/docs/
-/Sunrise/docs/
+/x64/
+/Sunrise/build/
+/Sunrise/x64/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+
+# Archivos del juego y datos derivados: nunca en el repositorio
+*.pkg
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+/packages/
+
+# Secretos
+.env
+*.env

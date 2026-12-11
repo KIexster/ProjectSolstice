@@ -1,3 +1,4 @@
+#include "../../../solstice/runtime/solstice_runtime.h"
 #include "client_ui_module_runtime.h"
 
 #include <string_view>
@@ -39,8 +40,11 @@ bool initialize() noexcept {
                                                               "client.mission_launch",
                                                               "Activity Launcher",
                                                               &mission_launch::draw);
-    const bool cameraOwned = g_cameraPage.acquire(
-        core::ui::modules::Owner::client, "client.camera", "Camera", &camera::draw);
+    // Solstice: the camera page exists only with the `thirdPersonCamera` flag.
+    const bool cameraOwned =
+        !solstice::runtime::features().thirdPersonCamera
+        || g_cameraPage.acquire(
+            core::ui::modules::Owner::client, "client.camera", "Camera", &camera::draw);
     return movementOwned && playerOwned && launcherOwned && cameraOwned;
 }
 

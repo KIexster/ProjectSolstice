@@ -163,9 +163,12 @@ constexpr float kBootGain = 0.45F;
  * logo/lines being faintly blue", 2026-09-20). Before: the loading screen inverted to luma 0.22 in the
  * middle with its lines and tricorn at 0.71 grey; now about 0.06 and 0.20 blue-grey. The closing dim
  * still applies on top. */
-constexpr float kBootTintRed = 0.55F;
-constexpr float kBootTintGreen = 0.72F;
-constexpr float kBootTintBlue = 1.0F;
+/* Project Solstice: neutral instead, so the splash shows Bungie's own palette ("El logo de Bungie luce azulado", then
+ * "su paleta de colores", 2026-12-11), at the blue tint's luma (0.70) so every brightness rule below sees the same
+ * levels. Dawn's tint was (0.55, 0.72, 1.0). */
+constexpr float kBootTintRed = 0.70F;
+constexpr float kBootTintGreen = 0.70F;
+constexpr float kBootTintBlue = 0.70F;
 /** The Bungie splash is dark by its own textures since 2026-09-21 (the bootflow texture override carries a
  * pre-darkened marble, wordmark and turning square: "recolor the bungie logo before it gets loaded ... so we
  * don't have to do a hacky inversion fix"), so this layer only acts on frames that read bright, which is the
@@ -265,7 +268,8 @@ float4 main(PS_INPUT input) : SV_Target
         && input.pos.y > emblemBox.y && input.pos.y < emblemBox.w)
     {
         // The loading emblem: neutral dark pixels off the marble's hue line take the boot tint's hue.
-        float neutral = smoothstep(emblemRamp.x, emblemRamp.y, d.r - emblem.y * d.b);
+        // abs(): off the hue line either way, so the rule holds for a warm tint (red above blue) as for Dawn's blue.
+        float neutral = smoothstep(emblemRamp.x, emblemRamp.y, abs(d.r - emblem.y * d.b));
         float dark = 1.0 - smoothstep(emblemRamp.z, emblemRamp.z + 0.1, luma);
         float3 tinted = luma * emblemTint.rgb * emblemRamp.w;
         outColour = lerp(outColour, tinted, neutral * dark * emblem.x);

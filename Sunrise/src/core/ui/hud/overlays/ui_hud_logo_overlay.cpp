@@ -6,6 +6,7 @@
 #include "../../../../../resources/resource.h"
 #include "../../components/logo/ui_logo_component.h"
 #include "../../scaling/dpi/ui_dpi_scaling.h"
+#include "../../../../solstice/version.h"
 
 namespace sunrise::core::ui::hud::overlays::logo {
 namespace {
@@ -17,7 +18,7 @@ constexpr float kTextRowCount = 2.0F;
 /** Half a difference centers the shorter column against the taller one. */
 constexpr float kHalfExtent = 2.0F;
 /** The card names the tool with the same wordmark the main surface carries. */
-constexpr char kTitle[] = "PROJECT RISING";
+constexpr char kTitle[] = "PROJECT SOLSTICE";
 
 } // namespace
 
@@ -34,7 +35,7 @@ void draw() noexcept {
     }
     ImGui::BeginGroup();
     ImGui::TextUnformatted(kTitle);
-    ImGui::TextDisabled("%s", SUNRISE_VER_STRING);
+    ImGui::TextDisabled("%.*s", static_cast<int>(solstice::kVersion.size()), solstice::kVersion.data());
     ImGui::EndGroup();
 }
 
