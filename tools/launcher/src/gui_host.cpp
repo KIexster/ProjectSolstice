@@ -3,6 +3,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi.h>
 #include <wincodec.h>
 
@@ -230,6 +231,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 
 } // namespace
 
+void begin_drag(HWND window) {
+    ReleaseCapture();
+    SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
 int run(HINSTANCE instance, int show, const Options& options, const std::function<bool(const Frame&)>& frame) {
     ImGui_ImplWin32_EnableDpiAwareness();
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -245,7 +251,8 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     windowClass.lpszClassName = options.className;
     RegisterClassExW(&windowClass);
     const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const DWORD style = options.borderless ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX)
+                                           : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX);
     RECT bounds{0, 0, static_cast<LONG>(kWidth * scale), static_cast<LONG>(kHeight * scale)};
     AdjustWindowRectEx(&bounds, style, FALSE, 0);
     const HWND window = CreateWindowExW(0, windowClass.lpszClassName, options.title, style, CW_USEDEFAULT,
@@ -254,6 +261,19 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     if (window == nullptr || !create_device(window)) {
         destroy_device();
         return 1;
+    }
+    if (options.borderless) {
+        // Rounded corners and a dark frame on Windows 11; ignored where unsupported.
+        const DWORD corner = 2; // DWMWCP_ROUND
+        (void)DwmSetWindowAttribute(window, 33, &corner, sizeof(corner));
+        const BOOL dark = TRUE;
+        (void)DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const int width = bounds.right - bounds.left;
+        const int height = bounds.bottom - bounds.top;
+        SetWindowPos(window, nullptr, work.left + (work.right - work.left - width) / 2,
+                     work.top + (work.bottom - work.top - height) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
     }
     ShowWindow(window, show);
     UpdateWindow(window);
@@ -266,11 +286,19 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     assets.body = add_font(L"segoeui.ttf", kBodySize * scale);
     assets.title = add_font(L"segoeuib.ttf", kTitleSize * scale);
     assets.button = add_font(L"segoeuib.ttf", kButtonSize * scale);
+    assets.display = add_font(L"segoeuil.ttf", 96.0F * scale);
+    assets.caption = add_font(L"segoeuib.ttf", 12.5F * scale);
+    assets.strong = add_font(L"seguisb.ttf", kBodySize * scale);
     if (assets.body == nullptr) {
         assets.body = io.Fonts->AddFontDefault();
     }
     if (assets.title == nullptr) {
         assets.title = assets.body;
+    }
+    for (ImFont** font : {&assets.display, &assets.caption, &assets.strong}) {
+        if (*font == nullptr) {
+            *font = assets.title;
+        }
     }
     if (assets.button == nullptr) {
         assets.button = assets.body;

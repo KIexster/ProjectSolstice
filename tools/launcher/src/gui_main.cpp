@@ -6,6 +6,7 @@
  * exits (the reproducible check for docs/TESTING.md).
  */
 #include <Windows.h>
+#include <shellapi.h>
 
 #include <chrono>
 #include <filesystem>
@@ -18,7 +19,7 @@
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandLine*/, int show) {
     namespace launcher = solstice::launcher;
     std::filesystem::path gameRoot;
-    launcher::host::Options options{L"ProjectSolsticeLauncher", L"Project Solstice", {}};
+    launcher::host::Options options{L"ProjectSolsticeLauncher", L"Project Solstice", {}, true};
     launcher::Simulation simulation = launcher::Simulation::none;
     for (int index = 1; index + 1 < __argc; index += 2) {
         const std::wstring_view option = __wargv[index];
@@ -27,6 +28,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             gameRoot = value;
         } else if (option == L"--screenshot") {
             options.screenshot = value;
+        } else if (option == L"--tab") {
+            const std::wstring_view page = value;
+            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : 0);
         } else if (option == L"--simulate") {
             const std::wstring_view state = value;
             simulation = state == L"missing" ? launcher::Simulation::missing
@@ -48,6 +52,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         }
         const launcher::Snapshot state = model.snapshot();
         const launcher::ui::Actions actions = launcher::ui::draw(state, frame.assets, frame.scale);
+        if (actions.drag) {
+            launcher::host::begin_drag(frame.window);
+        }
+        if (actions.minimize) {
+            ShowWindow(frame.window, SW_MINIMIZE);
+        }
+        if (actions.close) {
+            PostMessageW(frame.window, WM_CLOSE, 0, 0);
+        }
+        if (actions.openBackups && state.gameFound) {
+            const std::filesystem::path backups = state.gameRoot / L".solstice" / L"release-backups";
+            std::error_code error;
+            const std::filesystem::path target = std::filesystem::exists(backups, error) ? backups : state.gameRoot;
+            ShellExecuteW(frame.window, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
         if (actions.retry) {
             model.start_check();
         }

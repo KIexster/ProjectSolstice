@@ -11,6 +11,12 @@ struct Assets final {
     ImFont* body{};
     ImFont* title{};
     ImFont* button{};
+    /** Light display face for the large title. */
+    ImFont* display{};
+    /** Small bold face for captions and tags. */
+    ImFont* caption{};
+    /** Semibold face for row headings. */
+    ImFont* strong{};
     ImTextureID logo{};
 };
 
@@ -22,6 +28,11 @@ struct Actions final {
     bool play{};
     bool retry{};
     bool chooseFolder{};
+    bool minimize{};
+    bool close{};
+    /** The user pressed on an empty part of the title bar: move the window. */
+    bool drag{};
+    bool openBackups{};
 };
 
 // Building blocks shared with the setup program, so both windows look the same.
@@ -44,6 +55,9 @@ void status_mark(bool ok, float scale);
 void error_text(const char* text);
 /** The y where the status line above the foot buttons starts. */
 [[nodiscard]] float foot_y(float buttonHeight, float scale);
+
+/** Opens a page: 0 Play, 1 Expansions, 2 Installation (for --tab). */
+void set_page(int page);
 
 /** Draws the whole launcher window for one frame. */
 [[nodiscard]] Actions draw(const Snapshot& state, const Assets& assets, float scale);

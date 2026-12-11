@@ -21,7 +21,12 @@ struct Options final {
     const wchar_t* title{};
     /** When set, the window is saved here as a PNG once a frame reports it settled (or after 20 s), then closes. */
     std::filesystem::path screenshot;
+    /** No system frame: the page draws its own title bar (rounded corners on Windows 11). */
+    bool borderless{};
 };
+
+/** Starts moving the window as if its title bar were dragged. */
+void begin_drag(HWND window);
 
 /**
  * Opens the 960x600 Project Solstice window and calls frame once per frame between ImGui's NewFrame and Render.
