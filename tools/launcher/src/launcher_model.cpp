@@ -264,6 +264,29 @@ std::filesystem::path pick_folder(void* owner) {
     return chosen;
 }
 
+std::filesystem::path pick_zip(void* owner) {
+    IFileOpenDialog* dialog = nullptr;
+    std::filesystem::path chosen;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        return chosen;
+    }
+    const COMDLG_FILTERSPEC filter[] = {{L"Mods en .zip", L"*.zip"}};
+    (void)dialog->SetFileTypes(1, filter);
+    (void)dialog->SetTitle(L"Elige el .zip del mod");
+    IShellItem* item = nullptr;
+    PWSTR path = nullptr;
+    if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog->GetResult(&item))
+        && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        chosen = path;
+    }
+    CoTaskMemFree(path);
+    if (item != nullptr) {
+        item->Release();
+    }
+    dialog->Release();
+    return chosen;
+}
+
 bool Model::set_game_root(const std::filesystem::path& root) {
     if (!has_game(root)) {
         return false;
@@ -278,6 +301,7 @@ bool Model::set_game_root(const std::filesystem::path& root) {
     }
     remember_game_root(root);
     refresh_game();
+    refresh_mods();
     start_check();
     return true;
 }
@@ -286,6 +310,7 @@ Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.gameRoot = std::move(gameRoot);
     m_state.simulation = simulation;
     refresh_game();
+    refresh_mods();
 }
 
 Model::~Model() {
@@ -295,6 +320,106 @@ Model::~Model() {
     if (m_updateWorker.joinable()) {
         m_updateWorker.join();
     }
+    if (m_modWorker.joinable()) {
+        m_modWorker.join();
+    }
+}
+
+void Model::refresh_mods() {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (!m_state.gameFound || m_state.modBusy) {
+            m_state.mods.clear();
+            return;
+        }
+        root = m_state.gameRoot;
+    }
+    std::vector<mods::Mod> found = mods::scan(root);
+    const std::scoped_lock lock(m_lock);
+    m_state.mods = std::move(found);
+}
+
+void Model::set_mod_enabled(const std::string& id, bool enabled) {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.gameRunning || m_state.modBusy) {
+            m_state.modMessage = "Cierra Destiny 2 para cambiar los mods: el juego los lee al arrancar.";
+            m_state.modMessageIsError = true;
+            return;
+        }
+        root = m_state.gameRoot;
+    }
+    std::vector<std::string> changed;
+    std::string failure = mods::set_enabled(root, id, enabled, changed);
+    std::string message;
+    if (failure.empty()) {
+        message = enabled ? "Activado." : "Desactivado.";
+        if (!changed.empty()) {
+            message += enabled ? " También se activó lo que necesita: " : " También se desactivó lo que lo necesita: ";
+            for (std::size_t index = 0; index < changed.size(); ++index) {
+                message += (index == 0 ? "" : ", ") + changed[index];
+            }
+            message += ".";
+        }
+    }
+    {
+        const std::scoped_lock lock(m_lock);
+        m_state.modMessage = failure.empty() ? message : failure;
+        m_state.modMessageIsError = !failure.empty();
+    }
+    refresh_mods();
+}
+
+void Model::install_mod(const std::filesystem::path& source) {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.gameRunning || m_state.modBusy || !m_state.gameFound) {
+            m_state.modMessage = "Cierra Destiny 2 para instalar mods.";
+            m_state.modMessageIsError = true;
+            return;
+        }
+        root = m_state.gameRoot;
+        m_state.modBusy = true;
+        m_state.modMessage = "Instalando el mod…";
+        m_state.modMessageIsError = false;
+    }
+    if (m_modWorker.joinable()) {
+        m_modWorker.join();
+    }
+    m_modWorker = std::thread([this, root, source] {
+        std::string name;
+        std::string failure = mods::install(root, source, name);
+        {
+            const std::scoped_lock lock(m_lock);
+            m_state.modBusy = false;
+            m_state.modMessage = failure.empty() ? "Instalado: " + name + "." : failure;
+            m_state.modMessageIsError = !failure.empty();
+        }
+        refresh_mods();
+    });
+}
+
+void Model::remove_mod(const std::string& id) {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.gameRunning || m_state.modBusy) {
+            m_state.modMessage = "Cierra Destiny 2 para quitar mods.";
+            m_state.modMessageIsError = true;
+            return;
+        }
+        root = m_state.gameRoot;
+    }
+    std::string failure = mods::remove(root, id);
+    {
+        const std::scoped_lock lock(m_lock);
+        m_state.modMessage = failure.empty() ? "Quitado. Se guarda en mods\\.removed por si lo quieres recuperar." : failure;
+        m_state.modMessageIsError = !failure.empty();
+    }
+    refresh_mods();
 }
 
 void Model::set_language(const std::string& token) {

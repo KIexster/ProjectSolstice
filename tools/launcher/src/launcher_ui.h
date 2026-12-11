@@ -39,6 +39,14 @@ struct Actions final {
     int language{-1};
     bool checkUpdates{};
     bool update{};
+    /** Mods page: the mod to switch, and to which state. */
+    std::string modToggle;
+    bool modEnable{};
+    std::string modRemove;
+    bool modInstallZip{};
+    bool modInstallFolder{};
+    bool openMods{};
+    bool refreshMods{};
 };
 
 /** A combo box listing the game's languages; returns the picked index or -1. */
@@ -65,7 +73,7 @@ void error_text(const char* text);
 /** The y where the status line above the foot buttons starts. */
 [[nodiscard]] float foot_y(float buttonHeight, float scale);
 
-/** Opens a page: 0 Play, 1 Expansions, 2 Installation (for --tab). */
+/** Opens a page: 0 Play, 1 Expansions, 2 Installation, 3 Mods (for --tab). */
 void set_page(int page);
 
 /** Draws the whole launcher window for one frame. */

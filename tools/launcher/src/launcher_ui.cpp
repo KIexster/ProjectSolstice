@@ -1,6 +1,7 @@
 #include "launcher_ui.h"
 
 #include "game_language.h"
+#include "mod_manager.h"
 
 #include <algorithm>
 #include <cctype>
@@ -237,7 +238,9 @@ namespace {
 // The launcher page: a frameless window with its own title bar, tabs, an account menu, a hero title over an animated
 // halftone field (navy with a warm gold sun), status tags and a footer bar with Play.
 
-enum class Tab { play, expansions, install };
+enum class Tab { play, expansions, install, mods };
+int g_modFilter = 0; // 0 all, 1 weapons, 2 maps, 3 other
+std::string g_confirmRemove;
 Tab g_tab = Tab::play;
 
 constexpr float kMargin = 16.0F;
@@ -320,7 +323,7 @@ void draw_halftone(ImDrawList* list, ImVec2 origin, ImVec2 size, float scale, fl
 }
 
 /** A small icon drawn from lines, so no icon font is needed. */
-enum class Icon { play, list, box, folder, user, minimize, close, chevron, refresh };
+enum class Icon { play, list, box, folder, user, minimize, close, chevron, refresh, grid };
 
 void draw_icon(ImDrawList* list, Icon icon, ImVec2 centre, float size, ImU32 tint, float scale) {
     const float h = size * 0.5F;
@@ -362,6 +365,15 @@ void draw_icon(ImDrawList* list, Icon icon, ImVec2 centre, float size, ImU32 tin
     case Icon::chevron:
         list->AddLine({centre.x - h * 0.45F, centre.y - h * 0.2F}, {centre.x, centre.y + h * 0.25F}, tint, line);
         list->AddLine({centre.x, centre.y + h * 0.25F}, {centre.x + h * 0.45F, centre.y - h * 0.2F}, tint, line);
+        break;
+    case Icon::grid:
+        for (int row = 0; row < 2; ++row) {
+            for (int column = 0; column < 2; ++column) {
+                const float x = centre.x - h * 0.75F + static_cast<float>(column) * h * 0.85F;
+                const float y = centre.y - h * 0.75F + static_cast<float>(row) * h * 0.85F;
+                list->AddRect({x, y}, {x + h * 0.65F, y + h * 0.65F}, tint, 1.0F * scale, 0, line);
+            }
+        }
         break;
     case Icon::refresh:
         list->PathArcTo(centre, h * 0.7F, 0.6F, 5.6F);
@@ -561,7 +573,8 @@ void draw_tabs(const Snapshot& state, const Assets& assets, float scale, ImVec2 
     };
     const TabInfo tabs[] = {{Tab::play, Icon::play, "Jugar", "##tab-play"},
                             {Tab::expansions, Icon::box, "Expansiones", "##tab-exp"},
-                            {Tab::install, Icon::list, "Instalación", "##tab-install"}};
+                            {Tab::install, Icon::list, "Instalación", "##tab-install"},
+                            {Tab::mods, Icon::grid, "Mods", "##tab-mods"}};
     const float height = 36.0F * scale;
     const float pad = 4.0F * scale;
     float x = origin.x + kMargin * scale + pad;
@@ -790,6 +803,208 @@ void draw_expansions(const Snapshot& state, const Assets& assets, float scale, f
     }
 }
 
+[[nodiscard]] std::string size_text(std::uint64_t bytes) {
+    char text[32]{};
+    if (bytes >= 1024ULL * 1024ULL) {
+        std::snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else {
+        std::snprintf(text, sizeof(text), "%llu KB", static_cast<unsigned long long>((bytes + 1023ULL) / 1024ULL));
+    }
+    return text;
+}
+
+/** An on/off switch; returns true when clicked. */
+bool toggle_switch(const char* id, ImVec2 at, bool on, bool enabled, float scale) {
+    const ImVec2 size{40.0F * scale, 22.0F * scale};
+    ImGui::SetCursorScreenPos(at);
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = ImGui::InvisibleButton(id, size);
+    ImGui::EndDisabled();
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const float radius = size.y * 0.5F;
+    const ImVec4 track = on ? kAccent : kControlHovered;
+    list->AddRectFilled(at, {at.x + size.x, at.y + size.y}, colour(enabled ? track : with_alpha(track, 0.45F)), radius);
+    const float knobX = on ? at.x + size.x - radius : at.x + radius;
+    list->AddCircleFilled({knobX, at.y + radius}, radius - 3.0F * scale, colour(on ? kInkOnGold : kText));
+    return pressed;
+}
+
+void draw_mods(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const bool locked = state.gameRunning || state.modBusy || !state.gameFound;
+
+    // Filters on the left, actions on the right.
+    std::size_t counts[4]{state.mods.size(), 0, 0, 0};
+    for (const mods::Mod& mod : state.mods) {
+        counts[mod.category == mods::Category::weapon ? 1 : mod.category == mods::Category::map ? 2 : 3] += 1;
+    }
+    const char* names[] = {"Todos", "Armas", "Mapas", "Otros"};
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    float x = at.x;
+    for (int index = 0; index < 4; ++index) {
+        const std::string label = std::string(names[index]) + "  " + std::to_string(counts[index]);
+        const float labelWidth = assets.body->CalcTextSizeA(assets.body->LegacySize * 0.9F, FLT_MAX, 0.0F, label.c_str()).x;
+        const ImVec2 size{labelWidth + 24.0F * scale, 30.0F * scale};
+        const bool selected = g_modFilter == index;
+        ImGui::PushID(index);
+        if (flat_button("##filter", {x, at.y}, size, selected, size.y * 0.5F)) {
+            g_modFilter = index;
+        }
+        ImGui::PopID();
+        list->AddRect({x, at.y}, {x + size.x, at.y + size.y}, colour(selected ? kAccent : kBorder), size.y * 0.5F, 0, 1.0F * scale);
+        list->AddText(assets.body, assets.body->LegacySize * 0.9F, {x + 12.0F * scale, at.y + 6.0F * scale},
+                      colour(selected ? kText : kMutedText), label.c_str());
+        x += size.x + 6.0F * scale;
+    }
+    float right = at.x + width;
+    for (const auto& [label, flag] : {std::pair{"CARPETA", &actions.openMods}, std::pair{"DESDE CARPETA", &actions.modInstallFolder},
+                                      std::pair{"INSTALAR ZIP", &actions.modInstallZip}}) {
+        const float buttonWidth = bracket_width(label, assets, scale);
+        right -= buttonWidth;
+        const bool installing = flag != &actions.openMods;
+        if (bracket_button(label, {right, at.y - 2.0F * scale}, assets, scale, !(installing && locked) && state.gameFound)) {
+            *flag = true;
+        }
+        right -= 8.0F * scale;
+    }
+    ImGui::SetCursorScreenPos({at.x, at.y + 44.0F * scale});
+    ImGui::Dummy({width, 0.0F});
+
+    // The last result, or why nothing can change now.
+    std::string notice = state.modMessage;
+    bool noticeError = state.modMessageIsError;
+    if (notice.empty() && state.gameRunning) {
+        notice = "Destiny 2 está abierto: los mods se pueden ver pero no cambiar hasta cerrarlo.";
+        noticeError = true;
+    } else if (notice.empty()) {
+        notice = "Los cambios se aplican la próxima vez que abras el juego. Nada se borra: lo desactivado y lo quitado se guarda.";
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, noticeError ? kBad : kMutedText);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextWrapped("%s", notice.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Dummy({0.0F, 4.0F * scale});
+
+    if (!state.gameFound) {
+        ImGui::TextDisabled("Elige primero la carpeta del juego.");
+        return;
+    }
+    bool any = false;
+    for (const mods::Mod& mod : state.mods) {
+        const int group = mod.category == mods::Category::weapon ? 1 : mod.category == mods::Category::map ? 2 : 3;
+        if (g_modFilter != 0 && g_modFilter != group) {
+            continue;
+        }
+        any = true;
+        const ImVec2 row = ImGui::GetCursorScreenPos();
+        const float height = 66.0F * scale;
+        list->AddRectFilled(row, {row.x + width, row.y + height}, colour(with_alpha(kWindow, 0.75F)), 4.0F * scale);
+        list->AddRect(row, {row.x + width, row.y + height}, colour(mod.enabled ? with_alpha(kAccent, 0.45F) : kBorder), 4.0F * scale, 0,
+                      1.0F * scale);
+        list->AddCircleFilled({row.x + 18.0F * scale, row.y + 22.0F * scale}, 3.5F * scale, colour(mod.enabled ? kGood : kMutedText));
+        list->AddText(assets.strong, assets.strong->LegacySize, {row.x + 32.0F * scale, row.y + 10.0F * scale}, colour(kText),
+                      mod.name.c_str());
+        float tagX = row.x + 32.0F * scale
+                     + assets.strong->CalcTextSizeA(assets.strong->LegacySize, FLT_MAX, 0.0F, mod.name.c_str()).x + 10.0F * scale;
+        const ImVec4 tagColour = mod.category == mods::Category::weapon ? kAccent
+                                 : mod.category == mods::Category::map  ? ImVec4{0.45F, 0.62F, 0.95F, 1.0F}
+                                                                        : kMutedText;
+        const char* category = mods::category_label(mod.category);
+        const float tagWidth = tracked_width(assets.caption, assets.caption->LegacySize, category, 1.0F * scale) + 14.0F * scale;
+        list->AddRect({tagX, row.y + 12.0F * scale}, {tagX + tagWidth, row.y + 30.0F * scale}, colour(tagColour), 9.0F * scale, 0,
+                      1.0F * scale);
+        tracked_text(list, assets.caption, assets.caption->LegacySize, {tagX + 7.0F * scale, row.y + 14.0F * scale},
+                     colour(tagColour), category, 1.0F * scale);
+        tagX += tagWidth + 8.0F * scale;
+        if (!mod.version.empty()) {
+            const std::string version = "v" + mod.version;
+            list->AddText(assets.body, assets.body->LegacySize * 0.82F, {tagX, row.y + 13.0F * scale}, colour(kMutedText), version.c_str());
+        }
+        std::string detail = mod.authors.empty() ? std::string() : "por " + mod.authors + "  ·  ";
+        detail += size_text(mod.bytes);
+        if (!mod.dependencies.empty()) {
+            detail += "  ·  necesita: ";
+            for (std::size_t index = 0; index < mod.dependencies.size(); ++index) {
+                std::string dependencyName = mod.dependencies[index];
+                for (const mods::Mod& other : state.mods) {
+                    if (other.id == dependencyName) {
+                        dependencyName = other.name;
+                    }
+                }
+                detail += (index == 0 ? "" : ", ") + dependencyName;
+            }
+        }
+        std::string missing;
+        for (const auto& dependency : mod.dependencies) {
+            bool on = false;
+            std::string dependencyName = dependency;
+            for (const mods::Mod& other : state.mods) {
+                if (other.id == dependency) {
+                    on = other.enabled;
+                    dependencyName = other.name;
+                }
+            }
+            if (!on) {
+                missing += (missing.empty() ? "" : ", ") + dependencyName;
+            }
+        }
+        const bool broken = !mod.manifestRead || (mod.enabled && !missing.empty());
+        if (!mod.manifestRead) {
+            detail = "mod.json ilegible: Sunrise no lo cargará.";
+        } else if (mod.enabled && !missing.empty()) {
+            detail = "Sunrise no lo cargará: falta activar " + missing + ".";
+        }
+        list->PushClipRect(row, {row.x + width - 170.0F * scale, row.y + height}, true);
+        list->AddText(assets.body, assets.body->LegacySize * 0.84F, {row.x + 32.0F * scale, row.y + 38.0F * scale},
+                      colour(broken ? kBad : kMutedText), detail.c_str());
+        list->PopClipRect();
+
+        ImGui::PushID(mod.id.c_str());
+        const char* stateLabel = mod.enabled ? "Activado" : "Desactivado";
+        const float stateWidth = assets.body->CalcTextSizeA(assets.body->LegacySize * 0.82F, FLT_MAX, 0.0F, stateLabel).x;
+        const float switchX = row.x + width - 52.0F * scale - 40.0F * scale - 10.0F * scale;
+        list->AddText(assets.body, assets.body->LegacySize * 0.82F, {switchX - stateWidth - 8.0F * scale, row.y + 13.0F * scale},
+                      colour(mod.enabled ? kText : kMutedText), stateLabel);
+        if (toggle_switch("##switch", {switchX, row.y + 12.0F * scale}, mod.enabled, !locked, scale)) {
+            actions.modToggle = mod.id;
+            actions.modEnable = !mod.enabled;
+        }
+        // Remove asks once: the first click arms it, the second confirms.
+        const bool armed = g_confirmRemove == mod.id;
+        ImGui::SetCursorScreenPos({row.x + width - 52.0F * scale, row.y + 8.0F * scale});
+        ImGui::BeginDisabled(locked);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6.0F * scale, 4.0F * scale});
+        if (armed) {
+            ImGui::PushStyleColor(ImGuiCol_Button, with_alpha(kBad, 0.85F));
+        }
+        if (ImGui::Button(armed ? "¿Sí?" : "Quitar", {44.0F * scale, 0.0F})) {
+            if (armed) {
+                actions.modRemove = mod.id;
+                g_confirmRemove.clear();
+            } else {
+                g_confirmRemove = mod.id;
+            }
+        }
+        if (armed) {
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopStyleVar();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(armed ? "Pulsa otra vez para quitarlo (se guarda en mods\\.removed)." : "Quitar este mod (no se borra).");
+        }
+        ImGui::PopID();
+        ImGui::SetCursorScreenPos({row.x, row.y + height + 8.0F * scale});
+        ImGui::Dummy({width, 0.0F});
+    }
+    if (!any) {
+        ImGui::Dummy({0.0F, 10.0F * scale});
+        ImGui::TextDisabled(state.mods.empty() ? "No hay mods instalados. Pulsa INSTALAR ZIP para añadir uno."
+                                               : "No hay mods en esta categoría.");
+    }
+}
+
 void draw_install(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
     section_heading("PROJECT SOLSTICE", assets, scale);
     info_row("release", "Versión instalada",
@@ -892,7 +1107,9 @@ int language_combo(const char* id, const std::string& token, float width) {
     return picked;
 }
 
-void set_page(int page) { g_tab = page == 1 ? Tab::expansions : page == 2 ? Tab::install : Tab::play; }
+void set_page(int page) {
+    g_tab = page == 1 ? Tab::expansions : page == 2 ? Tab::install : page == 3 ? Tab::mods : Tab::play;
+}
 
 Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     Actions actions{};
@@ -957,6 +1174,8 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
         const float rowWidth = ImGui::GetContentRegionAvail().x - 14.0F * scale;
         if (g_tab == Tab::expansions) {
             draw_expansions(state, assets, scale, rowWidth, actions);
+        } else if (g_tab == Tab::mods) {
+            draw_mods(state, assets, scale, rowWidth, actions);
         } else {
             draw_install(state, assets, scale, rowWidth, actions);
         }

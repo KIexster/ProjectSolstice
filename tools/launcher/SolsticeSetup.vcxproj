@@ -79,6 +79,7 @@
     <ClCompile Include="src\setup_main.cpp" />
     <ClCompile Include="src\setup_model.cpp" />
     <ClCompile Include="src\launcher_model.cpp" />
+    <ClCompile Include="src\mod_manager.cpp" />
     <ClCompile Include="src\launcher_ui.cpp" />
     <ClCompile Include="src\steam_ownership.cpp" />
     <ClCompile Include="src\update_client.cpp" />
@@ -88,6 +89,7 @@
     <ClInclude Include="src\game_language.h" />
     <ClInclude Include="src\gui_host.h" />
     <ClInclude Include="src\launcher_model.h" />
+    <ClInclude Include="src\mod_manager.h" />
     <ClInclude Include="src\launcher_resources.h" />
     <ClInclude Include="src\launcher_ui.h" />
     <ClInclude Include="src\setup_model.h" />

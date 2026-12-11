@@ -42,7 +42,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             feed = value;
         } else if (option == L"--tab") {
             const std::wstring_view page = value;
-            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : 0);
+            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : page == L"mods" ? 3 : 0);
         } else if (option == L"--simulate") {
             const std::wstring_view state = value;
             simulation = state == L"missing" ? launcher::Simulation::missing
@@ -60,10 +60,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         model.start_update_check(feed);
     }
     auto lastRefresh = std::chrono::steady_clock::now();
+    int modTicks = 0;
     return launcher::host::run(instance, show, options, [&](const launcher::host::Frame& frame) {
         const auto now = std::chrono::steady_clock::now();
         if (now - lastRefresh > std::chrono::seconds(2)) {
             model.refresh_game();
+            if (++modTicks % 3 == 0) {
+                model.refresh_mods();
+            }
             lastRefresh = now;
         }
         const launcher::Snapshot state = model.snapshot();
@@ -82,6 +86,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             std::error_code error;
             const std::filesystem::path target = std::filesystem::exists(backups, error) ? backups : state.gameRoot;
             ShellExecuteW(frame.window, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        if (!actions.modToggle.empty()) {
+            model.set_mod_enabled(actions.modToggle, actions.modEnable);
+        }
+        if (!actions.modRemove.empty()) {
+            model.remove_mod(actions.modRemove);
+        }
+        if (actions.modInstallZip) {
+            if (const std::filesystem::path zip = launcher::pick_zip(frame.window); !zip.empty()) {
+                model.install_mod(zip);
+            }
+        }
+        if (actions.modInstallFolder) {
+            if (const std::filesystem::path folder = launcher::pick_folder(frame.window); !folder.empty()) {
+                model.install_mod(folder);
+            }
+        }
+        if (actions.openMods && state.gameFound) {
+            const std::filesystem::path folder = launcher::mods::mods_folder(state.gameRoot);
+            std::error_code error;
+            std::filesystem::create_directories(folder, error);
+            ShellExecuteW(frame.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
         if (actions.language >= 0) {
             model.set_language(launcher::game_languages()[static_cast<std::size_t>(actions.language)].token);

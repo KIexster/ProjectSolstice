@@ -53,3 +53,15 @@ update at once and passes the arguments, such as `--test`, to the setup).
 The game language is `steam.language` in `bin\x64\Sunrise\settings.json`, which Sunrise answers to the game's
 GetCurrentGameLanguage. The setup offers it (first guess: the existing setting, else the Windows locale) and writes it
 after installing; the launcher changes it on the Play and Installation tabs while the game is closed.
+
+## Mods
+
+The Mods tab manages `bin\x64\Sunrise\mods`. Sunrise loads every folder there with a `mod.json` whose name does not
+start with a dot, so the launcher disables a mod by moving it to `mods\.disabled` and removes one by moving it to
+`mods\.removed\<folder>-<time>`; it never deletes. Dependencies from `mod.json` are followed both ways. The category
+(weapon, map, base pack, other) is a guess from the files: `map-diagnostics.json` or destination packages make a map,
+asset or investment packages only make a weapon. Installing takes a .zip or a folder with `mod.json` at the top or one
+folder down; an older copy with the same id goes to `.removed`.
+
+`tests/mods_test.cpp` checks this on a copy of a game folder with the Parhelion mods installed:
+`mods_test.exe <game folder copy> <test zip>`.

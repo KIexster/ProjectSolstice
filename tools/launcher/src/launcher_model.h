@@ -6,6 +6,9 @@
 #include <string>
 #include <thread>
 
+#include <vector>
+
+#include "mod_manager.h"
 #include "steam_ownership.h"
 
 namespace solstice::launcher {
@@ -56,6 +59,12 @@ struct Snapshot final {
     /** The newest published release, once checked. */
     std::string latestRelease;
     std::string updateError;
+    /** Mods in bin\x64\Sunrise\mods, enabled and disabled. */
+    std::vector<mods::Mod> mods;
+    /** The result of the last mod action, shown on the Mods page. */
+    std::string modMessage;
+    bool modMessageIsError{};
+    bool modBusy{};
 };
 
 /**
@@ -86,6 +95,12 @@ public:
     void start_update_check(std::wstring feed);
     /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */
     void start_update();
+    /** Re-reads the mods folder. */
+    void refresh_mods();
+    void set_mod_enabled(const std::string& id, bool enabled);
+    /** Installs a mod from a .zip or a folder, on a worker thread. */
+    void install_mod(const std::filesystem::path& source);
+    void remove_mod(const std::string& id);
     /** Extra arguments for the setup an update starts (tests pass --test so no shortcuts are made). */
     void set_setup_arguments(std::wstring extra) { m_setupExtra = std::move(extra); }
 
@@ -94,6 +109,7 @@ private:
     Snapshot m_state;
     std::thread m_worker;
     std::thread m_updateWorker;
+    std::thread m_modWorker;
     std::wstring m_feed;
     std::wstring m_setupExtra;
     std::string m_setupUrl;
@@ -121,5 +137,8 @@ void remember_game_root(const std::filesystem::path& root);
 
 /** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
 [[nodiscard]] std::filesystem::path pick_folder(void* owner);
+
+/** Opens the Windows file picker for a .zip. @return The chosen file, or an empty path when cancelled. */
+[[nodiscard]] std::filesystem::path pick_zip(void* owner);
 
 } // namespace solstice::launcher
