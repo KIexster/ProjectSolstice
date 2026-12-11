@@ -10,7 +10,7 @@ enum class Overlay : std::uint8_t {
     logoCard,
     /** How to open the menu, shown once beside the card shortly after start. */
     startupHint,
-    /** Where the player is: activity, bubble, slice set and closest spawn. */
+    /** Where the player is: activity, bubble, slice set, closest spawn and position. */
     currentStatus,
     /** The instances of the session the player is in. */
     session,
@@ -27,6 +27,8 @@ enum class StatusLine : std::uint8_t {
     bubble,
     sliceSet,
     closestSpawn,
+    /** Project Rising: the player's world position, to locate authored map content. */
+    position,
     count,
 };
 

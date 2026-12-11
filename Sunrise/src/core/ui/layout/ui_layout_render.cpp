@@ -58,7 +58,7 @@ constexpr float kTitleTextRatio = 1.5F;
 /** Half a difference centers one item against a taller one. */
 constexpr float kHalfExtent = 2.0F;
 /** The surface names the tool with the same wordmark the HUD card carries. */
-constexpr char kTitle[] = "SUNRISE";
+constexpr char kTitle[] = "PROJECT RISING";
 /** The hidden close action label is scoped by the main window. */
 constexpr char kCloseWidgetId[] = "##close";
 /** The close cross spans this fraction of its button, so it reads as a glyph and not a frame. */

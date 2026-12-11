@@ -122,6 +122,8 @@ struct Storage {
     std::size_t liveRowCount{};
     /** Where the next resolve pass starts, so every pending row is retried in turn. */
     std::size_t resolveCursor{};
+    /** Whether every candidate has been considered at least once. */
+    bool completedResolveSweep{};
     /** Tick after which the collection stops waiting for the rows that have not read. */
     std::uint64_t resolveDeadlineTick{};
     std::vector<std::byte> blob{};

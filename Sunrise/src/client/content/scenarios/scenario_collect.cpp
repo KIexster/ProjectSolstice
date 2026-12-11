@@ -181,6 +181,7 @@ bool collect_rows(const reader::Source& source, Storage& storage, const char*& r
     storage.resolved.fill(0);
     storage.resolvedCount = 0;
     storage.resolveCursor = 0;
+    storage.completedResolveSweep = false;
     storage.liveRowCount = 0;
     for (std::size_t row = 0; row < storage.rowCount; ++row) {
         const LiveTag* const live = live_tag(storage, storage.rows[row].tag);
@@ -209,7 +210,11 @@ bool resolve_pending(const reader::Source& source,
     std::size_t visited = 0;
     while (visited < storage.rowCount && reads < kResolveReadBudget) {
         const std::size_t row = storage.resolveCursor;
-        storage.resolveCursor = (storage.resolveCursor + 1) % storage.rowCount;
+        ++storage.resolveCursor;
+        if (storage.resolveCursor == storage.rowCount) {
+            storage.resolveCursor = 0;
+            storage.completedResolveSweep = true;
+        }
         ++visited;
         if (storage.resolved[row] != 0) {
             continue;
@@ -220,9 +225,10 @@ bool resolve_pending(const reader::Source& source,
             ++storage.resolvedCount;
         }
     }
-    // Every row the sweep still carries has read, or the window has closed on the rest.
-    return storage.resolvedCount >= storage.liveRowCount
-           || GetTickCount64() >= storage.resolveDeadlineTick;
+    // Slow package reads can exhaust the time window before the first sweep reaches later rows.
+    return storage.completedResolveSweep
+           && (storage.resolvedCount >= storage.liveRowCount
+               || GetTickCount64() >= storage.resolveDeadlineTick);
 }
 
 /** Reads the bubble layout of every row once, with no budget and no retry window. */
@@ -248,6 +254,7 @@ void rearm_resolve(Storage& storage) noexcept {
     storage.resolved.fill(0);
     storage.resolvedCount = 0;
     storage.resolveCursor = 0;
+    storage.completedResolveSweep = false;
     storage.resolveDeadlineTick = GetTickCount64() + kResolveWindowMs;
     ++storage.resolveRounds;
 }

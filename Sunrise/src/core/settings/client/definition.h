@@ -11,8 +11,17 @@ struct Settings {
     ui::runtime::Settings userInterface;
     /** Points the Client at a server outside this process. Off answers everything in process. */
     external::Settings externalServer;
-    /** Replaces stock bootflow textures that have matching DDS assets embedded in Sunrise. */
+    /**
+     * Project Rising's title art (Dawn 1.7.3's layout): replaces the bootflow textures that have
+     * DDS assets embedded in the DLL and recolours the Bungie splash and character select in memory.
+     */
     bool customBootflowTextures{true};
+    /** Inverts the light-grey loading screens to a dark navy at runtime (Dawn 1.7.3). */
+    bool invertSplashScreens{true};
+    /** Draws the moving medallions and the wordmark halo on the title screen (Dawn 1.7.3). */
+    bool titleFiligree{true};
+    /** Research aid: logs every GPU entry the bootflow dispatcher sees and dumps texture payloads. */
+    bool dumpGpuEntries{false};
     /** Moves the four Arrivals leg mods into the leg plug set, so the leg mod menu lists them. */
     bool socketMenuRouting{false};
     /**

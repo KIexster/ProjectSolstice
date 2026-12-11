@@ -28,6 +28,7 @@
 #include "../logging/log.h"
 #include "../settings/settings.h"
 #include "../ui/modules/hud/hud.h"
+#include "../ui/modules/loadout/loadout.h"
 #include "../ui/modules/logs/logs.h"
 #include "../ui/modules/mods/mods.h"
 #include "../ui/modules/registry/ui_module_registry.h"
@@ -244,6 +245,9 @@ bool initialize(void* module) noexcept {
             stage = "ui_logs";
         } else if (!ui::modules::mods::initialize()) {
             stage = "ui_mods";
+        } else if (!ui::modules::loadout::initialize()) {
+            // Project Rising: Dawn's Loadout Studio page.
+            stage = "ui_loadout";
         } else if (!initialize_content_manifest(module)) {
             // The build-data cache in State keys on the content, mods included, so this goes first.
             stage = "content_manifest";
@@ -271,6 +275,7 @@ bool initialize(void* module) noexcept {
         (void)client::shutdown();
         server::shutdown();
         middleware::shutdown();
+        ui::modules::loadout::shutdown();
         state::shutdown();
         package_reader::overlay::clear();
         state::mods::shutdown();
@@ -304,6 +309,7 @@ bool shutdown() noexcept {
     g_initialized.store(false, std::memory_order_release);
     server::shutdown();
     middleware::shutdown();
+    ui::modules::loadout::shutdown();
     state::shutdown();
     package_reader::overlay::clear();
     state::mods::shutdown();

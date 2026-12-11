@@ -8,6 +8,8 @@
 
 #include "../../../core/logging/log.h"
 #include "../../targets/game.h"
+#include "../graphics/renderer/graphics_splash_invert.h"
+#include "../graphics/renderer/graphics_title_filigree.h"
 #include "../network/investment/internal.h"
 
 namespace sunrise::client::hooks::retail_log {
@@ -91,11 +93,23 @@ volatile LONG64 g_nextAssertTick{};
  * @param text Borrowed native buffer.
  */
 void capture_line(std::int32_t siteId, const char* text) noexcept {
+    std::array<char, kNativeTextSize> sanitized{};
+    const std::size_t textLength = sanitize(text, sanitized);
+    const std::string_view nativeText{sanitized.data(), textLength};
+    // The two title-screen layers (Dawn 1.7.3) follow the world-controller states by name
+    // ("bootflow:start" is the title screen). They need the signal whether or not the line is
+    // mirrored, so it is taken before the threshold check.
+    constexpr std::string_view kEntering = "Entering state '";
+    const std::size_t entering = nativeText.find(kEntering);
+    if (entering != std::string_view::npos) {
+        std::string_view state = nativeText.substr(entering + kEntering.size());
+        state = state.substr(0, state.find('\''));
+        graphics::renderer::splash_invert::note_state(state);
+        graphics::renderer::title_filigree::note_state(state);
+    }
     if (!core::log::accepts(core::log::Channel::client, core::log::Level::info)) {
         return;
     }
-    std::array<char, kNativeTextSize> sanitized{};
-    const std::size_t textLength = sanitize(text, sanitized);
     std::array<char, kEventCapacity> line{};
     const int written = std::snprintf(line.data(),
                                       line.size(),

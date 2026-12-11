@@ -11,7 +11,10 @@
 /** The next module-local RCDATA identifier embeds the required PUC-Lua MIT notice. */
 #define IDR_LUA_LICENSE 105
 
-/** User-authored bootflow DDS files consumed by the runtime TagHash override. */
+/**
+ * Bootflow DDS files consumed by the runtime TagHash override: Project Rising's title art on Dawn
+ * 1.7.3's layout (rising/branding/make_title_textures.py) and Dawn's transparent placeholders.
+ */
 #define IDR_BOOTFLOW_TEXTURE_80A145FF 2007
 #define IDR_BOOTFLOW_TEXTURE_80A14601 2008
 #define IDR_BOOTFLOW_TEXTURE_80A14607 2010
@@ -29,7 +32,13 @@
 #define IDR_BOOTFLOW_TEXTURE_80A14631 2024
 #define IDR_BOOTFLOW_TEXTURE_80A14633 2025
 #define IDR_BOOTFLOW_TEXTURE_80A14636 2026
-#define IDR_BOOTFLOW_TEXTURE_80A146D5 2031
+/** The ring slots round the logo and the two large spinning blocks: transparent placeholders. */
+#define IDR_BOOTFLOW_TEXTURE_80A14610 2034
+#define IDR_BOOTFLOW_TEXTURE_80A14613 2035
+#define IDR_BOOTFLOW_TEXTURE_80A14617 2036
+#define IDR_BOOTFLOW_TEXTURE_80A14619 2037
+#define IDR_BOOTFLOW_TEXTURE_80A14604 2038
+#define IDR_BOOTFLOW_TEXTURE_80A146D3 2039
 
 /** The four numeric fields of the version resource, in FILEVERSION order. */
 #define SUNRISE_VER_MAJOR 0

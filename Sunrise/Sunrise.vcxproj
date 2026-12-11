@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -273,6 +273,8 @@
     <ClCompile Include="src\client\hooks\graphics\renderer\selection\graphics_swap_chain_selection.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_renderer_lifecycle.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_renderer_frame.cpp" />
+    <ClCompile Include="src\client\hooks\graphics\renderer\graphics_splash_invert.cpp" />
+    <ClCompile Include="src\client\hooks\graphics\renderer\graphics_title_filigree.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_renderer_report.cpp" />
     <ClCompile Include="src\client\hooks\async_io\async_io_lifetime_guard.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\world_lines.cpp" />
@@ -302,6 +304,36 @@
     <ClCompile Include="src\client\hooks\noclip\horizontal_noclip.cpp" />
     <ClCompile Include="src\client\hooks\sword_skate\sword_skate.cpp" />
     <ClCompile Include="src\client\hooks\fly\fly.cpp" />
+    <ClCompile Include="src\client\camera\camera_settings.cpp" />
+    <ClCompile Include="src\client\hooks\bootflow\bc7_codec.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\art.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\card.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\controls.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\module.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\panel.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\presets.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\preview.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\tooltip.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\inspector\inspector.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\inspector\perks.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\inspector\stats.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\armory.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\character.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\equipment.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\icons.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\inventory.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\loadouts.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\optimizer.cpp" />
+    <ClCompile Include="src\core\ui\modules\loadout\pages\subclass.cpp" />
+    <ClCompile Include="src\state\editor\armor_plan.cpp" />
+    <ClCompile Include="src\state\editor\catalog_packages.cpp" />
+    <ClCompile Include="src\state\editor\catalog.cpp" />
+    <ClCompile Include="src\state\editor\edit.cpp" />
+    <ClCompile Include="src\state\editor\localized_strings.cpp" />
+    <ClCompile Include="src\state\editor\save.cpp" />
+    <ClCompile Include="src\state\persistence\persistence.cpp" />
+    <ClCompile Include="src\client\hooks\camera\third_person.cpp" />
+    <ClCompile Include="src\client\ui\camera\camera_panel.cpp" />
     <ClCompile Include="src\client\hooks\infinite_ammo\infinite_ammo.cpp" />
     <ClCompile Include="src\client\input\window_focus.cpp" />
     <ClCompile Include="src\client\hooks\teleport\teleport_lifecycle.cpp" />
@@ -327,6 +359,7 @@
     </ClCompile>
     <ClCompile Include="src\client\hooks\bootflow\bootflow_hook_lifecycle.cpp" />
     <ClCompile Include="src\client\hooks\bootflow\bootflow_texture_override.cpp" />
+    <ClCompile Include="src\client\hooks\bootflow\bootflow_texture_recolour.cpp" />
     <ClCompile Include="src\client\hooks\bootflow\lifetime_gate_probe.cpp" />
     <ClCompile Include="src\client\hooks\bootflow\world_step.cpp" />
     <ClCompile Include="src\client\hooks\bootflow\spawn\slice_set_sample.cpp" />
@@ -1467,6 +1500,31 @@
     <ClInclude Include="src\client\hooks\noclip\runtime.h" />
     <ClInclude Include="src\client\hooks\sword_skate\sword_skate.h" />
     <ClInclude Include="src\client\hooks\fly\fly.h" />
+    <ClInclude Include="src\client\hooking\call_gate.h" />
+    <ClInclude Include="src\client\camera\camera_settings.h" />
+    <ClInclude Include="src\client\hooks\bootflow\bc7_codec.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\art.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\card.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\controls.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\internal.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\loadout.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\presets.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\preview.h" />
+    <ClInclude Include="src\core\ui\modules\loadout\tooltip.h" />
+    <ClInclude Include="src\state\editor\ability_rows.h" />
+    <ClInclude Include="src\state\editor\armor_plan.h" />
+    <ClInclude Include="src\state\editor\catalog.h" />
+    <ClInclude Include="src\state\editor\edit.h" />
+    <ClInclude Include="src\state\editor\localized_strings.h" />
+    <ClInclude Include="src\state\persistence\persistence.h" />
+    <ClInclude Include="src\state\account\inventory\placement.h" />
+    <ClInclude Include="vendor\sundial\class_items.h" />
+    <ClInclude Include="vendor\sundial\dummy_items.h" />
+    <ClInclude Include="src\client\camera\key_bindings.h" />
+    <ClInclude Include="src\client\camera\settings_codec.h" />
+    <ClInclude Include="src\client\hooks\camera\policy.h" />
+    <ClInclude Include="src\client\hooks\camera\runtime.h" />
+    <ClInclude Include="src\client\ui\camera\camera_panel.h" />
     <ClInclude Include="src\client\hooks\infinite_ammo\infinite_ammo.h" />
     <ClInclude Include="src\client\input\window_focus.h" />
     <ClInclude Include="src\client\hooks\teleport\internal.h" />
@@ -1975,6 +2033,9 @@
     <ClInclude Include="src\client\hooks\bootflow\internal.h" />
     <ClInclude Include="src\client\hooks\bootflow\bootflow_hook_lifecycle.h" />
     <ClInclude Include="src\client\hooks\bootflow\bootflow_texture_override.h" />
+    <ClInclude Include="src\client\hooks\bootflow\bootflow_texture_recolour.h" />
+    <ClInclude Include="src\client\hooks\graphics\renderer\graphics_splash_invert.h" />
+    <ClInclude Include="src\client\hooks\graphics\renderer\graphics_title_filigree.h" />
     <ClInclude Include="src\client\hooks\bootflow\spawn\slice_set_sample.h" />
     <ClInclude Include="src\client\hooks\config_getter\config_getter_answers.h" />
     <ClInclude Include="src\client\hooks\config_getter\config_getter_lifecycle.h" />

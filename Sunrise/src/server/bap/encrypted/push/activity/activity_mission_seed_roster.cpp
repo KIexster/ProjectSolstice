@@ -36,6 +36,23 @@ namespace layouts = state::build_data::scenarios;
 }
 namespace sdk = state::activity_sdk;
 
+/**
+ * Haven port (Claude): the installed SDK pack is built from installed packages only, so an
+ * activity row a mod appends (a Sundial map) never has an SDK row and its mission seed can never
+ * resolve. @return False only when the session's activity index is valid and absent from the pack.
+ */
+[[nodiscard]] bool installed_sdk_activity(const sdk::Catalog& catalog,
+                                          const Session& session) noexcept {
+    const auto index = session.activity.session.destination.activityIndex;
+    if (index < 0) {
+        return true;
+    }
+    const auto rows = catalog.activities();
+    return std::any_of(rows.begin(), rows.end(), [index](const auto& row) {
+        return row.activityIndex == static_cast<std::uint32_t>(index);
+    });
+}
+
 /** @return True when two complete groups have byte-identical wire fields. */
 [[nodiscard]] bool same_group(const layouts::RosterGroup& left,
                               const layouts::RosterGroup& right) noexcept {
@@ -385,6 +402,16 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     // a panel-action concern; it must not stop each peer connection from publishing its roster.
     const sdk::Selection selection{session.activity.session, 1, session.activity.bindingGeneration};
     if (catalog == nullptr || sdk::resolve(catalog, selection, view) != sdk::Status::ready) {
+        // A mod-added activity publishes its canonical scenario-layout roster without a mission
+        // seed, instead of refusing the roster and leaving the client loading forever (Claude).
+        if (catalog != nullptr && adopting && !installed_sdk_activity(*catalog, session)) {
+            core::log::writef(core::log::Channel::server,
+                              core::log::Level::info,
+                              "ev=activity stage=mission_seed result=skipped reason=mod_activity "
+                              "activity=%d",
+                              session.activity.session.destination.activityIndex);
+            return MissionSeedRosterResult::inactive;
+        }
         return refuse_seed("sdk_resolve");
     }
 

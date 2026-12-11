@@ -35,6 +35,9 @@
       "config_guid": "d2legacy-0000-0000-0000-000000000001"
     },
     "custom_bootflow_textures": true,
+    "invert_splash_screens": true,
+    "title_filigree": true,
+    "dump_gpu_entries": false,
     "socket_menu_routing": false,
     "reveal_lore_books": true,
     "cheats": false,

@@ -45,6 +45,7 @@ struct DismantleRewardPolicy {
     /** DismantleGearClass bits the row pays for; 0 pays for both. */
     std::uint8_t classMask{};
     DismantleMasterworkFilter masterwork{DismantleMasterworkFilter::any};
+    friend bool operator==(const DismantleRewardPolicy&, const DismantleRewardPolicy&) = default;
 };
 
 /** @return True when both rows are the same row: same material under the same filters. */
@@ -178,6 +179,7 @@ struct CharacterState {
     /** False for a character predating appearance capture; both encoders fall back to the
      * fixed default header when this is unset. */
     bool appearanceHeaderValid{};
+    friend bool operator==(const CharacterState&, const CharacterState&) = default;
 };
 
 /** Call-local account snapshot shared by backend object families. */
@@ -195,6 +197,7 @@ struct AccountState {
     /** True after this account has completed the client's one-time profile setup flow. */
     bool profileSetupCompleted{};
     account::settings::AccountSettings settings;
+    friend bool operator==(const AccountState&, const AccountState&) = default;
 };
 
 namespace account {

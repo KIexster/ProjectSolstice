@@ -3,9 +3,9 @@
 namespace sunrise::client::hooks::bootflow::texture_override {
 
 /**
- * Replaces selected decoded bootflow texture entries by TagHash with DDS data embedded in Sunrise.
+ * Replaces selected decoded bootflow texture entries by TagHash with DDS data embedded in Dawn.
  * The stock package remains registered and unchanged.
- * @param module Sunrise DLL module that owns the RCDATA resources.
+ * @param module Dawn DLL module that owns the RCDATA resources.
  * @return True while the native GPU-resource callback detour is attached.
  */
 [[nodiscard]] bool install(void* module) noexcept;

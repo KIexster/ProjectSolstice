@@ -54,6 +54,7 @@ struct Status {
     Value bubble{};
     Value sliceSet{};
     Value spawn{};
+    Value position{};
     bool inWorld{};
 };
 
@@ -177,6 +178,21 @@ void build_spawn(std::string_view stem, Value& output) noexcept {
     output = g_spawn.text;
 }
 
+/** Fills the position line: the player's world position in meters, with no destination needed. */
+void build_position(Value& output) noexcept {
+    const client::player::position::Snapshot player = client::player::position::snapshot();
+    if (!player.present) {
+        assign(kNoPosition, output);
+        return;
+    }
+    (void)std::snprintf(output.data(),
+                        output.size(),
+                        "%.1f, %.1f, %.1f",
+                        static_cast<double>(player.position[0]),
+                        static_cast<double>(player.position[1]),
+                        static_cast<double>(player.position[2]));
+}
+
 /** @return Every line's text, read from published State in one pass. */
 [[nodiscard]] Status read_status() noexcept {
     Status status{};
@@ -245,6 +261,7 @@ void build_spawn(std::string_view stem, Value& output) noexcept {
         client::player::position::reset();
         return status;
     }
+    build_position(status.position);
     if (!hasLink) {
         assign(kUnknown, status.activity);
         assign(kUnknown, status.bubble);
@@ -296,7 +313,8 @@ void draw_line(StatusLine line, const Value& value, float valueColumn) noexcept 
 /** Draws the current-status lines inside the overlay window the stack has already started. */
 void draw() noexcept {
     if (!enabled(StatusLine::activity) && !enabled(StatusLine::bubble)
-        && !enabled(StatusLine::sliceSet) && !enabled(StatusLine::closestSpawn)) {
+        && !enabled(StatusLine::sliceSet) && !enabled(StatusLine::closestSpawn)
+        && !enabled(StatusLine::position)) {
         // With every line off the overlay would draw an empty box and say nothing.
         ImGui::TextDisabled("%s", kNoLines);
         return;
@@ -313,6 +331,7 @@ void draw() noexcept {
     draw_line(StatusLine::bubble, status.bubble, valueColumn);
     draw_line(StatusLine::sliceSet, status.sliceSet, valueColumn);
     draw_line(StatusLine::closestSpawn, status.spawn, valueColumn);
+    draw_line(StatusLine::position, status.position, valueColumn);
 }
 
 } // namespace sunrise::core::ui::hud::overlays::status

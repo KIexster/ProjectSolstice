@@ -20,6 +20,7 @@
 #include "../hooks/assert_handler/assert_handler_lifecycle.h"
 #include "../hooks/async_io/async_io_lifetime_guard.h"
 #include "../hooks/bootflow/bootflow_hook_lifecycle.h"
+#include "../hooks/camera/runtime.h"
 #include "../hooks/cine_probe/cine_probe.h"
 #include "../hooks/config_getter/config_getter_lifecycle.h"
 #include "../hooks/cursor/runtime.h"
@@ -191,11 +192,17 @@ void clear_game_targets() noexcept {
     // The launcher calls the Director's own selection entry points; nothing is detoured.
     (void)activity::mission_launch::install();
     // Always attached: its hooks also carry fly, sword skate and the frame polls.
-    (void)hooks::teleport::install();
-    // Cheat hooks attach only when cheats are on; the flag is fixed for the session.
+    // Project Rising: the third-person camera reads its keys on that frame poll, so it attaches
+    // only when teleport did, as in Dawn.
+    if (hooks::teleport::install()) {
+        (void)hooks::camera::install();
+    }
+    // Project Rising: noclip attaches whether or not cheats are on, as in Dawn; it does nothing
+    // until the Movement page enables it. Noclip owns its Havok-step target, so a patch-specific
+    // miss cannot disable teleport.
+    (void)hooks::noclip::install();
+    // Infinite ammo stays a cheat; the flag is fixed for the session.
     if (core::settings::get().client.cheats) {
-        // Noclip owns its Havok-step target, so a patch-specific miss cannot disable teleport.
-        (void)hooks::noclip::install();
         (void)hooks::infinite_ammo::install();
     }
     // Resolves the activity config getter here; the hold itself runs on the frame tick.

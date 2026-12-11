@@ -1,0 +1,37 @@
+PROJECT RISING
+==============
+
+Runtime de Destiny 2 (build 86657.20.08.23.1800.d2_rc) basado en Project Sunrise 0.6, con
+funciones de Project Dawn: cámara en tercera persona (F5/F6/F7) y movimiento sin modo trampas.
+Compatible con los mods de Sundial (mapas como Haven, armas como Furias III).
+
+Desde la 0.2.3, pantalla de título de Project Rising sobre el diseño de Dawn 1.7.3: fondo azul
+marino, emblema propio (sol en el horizonte con dos alas que se elevan), rótulo PROJECT RISING
+con pulso de brillo, medallones animados y pantallas de carga oscuras. Se puede desactivar en
+bin\x64\Sunrise\settings.json, sección "client": "custom_bootflow_textures",
+"invert_splash_screens" y "title_filigree" (true/false).
+
+Instalar
+--------
+1. Cierra Destiny 2.
+2. Ejecuta Install-Rising.cmd y escribe la carpeta del juego (la que tiene destiny2.exe).
+
+Solo se reemplaza bin\x64\steam_api64.dll. Si hay un steam_api64.dll en la carpeta principal
+del juego, se aparta a la copia de seguridad, porque se cargaría antes que Project Rising.
+No se tocan bin\x64\Sunrise (cuenta, mods, guiones, ajustes), las carpetas de Dawn ni los
+ajustes de pantalla.
+
+Actualizar:   Update-Rising.cmd      (conserva todo; no permite volver a una versión anterior)
+Deshacer:     Restore-Rising.cmd     (vuelve al estado anterior a la última instalación)
+Desinstalar:  Uninstall-Rising.cmd   (deshace todas las instalaciones, de la más reciente a la
+                                      primera, y devuelve el runtime que había antes)
+
+Las copias de seguridad se guardan en <juego>\.rising\release-backups. Nada se borra: lo que
+una restauración reemplaza queda en la carpeta after-restore de esa copia.
+Para ver qué haría sin cambiar nada: Install-Rising.cmd -WhatIf
+
+Licencia
+--------
+GPL-3.0. Project Rising se basa en Project Sunrise (stanuwu y colaboradores,
+github.com/stanuwu/Sunrise) e incorpora código de Project Dawn (isinternets y colaboradores,
+github.com/isinternets/Dawn). Las licencias están en .rising\licenses.

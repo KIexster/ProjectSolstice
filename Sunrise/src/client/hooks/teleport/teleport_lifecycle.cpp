@@ -16,6 +16,7 @@
 #include "../../hooking/detour.h"
 #include "../../player/player_position.h"
 #include "../bootflow/bootflow_hook_lifecycle.h"
+#include "../camera/runtime.h"
 #include "../fly/fly.h"
 #include "../polled_input/runtime.h"
 #include "../sword_skate/sword_skate.h"
@@ -89,6 +90,8 @@ std::int64_t __fastcall camera_transform(std::uint32_t playerIndex) noexcept {
     force_pending();
     // Read here, not on the physics tick: that tick stops for a player who is standing still.
     hooks::fly::poll_toggle();
+    // Project Rising: Dawn's camera keys are read on this frame hook too.
+    hooks::camera::poll_toggle(playerIndex);
     client::player::position::poll();
     hooks::bootflow::poll_world_step();
     hooks::bootflow::poll_current_slice_set();

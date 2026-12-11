@@ -129,12 +129,7 @@ key_picker(const char* id, CaptureTarget target, std::uint32_t& virtualKey, floa
 
 /** Draws the movement module inside the active Core UI frame. */
 void draw() noexcept {
-    if (!core::settings::get().client.cheats) {
-        ImGui::TextDisabled("Locked (cheats off)");
-        ImGui::SetItemTooltip("Set client.cheats to true in settings.json and restart. "
-                              "Progress is not saved while cheats are on.");
-        return;
-    }
+    // Project Rising: unlocked without cheats, as in Dawn.
     client::movement::Settings settings = client::movement::get();
     bool changed = false;
 

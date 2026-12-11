@@ -253,21 +253,15 @@ void shutdown() noexcept {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-/** @return One lock-consistent copy; with cheats locked every tool reads as off and unbound. */
+/**
+ * @return One lock-consistent copy.
+ * Project Rising: as in Dawn, the movement tools (teleport, noclip, fly, sword skate) work without
+ * client.cheats, so using them does not stop progress from saving. Each stays off until enabled.
+ */
 Settings get() noexcept {
     AcquireSRWLockShared(&g_lock);
     Settings snapshot = g_settings;
     ReleaseSRWLockShared(&g_lock);
-    // Every movement tool is a cheat. Unbound keys also stop fly and noclip toggling themselves on.
-    if (!core::settings::get().client.cheats) {
-        snapshot.enabled = false;
-        snapshot.virtualKey = kNoKey;
-        snapshot.noclipEnabled = false;
-        snapshot.noclipToggleKey = kNoKey;
-        snapshot.swordSkateEnabled = false;
-        snapshot.flyEnabled = false;
-        snapshot.flyToggleKey = kNoKey;
-    }
     return snapshot;
 }
 

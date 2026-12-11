@@ -11,6 +11,9 @@ bool Parser::client_settings(client::Settings& output) noexcept {
     bool hasUserInterface = false;
     bool hasExternalServer = false;
     bool hasCustomBootflowTextures = false;
+    bool hasInvertSplashScreens = false;
+    bool hasTitleFiligree = false;
+    bool hasDumpGpuEntries = false;
     bool hasSocketMenuRouting = false;
     bool hasRevealLoreBooks = false;
     bool hasCheats = false;
@@ -38,6 +41,21 @@ bool Parser::client_settings(client::Settings& output) noexcept {
                 return false;
             }
             hasCustomBootflowTextures = true;
+        } else if (key == "invert_splash_screens") {
+            if (hasInvertSplashScreens || !boolean(candidate.invertSplashScreens)) {
+                return false;
+            }
+            hasInvertSplashScreens = true;
+        } else if (key == "title_filigree") {
+            if (hasTitleFiligree || !boolean(candidate.titleFiligree)) {
+                return false;
+            }
+            hasTitleFiligree = true;
+        } else if (key == "dump_gpu_entries") {
+            if (hasDumpGpuEntries || !boolean(candidate.dumpGpuEntries)) {
+                return false;
+            }
+            hasDumpGpuEntries = true;
         } else if (key == "socket_menu_routing") {
             if (hasSocketMenuRouting || !boolean(candidate.socketMenuRouting)) {
                 return false;
