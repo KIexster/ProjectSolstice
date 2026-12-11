@@ -228,6 +228,10 @@ Failure check_ownership(const std::filesystem::path& steamApi,
         entry.owned = ownsApp(apps, entry.appId);
         report.dlc.push_back(std::move(entry));
     }
+    report.requirements.clear();
+    for (const Requirement& requirement : kRequirements) {
+        report.requirements.push_back(ownsApp(apps, requirement.appId));
+    }
     report.probes.clear();
     for (const std::uint32_t probe : probes) {
         report.probes.emplace_back(probe, ownsApp(apps, probe));

@@ -3,7 +3,7 @@
  *
  * Usage: SolsticeLauncher.exe [--game <Destiny 2 folder>] [--steam-api <steam_api64.dll>] [--app <app id>]...
  * Without --game it uses the folder above the launcher when that folder holds destiny2.exe.
- * Exit code: 0 when the check ran (whatever it found), 2 when it could not run.
+ * Exit code: 0 when the account owns every required expansion, 1 when it lacks one, 2 when the check could not run.
  */
 #include <Windows.h>
 
@@ -104,5 +104,11 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& [appId, owned] : report.probes) {
         std::printf("App %u: %s\n", appId, owned ? "en propiedad" : "NO");
     }
-    return 0;
+    std::printf("\nRequisitos de Project Solstice:\n");
+    for (std::size_t index = 0; index < report.requirements.size(); ++index) {
+        std::printf("  [%s] %s\n", report.requirements.at(index) ? "x" : " ", launcher::kRequirements[index].name);
+    }
+    const bool meets = report.meets_requirements();
+    std::printf("%s\n", meets ? "CUMPLE: puedes jugar." : "NO CUMPLE: compra en Steam las expansiones que faltan.");
+    return meets ? 0 : 1;
 }

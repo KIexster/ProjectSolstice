@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -10,6 +11,21 @@ namespace solstice::launcher {
 
 /** Destiny 2's Steam app. The base game is free, so owning it proves nothing by itself. */
 inline constexpr std::uint32_t kDestinyAppId = 1085660U;
+
+/** A paid expansion the account must own to play Project Solstice. */
+struct Requirement final {
+    std::uint32_t appId;
+    const char* name;
+};
+
+/**
+ * The paid expansions out when build 86657 shipped (August 2020): both are required (the user's decision,
+ * 2026-12-11). The base game is free on Steam and is not enough on its own.
+ */
+inline constexpr Requirement kRequirements[] = {
+    {1090150U, "Destiny 2: Forsaken"},
+    {1090200U, "Destiny 2: Shadowkeep"},
+};
 
 /** One downloadable content entry Steam lists for Destiny 2, with this account's ownership of it. */
 struct DlcEntry final {
@@ -33,6 +49,12 @@ struct OwnershipReport final {
     std::vector<DlcEntry> dlc;
     /** Extra app ids asked for on the command line, with this account's ownership of each. */
     std::vector<std::pair<std::uint32_t, bool>> probes;
+    /** Ownership of each entry of kRequirements, in the same order. */
+    std::vector<bool> requirements;
+    /** True when the account owns every required expansion. */
+    [[nodiscard]] bool meets_requirements() const noexcept {
+        return !requirements.empty() && std::find(requirements.begin(), requirements.end(), false) == requirements.end();
+    }
 };
 
 /** Why a check could not run. */
