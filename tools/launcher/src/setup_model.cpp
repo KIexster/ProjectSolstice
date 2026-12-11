@@ -2,8 +2,10 @@
 
 #include <Windows.h>
 #include <ShlObj.h>
+#include <TlHelp32.h>
 #include <shobjidl.h>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <utility>
@@ -117,6 +119,68 @@ bool create_shortcut(const std::filesystem::path& link, const std::filesystem::p
     }
     shell->Release();
     return saved;
+}
+
+/**
+ * Ids of SolsticeLauncher.exe processes started from <root>\.solstice\launcher (the update replaces that folder, so they
+ * must be closed). A process whose path cannot be read, such as one running as administrator, is counted too.
+ */
+[[nodiscard]] std::vector<DWORD> launcher_processes(const std::filesystem::path& root) {
+    const std::wstring folder = (root / L".solstice" / L"launcher").wstring() + L"\\";
+    std::vector<DWORD> ids;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return ids;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snapshot, &entry); more != FALSE; more = Process32NextW(snapshot, &entry)) {
+        if (_wcsicmp(entry.szExeFile, L"SolsticeLauncher.exe") != 0) {
+            continue;
+        }
+        bool inside = true;
+        if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)) {
+            wchar_t path[MAX_PATH * 2]{};
+            DWORD length = static_cast<DWORD>(std::size(path));
+            if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+                inside = _wcsnicmp(path, folder.c_str(), folder.size()) == 0;
+            }
+            CloseHandle(process);
+        }
+        if (inside) {
+            ids.push_back(entry.th32ProcessID);
+        }
+    }
+    CloseHandle(snapshot);
+    return ids;
+}
+
+/** Asks those launchers' windows to close, as their own close button would, and waits up to ten seconds. */
+bool close_launchers(const std::filesystem::path& root) {
+    std::vector<DWORD> ids = launcher_processes(root);
+    if (ids.empty()) {
+        return true;
+    }
+    EnumWindows(
+        [](HWND window, LPARAM context) -> BOOL {
+            const auto& targets = *reinterpret_cast<const std::vector<DWORD>*>(context);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            wchar_t name[64]{};
+            if (std::find(targets.begin(), targets.end(), owner) != targets.end() && GetClassNameW(window, name, 64) > 0
+                && wcscmp(name, L"ProjectSolsticeLauncher") == 0) {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ids));
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (launcher_processes(root).empty()) {
+            return true;
+        }
+        Sleep(200);
+    }
+    return false;
 }
 
 } // namespace
@@ -270,6 +334,17 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
                                 + ps_quote(root.wstring()) + L" -Confirm:$false } catch { "
                                 L"Write-Output ('ERROR: ' + $_.Exception.Message); exit 1 }";
     std::wstring command = L"\"" + powershell_exe() + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + script + L"\"";
+    if (!launcher_processes(root).empty()) {
+        append("Cerrando el launcher de Project Solstice para poder actualizarlo…");
+        if (!close_launchers(root)) {
+            std::filesystem::remove_all(stage, error);
+            fail("El launcher de Project Solstice sigue abierto (si lo abriste como administrador, no puedo cerrarlo yo). Ciérralo y pulsa el botón otra vez; no se ha cambiado nada.");
+            if (SUCCEEDED(com)) {
+                CoUninitialize();
+            }
+            return;
+        }
+    }
     append("Instalando Project Solstice (se guarda copia de todo lo que se reemplaza)…");
 
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
