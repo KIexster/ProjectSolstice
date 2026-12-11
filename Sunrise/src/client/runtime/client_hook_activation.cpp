@@ -269,7 +269,7 @@ bool activate_main_once() noexcept {
                          core::log::Level::error,
                          "ev=activate stage=main result=fail");
         // The boot cannot reach orbit after this, so the user is told rather than left waiting.
-        core::ui::notice::raise("Sunrise could not attach to the game. The boot will not finish.");
+        core::ui::notice::raise("Project Solstice could not attach to the game. The boot will not finish.");
         ReleaseSRWLockExclusive(&runtime::g_lock);
         return false;
     }

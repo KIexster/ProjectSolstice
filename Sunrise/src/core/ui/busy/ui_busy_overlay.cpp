@@ -46,11 +46,11 @@ constexpr float kHorizontalPaddingCount = 2.0F;
 /** One heading per task, in Task order. Each names the owner, so the stall is not read as
  * the game hanging. */
 constexpr std::array<const char*, static_cast<std::size_t>(Task::count)> kHeadings{
-    "Sunrise Indexing",
-    "Sunrise Initializing",
-    "Sunrise Extracting",
-    "Sunrise Caching",
-    "Sunrise Building SDK",
+    "Solstice Indexing",
+    "Solstice Initializing",
+    "Solstice Extracting",
+    "Solstice Caching",
+    "Solstice Building SDK",
 };
 /** Fallback detail for tasks that do not publish finer progress. */
 constexpr char kDetail[] = "Please be patient and do not close the game.";
