@@ -14,6 +14,12 @@ namespace {
 
 constexpr const wchar_t* kDisabled = L".disabled";
 constexpr const wchar_t* kRemoved = L".removed";
+/**
+ * Sundial installs one main mod with this id and one importer mod per converted model graph, and it checks the whole
+ * set against parhelion-install.json before its next build (Sundial src/package_runtime/mods.rs). The family is
+ * therefore moved as one unit, so a re-enabled family is exactly what Sundial installed.
+ */
+constexpr std::string_view kSundialMain = "dev.kylethmpsn.parhelion";
 
 [[nodiscard]] std::string narrow(const std::wstring& wide) {
     if (wide.empty()) {
@@ -168,6 +174,10 @@ void read_folder(const std::filesystem::path& folder, bool enabled, std::vector<
     if (mod.id.empty()) {
         mod.id = mod.folder;
     }
+    if (mod.id == kSundialMain || mod.id.rfind(std::string(kSundialMain) + "-", 0) == 0) {
+        mod.family = std::string(kSundialMain);
+        mod.familyMain = mod.id == kSundialMain;
+    }
     if (mod.name.empty()) {
         mod.name = mod.folder;
     }
@@ -311,6 +321,13 @@ std::string set_enabled(const std::filesystem::path& gameRoot, const std::string
     }
     // Everything that has to move with it: its dependencies when enabling, its dependents when disabling.
     std::vector<std::string> group{id};
+    if (!target->family.empty()) {
+        for (const Mod& other : all) {
+            if (other.family == target->family && other.id != id) {
+                group.push_back(other.id);
+            }
+        }
+    }
     for (std::size_t index = 0; index < group.size(); ++index) {
         const Mod* current = find(all, group[index]);
         if (current == nullptr) {
@@ -434,12 +451,29 @@ std::string remove(const std::filesystem::path& gameRoot, const std::string& id)
     if (mod == nullptr) {
         return "No encuentro ese mod.";
     }
+    if (!mod->family.empty() && !mod->familyMain) {
+        return mod->name + " es parte de Parhelion (Sundial): se quita junto con Parhelion.";
+    }
     for (const Mod& other : all) {
-        if (other.enabled && std::find(other.dependencies.begin(), other.dependencies.end(), id) != other.dependencies.end()) {
+        if (other.enabled && other.family != mod->family
+            && std::find(other.dependencies.begin(), other.dependencies.end(), id) != other.dependencies.end()) {
             return other.name + " necesita este mod. Desactiva o quita " + other.name + " primero.";
         }
     }
-    return move_folder(location(gameRoot, *mod), removed_slot(mods_folder(gameRoot), mod->folder));
+    const auto base = mods_folder(gameRoot);
+    if (mod->familyMain) {
+        // The whole family goes into one folder, so it can be put back as Sundial installed it.
+        const auto slot = removed_slot(base, mod->folder + "-familia");
+        for (const Mod& member : all) {
+            if (member.family == mod->family) {
+                if (std::string failure = move_folder(location(gameRoot, member), slot / widen(member.folder)); !failure.empty()) {
+                    return failure;
+                }
+            }
+        }
+        return {};
+    }
+    return move_folder(location(gameRoot, *mod), removed_slot(base, mod->folder));
 }
 
 } // namespace solstice::launcher::mods

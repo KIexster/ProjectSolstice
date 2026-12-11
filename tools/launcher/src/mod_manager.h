@@ -25,6 +25,10 @@ struct Mod final {
     std::string source;
     std::vector<std::string> dependencies;
     Category category{Category::other};
+    /** Set for a Sundial family (main mod dev.kylethmpsn.parhelion and its parhelion-* importers): the main mod's id. */
+    std::string family;
+    /** True for the family's main mod, which holds every definition; the importers only hold converted models. */
+    bool familyMain{};
     bool enabled{};
     bool manifestRead{};
     std::uint64_t bytes{};
@@ -54,7 +58,10 @@ struct Mod final {
 [[nodiscard]] std::string install(const std::filesystem::path& gameRoot, const std::filesystem::path& source,
                                   std::string& installed);
 
-/** Moves a mod to mods\.removed. @return Empty on success, else the reason in Spanish. */
+/**
+ * Moves a mod to mods\.removed. A Sundial family is removed whole from its main mod; its importers cannot be removed
+ * alone. @return Empty on success, else the reason in Spanish.
+ */
 [[nodiscard]] std::string remove(const std::filesystem::path& gameRoot, const std::string& id);
 
 /** @return bin\x64\Sunrise\mods in that game folder. */

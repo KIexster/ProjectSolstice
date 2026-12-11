@@ -65,3 +65,5 @@ folder down; an older copy with the same id goes to `.removed`.
 
 `tests/mods_test.cpp` checks this on a copy of a game folder with the Parhelion mods installed:
 `mods_test.exe <game folder copy> <test zip>`.
+
+Mods made with Sundial form one family: the main mod `dev.kylethmpsn.parhelion` holds every definition and each `dev.kylethmpsn.parhelion-*` importer holds converted models only (Sundial `crates/parhelion/src/mod_family.rs`). The launcher moves the family as one unit, so Sundial finds it as it installed it; a removed family goes to one `.removed\dev.kylethmpsn.parhelion-familia-<time>` folder.

@@ -921,10 +921,13 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
             const std::string version = "v" + mod.version;
             list->AddText(assets.body, assets.body->LegacySize * 0.82F, {tagX, row.y + 13.0F * scale}, colour(kMutedText), version.c_str());
         }
-        std::string detail = mod.authors.empty() ? std::string() : "por " + mod.authors + "  ·  ";
+        std::string detail = mod.familyMain                           ? std::string("Generado por Sundial  ·  ")
+                             : !mod.family.empty()                     ? std::string("Hecho con Sundial, va con Parhelion  ·  ")
+                             : mod.authors.empty()                     ? std::string()
+                                                                       : "por " + mod.authors + "  ·  ";
         detail += size_text(mod.bytes);
         if (!mod.dependencies.empty()) {
-            detail += "  ·  necesita: ";
+            detail += mod.familyMain ? "  ·  incluye: " : "  ·  necesita: ";
             for (std::size_t index = 0; index < mod.dependencies.size(); ++index) {
                 std::string dependencyName = mod.dependencies[index];
                 for (const mods::Mod& other : state.mods) {
@@ -966,14 +969,18 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         const float switchX = row.x + width - 52.0F * scale - 40.0F * scale - 10.0F * scale;
         list->AddText(assets.body, assets.body->LegacySize * 0.82F, {switchX - stateWidth - 8.0F * scale, row.y + 13.0F * scale},
                       colour(mod.enabled ? kText : kMutedText), stateLabel);
-        if (toggle_switch("##switch", {switchX, row.y + 12.0F * scale}, mod.enabled, !locked, scale)) {
+        const bool member = !mod.family.empty() && !mod.familyMain;
+        if (toggle_switch("##switch", {switchX, row.y + 12.0F * scale}, mod.enabled, !locked && !member, scale)) {
             actions.modToggle = mod.id;
             actions.modEnable = !mod.enabled;
+        }
+        if (member && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Hecho con Sundial: se activa, desactiva y quita junto con Parhelion.");
         }
         // Remove asks once: the first click arms it, the second confirms.
         const bool armed = g_confirmRemove == mod.id;
         ImGui::SetCursorScreenPos({row.x + width - 52.0F * scale, row.y + 8.0F * scale});
-        ImGui::BeginDisabled(locked);
+        ImGui::BeginDisabled(locked || member);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6.0F * scale, 4.0F * scale});
         if (armed) {
             ImGui::PushStyleColor(ImGuiCol_Button, with_alpha(kBad, 0.85F));
@@ -992,7 +999,7 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         ImGui::PopStyleVar();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip(armed ? "Pulsa otra vez para quitarlo (se guarda en mods\\.removed)." : "Quitar este mod (no se borra).");
+            ImGui::SetTooltip(member ? "Se quita junto con Parhelion." : armed ? "Pulsa otra vez para quitarlo (se guarda en mods\\.removed)." : mod.familyMain ? "Quitar Parhelion y todo lo hecho con Sundial (no se borra)." : "Quitar este mod (no se borra).");
         }
         ImGui::PopID();
         ImGui::SetCursorScreenPos({row.x, row.y + height + 8.0F * scale});
