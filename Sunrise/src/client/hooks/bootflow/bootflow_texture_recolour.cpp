@@ -1,6 +1,7 @@
 #include "bootflow_texture_recolour.h"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +35,15 @@ constexpr float kLetterGain = 0.92F;
 constexpr float kArcLightness = 0.80F;
 constexpr float kArcOut = 0.62F;
 constexpr float kHalf = 0.5F;
+/** Character select's dark theme (the user's reference shots, 2026-12-11, 8-bit): the reference reads 8..18 over most
+ * of the screen and about 45 in the light at the top left. The marble's glow (224) comes out at 42, its upper middle
+ * (194) near 31, its lower middle (168) near 24 and its edges (134) near 15: a floor plus a gentle power curve, so\r\n * the glow stays a broad light and the class crests, drawn from the same marble, keep their contrast. */
+constexpr float kDimReference = 224.0F / 255.0F;
+constexpr float kDimFloor = 2.0F / 255.0F;
+constexpr float kDimPeak = 40.0F / 255.0F;
+constexpr float kDimGamma = 2.2F;
+/** The rays of the line art: white at this brightness (the reference shows them barely). */
+constexpr float kFadeGain = 0.3F;
 constexpr float kByteScale = 255.0F;
 constexpr float kRoundingOffset = 0.5F;
 constexpr std::size_t kTexelBytes = 4;
@@ -91,26 +101,48 @@ void darken_texels(const std::uint8_t* in, std::uint8_t* out, std::size_t texels
     }
 }
 
-/** Decodes, darkens and re-encodes the blocks first..last. */
-void darken_blocks(const std::uint8_t* in, std::uint8_t* out, std::size_t first, std::size_t last) noexcept {
+/** The dim (or fade) rule on RGBA8 texels: no inversion, the alpha kept. */
+void dim_texels(const std::uint8_t* in, std::uint8_t* out, std::size_t texels, bool fade, Tint tint) noexcept {
+    const std::array<float, kColourChannels> gains{tint.red, tint.green, tint.blue};
+    for (std::size_t texel = 0; texel < texels; ++texel) {
+        const std::uint8_t* source = in + texel * kTexelBytes;
+        std::uint8_t* target = out + texel * kTexelBytes;
+        for (std::size_t channel = 0; channel < kColourChannels; ++channel) {
+            const float c = static_cast<float>(source[channel]) / kByteScale;
+            const float value =
+                fade ? c * kFadeGain : kDimFloor + kDimPeak * std::pow(c / kDimReference, kDimGamma);
+            target[channel] = to_byte(value * gains[channel]);
+        }
+        target[3] = source[3];
+    }
+}
+
+/** Decodes, recolours and re-encodes the blocks first..last. */
+void darken_blocks(
+    const std::uint8_t* in, std::uint8_t* out, std::size_t first, std::size_t last, Rule rule, Tint tint) noexcept {
     std::array<std::uint8_t, bc7::kBlockTexelBytes> texels{};
     std::array<std::uint8_t, bc7::kBlockTexelBytes> darkened{};
+    constexpr std::size_t kBlockTexels = bc7::kBlockTexelBytes / kTexelBytes;
     for (std::size_t block = first; block < last; ++block) {
         bc7::decode_block(in + block * bc7::kBlockBytes, texels.data());
-        darken_texels(texels.data(), darkened.data(), bc7::kBlockTexelBytes / kTexelBytes, false);
+        if (rule == Rule::darkenBc7) {
+            darken_texels(texels.data(), darkened.data(), kBlockTexels, false);
+        } else {
+            dim_texels(texels.data(), darkened.data(), kBlockTexels, false, tint);
+        }
         bc7::encode_block_mode6(darkened.data(), out + block * bc7::kBlockBytes);
     }
 }
 
-/** The BC7 rule over all blocks, on a few threads when there are enough of them. */
-void darken_bc7(const std::uint8_t* in, std::uint8_t* out, std::size_t blocks) noexcept {
+/** A BC7 rule over all blocks, on a few threads when there are enough of them. */
+void darken_bc7(const std::uint8_t* in, std::uint8_t* out, std::size_t blocks, Rule rule, Tint tint) noexcept {
     unsigned threads = std::thread::hardware_concurrency() / 2U;
     threads = std::clamp(threads, 1U, kMaxThreads);
     while (threads > 1U && blocks / threads < kBlocksPerThreadMinimum) {
         --threads;
     }
     if (threads == 1U) {
-        darken_blocks(in, out, 0, blocks);
+        darken_blocks(in, out, 0, blocks, rule, tint);
         return;
     }
     const std::size_t share = blocks / threads;
@@ -120,18 +152,18 @@ void darken_bc7(const std::uint8_t* in, std::uint8_t* out, std::size_t blocks) n
         for (unsigned worker = 1; worker < threads; ++worker) {
             const std::size_t first = share * worker;
             const std::size_t last = worker + 1U == threads ? blocks : share * (worker + 1U);
-            workers.emplace_back(darken_blocks, in, out, first, last);
+            workers.emplace_back(darken_blocks, in, out, first, last, rule, tint);
         }
     } catch (...) {
         // A thread that could not start: its share is done here after the others are joined.
     }
     const std::size_t started = workers.size() + 1U;
-    darken_blocks(in, out, 0, share);
+    darken_blocks(in, out, 0, share, rule, tint);
     for (std::thread& worker : workers) {
         worker.join();
     }
     if (started < threads) {
-        darken_blocks(in, out, share * started, blocks);
+        darken_blocks(in, out, share * started, blocks, rule, tint);
     }
 }
 
@@ -145,12 +177,16 @@ const char* rule_name(Rule rule) noexcept {
         return "wordmark";
     case Rule::darkenBc7:
         return "bc7";
+    case Rule::dimBc7:
+        return "dim";
+    case Rule::fade:
+        return "fade";
     default:
         return "unknown";
     }
 }
 
-bool apply(Rule rule, std::span<const std::byte> stock, std::span<std::byte> output) noexcept {
+bool apply(Rule rule, std::span<const std::byte> stock, std::span<std::byte> output, Tint tint) noexcept {
     if (stock.empty() || output.size() != stock.size()) {
         return false;
     }
@@ -164,11 +200,18 @@ bool apply(Rule rule, std::span<const std::byte> stock, std::span<std::byte> out
         }
         darken_texels(in, out, stock.size() / kTexelBytes, rule == Rule::darkenWordmark);
         return true;
+    case Rule::fade:
+        if (stock.size() % kTexelBytes != 0) {
+            return false;
+        }
+        dim_texels(in, out, stock.size() / kTexelBytes, true, tint);
+        return true;
     case Rule::darkenBc7:
+    case Rule::dimBc7:
         if (stock.size() % bc7::kBlockBytes != 0) {
             return false;
         }
-        darken_bc7(in, out, stock.size() / bc7::kBlockBytes);
+        darken_bc7(in, out, stock.size() / bc7::kBlockBytes, rule, tint);
         return true;
     default:
         return false;

@@ -134,15 +134,17 @@ struct AssetSpec final {
     recolour::Rule rule{recolour::Rule::darken};
     /** transform rows: the stock payload's size, which the rule expects exactly. */
     std::uint32_t expectedSize{};
+    /** transform rows: multiplies the dim rule (white: none). */
+    recolour::Tint tint{};
 };
 
 /** Stock payload sizes of the transformed textures (RGBA8: four bytes per texel; BC7: one byte per texel). */
 constexpr std::uint32_t kMarbleBytes = 1920U * 1200U;
 constexpr std::uint32_t kHazeBytes = 1920U * 1080U * 4U;
 constexpr std::uint32_t kSquareBytes = 912U * 912U * 4U;
+constexpr std::uint32_t kLineArtBytes = 824U * 824U * 4U;
 /** 495 x 135 x 4 = 267,300, which the package pads to a multiple of 128 (the padding is recoloured along). */
 constexpr std::uint32_t kWordmarkBytes = 267392U;
-constexpr std::uint32_t kLineArtBytes = 824U * 824U * 4U;
 
 /** One row per replaced texture; the dispatcher is intercepted on both of its tags. */
 constexpr std::array kAssetSpecs{
@@ -179,19 +181,19 @@ constexpr std::array kAssetSpecs{
     AssetSpec{0x80A14638U, 0x80A14639U, 0, Kind::transform, recolour::Rule::darken, kHazeBytes},
     AssetSpec{0x80A146A8U, 0x80A146A9U, 0, Kind::transform, recolour::Rule::darkenWordmark, kWordmarkBytes},
     AssetSpec{0x80A125B6U, 0x80A125B7U, 0, Kind::transform, recolour::Rule::darkenWordmark, kWordmarkBytes},
-    // The screens after the title (2026-09-21, "on character selection just the background needs to be
-    // inverted"): the loading screen's marble and character select draw byte-identical copies of the marble,
-    // the square and the 824 line art under their own tags, dispatched only after the title. Their payload
-    // tags are not known and not needed: the dispatcher hands the pixels over under the descriptor tag
-    // (a header tag of 0 is never matched). A copy finds the recoloured bytes of the first payload by hash.
-    AssetSpec{0U, 0x80B46A3BU, 0, Kind::transform, recolour::Rule::darkenBc7, kMarbleBytes},
-    AssetSpec{0U, 0x80B46A3EU, 0, Kind::transform, recolour::Rule::darkenBc7, kMarbleBytes},
-    AssetSpec{0U, 0x80B46A41U, 0, Kind::transform, recolour::Rule::darkenBc7, kMarbleBytes},
-    AssetSpec{0U, 0x80B46A44U, 0, Kind::transform, recolour::Rule::darkenBc7, kMarbleBytes},
-    AssetSpec{0U, 0x80B47F54U, 0, Kind::transform, recolour::Rule::darken, kSquareBytes},
-    AssetSpec{0U, 0x80B4615AU, 0, Kind::transform, recolour::Rule::darken, kSquareBytes},
-    AssetSpec{0U, 0x80B47F58U, 0, Kind::transform, recolour::Rule::darken, kLineArtBytes},
-    AssetSpec{0U, 0x80B4615DU, 0, Kind::transform, recolour::Rule::darken, kLineArtBytes},
+    // The screens after the title: the loading screen behind Enter (0x80B46A3B left half, 0x80B46A41 right half)
+    // and character select (0x80B46A3E, 0x80B46A44) draw byte-identical copies of the two splash marbles under
+    // their own tags, dispatched only after the title (the dispatcher hands the pixels over under the descriptor
+    // tag; a header tag of 0 is never matched); found with probe tints, 2026-12-11. Both in the stock dark theme
+    // (the user's reference shots): the marble is dimmed, not inverted, so its glow stays the light from the top left
+    // and the class crest reads light over it; the square (white circles and diamond) is left stock, and the 824
+    // line art (white rays) is faded.
+    AssetSpec{0U, 0x80B46A3BU, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
+    AssetSpec{0U, 0x80B46A3EU, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
+    AssetSpec{0U, 0x80B46A41U, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
+    AssetSpec{0U, 0x80B46A44U, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
+    AssetSpec{0U, 0x80B47F58U, 0, Kind::transform, recolour::Rule::fade, kLineArtBytes},
+    AssetSpec{0U, 0x80B4615DU, 0, Kind::transform, recolour::Rule::fade, kLineArtBytes},
 };
 
 struct DdsView final {
@@ -430,13 +432,14 @@ void report_override(const Asset& asset) noexcept {
 
 /**
  * Research aid (client.dump_gpu_entries): every dispatch is logged (class, tag, size, first bytes) and the stock
- * bytes of every GPU texture entry are written once to <artifacts>\exports\texdump\<class>_<tag>.bin, so one
+ * bytes of every entry (textures, shaders, material constants) are written once to
+ * <artifacts>\exports\texdump\<class>_<tag>.bin, so one
  * launch shows which textures a screen is drawn from (texdump_report.py in .dawn\title-screen reads a run). The
  * bootflow package, for one, arrives in a single batch about 20 s after launch under the descriptor tags.
  */
 constexpr std::uint64_t kDumpEntryLimit = 64ULL * 1024 * 1024;
 constexpr std::uint64_t kDumpTotalLimit = 1024ULL * 1024 * 1024;
-constexpr unsigned kDumpLogLimit = 12000;
+constexpr unsigned kDumpLogLimit = 60000;
 constexpr std::size_t kDumpHeadBytes = 40;
 bool g_dumpEnabled{};
 SRWLOCK g_dumpLock{SRWLOCK_INIT};
@@ -468,7 +471,7 @@ void dump_entry(std::uint32_t resourceClass,
                           static_cast<unsigned long long>(size),
                           head.data());
     }
-    if (resourceClass == kGpuTextureClass && decoded != nullptr && size != 0 && size <= kDumpEntryLimit
+    if (decoded != nullptr && size != 0 && size <= kDumpEntryLimit
         && g_dumpTotal + size <= kDumpTotalLimit) {
         std::array<wchar_t, 64> relative{};
         (void)std::swprintf(relative.data(),
@@ -502,11 +505,13 @@ void dump_entry(std::uint32_t resourceClass,
  * embedded resource, and handed to the dispatcher in place of the stock bytes; the post-title copies are
  * byte-identical and find the first result by its hash.
  */
-constexpr std::size_t kTransformedLimit = 8;
+constexpr std::size_t kTransformedLimit = 12;
 
 struct Transformed final {
     std::uint64_t hash{};
     std::size_t size{};
+    /** The row the bytes were made for: a copy reuses them only under the same rule and tint. */
+    const AssetSpec* spec{};
     std::vector<std::byte> bytes{};
 };
 
@@ -523,11 +528,15 @@ std::size_t g_transformedCount{};
     return hash;
 }
 
-/** Under g_assetLock. @return The recoloured bytes already made for this payload, or null. */
-[[nodiscard]] const std::byte* find_transformed(std::uint64_t hash, std::size_t size) noexcept {
+[[nodiscard]] bool same_recolour(const AssetSpec& a, const AssetSpec& b) noexcept {
+    return a.rule == b.rule && a.tint.red == b.tint.red && a.tint.green == b.tint.green && a.tint.blue == b.tint.blue;
+}
+
+/** Under g_assetLock. @return The recoloured bytes already made for this payload under this recolour, or null. */
+[[nodiscard]] const std::byte* find_transformed(std::uint64_t hash, std::size_t size, const AssetSpec& spec) noexcept {
     for (std::size_t index = 0; index < g_transformedCount; ++index) {
         const Transformed& entry = g_transformed[index];
-        if (entry.hash == hash && entry.size == size) {
+        if (entry.hash == hash && entry.size == size && entry.spec != nullptr && same_recolour(*entry.spec, spec)) {
             return entry.bytes.data();
         }
     }
@@ -556,7 +565,7 @@ transformed_payload(const Asset& asset, const void* decoded, std::uint64_t decod
     const auto size = static_cast<std::size_t>(decodedSize);
     const std::uint64_t hash = fnv1a(stock, size);
     AcquireSRWLockExclusive(&g_assetLock);
-    const std::byte* const found = find_transformed(hash, size);
+    const std::byte* const found = find_transformed(hash, size, asset.spec);
     ReleaseSRWLockExclusive(&g_assetLock);
     if (found != nullptr) {
         core::log::writef(core::log::Channel::client,
@@ -580,7 +589,8 @@ transformed_payload(const Asset& asset, const void* decoded, std::uint64_t decod
         return nullptr;
     }
     const auto started = std::chrono::steady_clock::now();
-    if (!recolour::apply(asset.spec.rule, std::span<const std::byte>(stock, size), std::span<std::byte>(output))) {
+    if (!recolour::apply(
+            asset.spec.rule, std::span<const std::byte>(stock, size), std::span<std::byte>(output), asset.spec.tint)) {
         core::log::writef(core::log::Channel::client,
                           core::log::Level::error,
                           "ev=bootflow_texture stage=transform tag=0x%08X rule=%s size=%zu result=fail reason=rule",
@@ -592,11 +602,12 @@ transformed_payload(const Asset& asset, const void* decoded, std::uint64_t decod
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
     AcquireSRWLockExclusive(&g_assetLock);
-    const std::byte* result = find_transformed(hash, size);
+    const std::byte* result = find_transformed(hash, size, asset.spec);
     if (result == nullptr && g_transformedCount < kTransformedLimit) {
         Transformed& entry = g_transformed[g_transformedCount++];
         entry.hash = hash;
         entry.size = size;
+        entry.spec = &asset.spec;
         entry.bytes = std::move(output);
         result = entry.bytes.data();
     }

@@ -13,6 +13,11 @@
   `tools/branding/preview_title_rays.py`); quitadas las espirales fijas de las esquinas.
 - Pantalla de Bungie con la paleta de Bungie (letras blancas sobre fondo carbón, arco gris, punto azul) en lugar del
   azul de Dawn; las pantallas de carga del arranque en el mismo gris neutro.
+- Selección de personaje y pantalla de carga en el tema oscuro original: el mármol del fondo se oscurece sin
+  invertirlo (antes se invertía y el emblema de clase quedaba oscuro), los círculos y el rombo blancos se dejan como
+  vienen y los rayos se suavizan. Pendiente: los emblemas del cazador y del hechicero siguen oscuros (su color no
+  está en una textura) y falta el haz de luz.
+- Diagnóstico `client.dump_gpu_entries`: ahora guarda todas las entradas (también sombreadores y datos de material).
 - Pruebas unitarias del núcleo (72 comprobaciones) y ejecución en CI.
 - Instalador transaccional `Install-Solstice.ps1` y empaquetador `New-SolsticeRelease.ps1`, con prueba automática sobre una copia desechable del juego. Corregida la vista previa `-WhatIf` heredada.
 
