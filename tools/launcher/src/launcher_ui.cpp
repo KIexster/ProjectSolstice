@@ -67,7 +67,7 @@ void card_title(const char* text) {
 /** Why Play is disabled, in one line; empty when it is enabled. */
 [[nodiscard]] std::string blocked_reason(const Snapshot& state) {
     if (!state.gameFound) {
-        return "No se encontró destiny2.exe. Coloca el launcher en la carpeta del juego.";
+        return "No se encontró Destiny 2: pulsa Elegir carpeta y selecciona la que tiene destiny2.exe.";
     }
     if (state.gameRunning) {
         return "Destiny 2 ya está abierto.";
@@ -205,7 +205,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
             ImGui::TextDisabled("SteamID …%s", state.report.steamIdTail.c_str());
         } else if (state.phase == CheckPhase::failed) {
             status_mark(false, scale);
-            ImGui::TextWrapped("%s", describe(state.failure));
+            ImGui::TextWrapped("%s", state.gameFound ? describe(state.failure) : "Elige primero la carpeta del juego.");
         } else {
             ImGui::TextDisabled("Comprobando con Steam…");
         }
@@ -231,7 +231,18 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     ImGui::Dummy({0.0F, kCardGap * scale - ImGui::GetStyle().ItemSpacing.y});
 
     if (begin_card("install", 104.0F * scale, scale)) {
+        const float titleY = ImGui::GetCursorPosY();
         card_title("PROJECT SOLSTICE");
+        const float afterTitle = ImGui::GetCursorPosY();
+        const char* change = state.gameFound ? "Cambiar carpeta" : "Elegir carpeta";
+        const float changeWidth = 150.0F * scale;
+        ImGui::SetCursorPos({ImGui::GetContentRegionMax().x - changeWidth, titleY - 4.0F * scale});
+        ImGui::BeginDisabled(state.phase == CheckPhase::running);
+        if (ImGui::Button(change, {changeWidth, 0.0F})) {
+            actions.chooseFolder = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SetCursorPosY(afterTitle);
         status_mark(!state.installedRelease.empty(), scale);
         if (state.installedRelease.empty()) {
             ImGui::TextUnformatted("No instalado en esta carpeta");

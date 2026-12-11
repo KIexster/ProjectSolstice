@@ -355,6 +355,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (actions.play) {
             model.play();
         }
+        if (actions.chooseFolder) {
+            const std::filesystem::path chosen = launcher::pick_folder(window);
+            if (!chosen.empty() && !model.set_game_root(chosen)) {
+                MessageBoxW(window, L"Esa carpeta no tiene destiny2.exe. Elige la carpeta del juego.", L"Project Solstice",
+                            MB_OK | MB_ICONWARNING);
+            }
+        }
     }
 
     ImGui_ImplDX11_Shutdown();

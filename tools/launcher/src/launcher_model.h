@@ -60,6 +60,8 @@ public:
     [[nodiscard]] static bool can_play(const Snapshot& state) noexcept;
     /** Starts destiny2.exe from the game folder after re-checking can_play. */
     void play();
+    /** Uses another game folder (remembered for next time) and checks again. @return False when it has no destiny2.exe. */
+    bool set_game_root(const std::filesystem::path& root);
 
 private:
     mutable std::mutex m_lock;
@@ -67,7 +69,14 @@ private:
     std::thread m_worker;
 };
 
-/** @return The folder above the launcher (or above it again) that holds destiny2.exe, else an empty path. */
+/**
+ * Finds the Destiny 2 folder: the one chosen last time (remembered in %LOCALAPPDATA%\ProjectSolstice\launcher.txt),
+ * then a folder at or above the launcher, then "steamapps\common\Destiny 2" in each Steam library.
+ * @return The folder holding destiny2.exe, else an empty path.
+ */
 [[nodiscard]] std::filesystem::path find_game_root();
+
+/** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
+[[nodiscard]] std::filesystem::path pick_folder(void* owner);
 
 } // namespace solstice::launcher

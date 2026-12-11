@@ -21,6 +21,7 @@ void apply_theme(float scale);
 struct Actions final {
     bool play{};
     bool retry{};
+    bool chooseFolder{};
 };
 
 /** Draws the whole launcher window for one frame. */

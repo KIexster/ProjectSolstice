@@ -1,12 +1,14 @@
 #include "launcher_model.h"
 
 #include <Windows.h>
+#include <ShlObj.h>
 #include <TlHelp32.h>
 
 #include <fstream>
 #include <regex>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 namespace solstice::launcher {
 namespace {
@@ -69,13 +71,96 @@ void simulate(Simulation simulation, Snapshot& state) {
     state.report.requirements = {true, false};
 }
 
+[[nodiscard]] bool has_game(const std::filesystem::path& folder) {
+    std::error_code error;
+    return !folder.empty() && std::filesystem::exists(folder / L"destiny2.exe", error);
+}
+
+/** %LOCALAPPDATA%\ProjectSolstice\launcher.txt: one line, the game folder. Nothing else is stored. */
+[[nodiscard]] std::filesystem::path settings_file() {
+    PWSTR local = nullptr;
+    std::filesystem::path file;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
+        file = std::filesystem::path(local) / L"ProjectSolstice" / L"launcher.txt";
+    }
+    CoTaskMemFree(local);
+    return file;
+}
+
+[[nodiscard]] std::filesystem::path remembered_root() {
+    const std::filesystem::path file = settings_file();
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    if (file.empty() || !in || !std::getline(in, line)) {
+        return {};
+    }
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+        line.pop_back();
+    }
+    return std::filesystem::path(std::u8string(line.begin(), line.end()));
+}
+
+void remember_root(const std::filesystem::path& root) {
+    const std::filesystem::path file = settings_file();
+    if (file.empty()) {
+        return;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    const std::u8string text = root.u8string();
+    out.write(reinterpret_cast<const char*>(text.data()), static_cast<std::streamsize>(text.size()));
+}
+
+/** "steamapps\common\Destiny 2" under each library listed in Steam's libraryfolders.vdf. */
+[[nodiscard]] std::filesystem::path steam_library_root() {
+    HKEY key = nullptr;
+    std::wstring steam(MAX_PATH, L'\0');
+    DWORD bytes = static_cast<DWORD>(steam.size() * sizeof(wchar_t));
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return {};
+    }
+    const LONG read = RegQueryValueExW(key, L"SteamPath", nullptr, nullptr, reinterpret_cast<BYTE*>(steam.data()), &bytes);
+    RegCloseKey(key);
+    if (read != ERROR_SUCCESS) {
+        return {};
+    }
+    steam.resize(wcsnlen(steam.c_str(), steam.size()));
+    std::vector<std::filesystem::path> libraries{std::filesystem::path(steam)};
+    std::ifstream vdf(std::filesystem::path(steam) / L"steamapps" / L"libraryfolders.vdf", std::ios::binary);
+    static const std::regex kPath(R"re("path"\s+"([^"]+)")re");
+    for (std::string line; std::getline(vdf, line);) {
+        std::smatch match;
+        if (std::regex_search(line, match, kPath)) {
+            std::string value = match[1].str();
+            std::string unescaped;
+            for (std::size_t index = 0; index < value.size(); ++index) {
+                if (value[index] == '\\' && index + 1 < value.size() && value[index + 1] == '\\') {
+                    ++index;
+                }
+                unescaped.push_back(value[index]);
+            }
+            libraries.emplace_back(std::u8string(unescaped.begin(), unescaped.end()));
+        }
+    }
+    for (const auto& library : libraries) {
+        const auto candidate = library / L"steamapps" / L"common" / L"Destiny 2";
+        if (has_game(candidate)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 std::filesystem::path find_game_root() {
+    if (const auto remembered = remembered_root(); has_game(remembered)) {
+        return remembered;
+    }
     std::filesystem::path folder = module_directory();
     for (int level = 0; level < 3 && !folder.empty(); ++level) {
-        std::error_code error;
-        if (std::filesystem::exists(folder / L"destiny2.exe", error)) {
+        if (has_game(folder)) {
             return folder;
         }
         const auto parent = folder.parent_path();
@@ -84,7 +169,50 @@ std::filesystem::path find_game_root() {
         }
         folder = parent;
     }
-    return {};
+    return steam_library_root();
+}
+
+std::filesystem::path pick_folder(void* owner) {
+    IFileOpenDialog* dialog = nullptr;
+    std::filesystem::path chosen;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        return chosen;
+    }
+    FILEOPENDIALOGOPTIONS options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        (void)dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    }
+    (void)dialog->SetTitle(L"Elige la carpeta de Destiny 2 (la que tiene destiny2.exe)");
+    IShellItem* item = nullptr;
+    PWSTR path = nullptr;
+    if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog->GetResult(&item))
+        && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        chosen = path;
+    }
+    CoTaskMemFree(path);
+    if (item != nullptr) {
+        item->Release();
+    }
+    dialog->Release();
+    return chosen;
+}
+
+bool Model::set_game_root(const std::filesystem::path& root) {
+    if (!has_game(root)) {
+        return false;
+    }
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.phase == CheckPhase::running) {
+            return false;
+        }
+        m_state.gameRoot = root;
+        m_state.phase = CheckPhase::idle;
+    }
+    remember_root(root);
+    refresh_game();
+    start_check();
+    return true;
 }
 
 Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
