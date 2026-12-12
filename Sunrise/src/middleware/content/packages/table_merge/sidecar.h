@@ -34,6 +34,12 @@ inline constexpr std::size_t kRowPointerSize = 8;
 inline constexpr std::uint8_t kUniqueKey = 0x01;
 /** OpRecord::flags bit: merged keys must stay strictly ascending. */
 inline constexpr std::uint8_t kOrdered = 0x02;
+/**
+ * OpRecord::flags bit: a row a later mod adds folds into the row an earlier mod added with the
+ * same key or, without a key, into the row its pair group's keyed op folds. A folded row's owned
+ * lists join the kept row's.
+ */
+inline constexpr std::uint8_t kFold = 0x04;
 /** SiteRecord::flags bit: the site value is signed. */
 inline constexpr std::uint8_t kSignedSite = 0x01;
 /** Bytes of the package header digest a sidecar is bound to. */

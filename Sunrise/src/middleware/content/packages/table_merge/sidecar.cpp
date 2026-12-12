@@ -20,7 +20,7 @@ constexpr std::uint8_t kKeyWidth = 4;
 /** A site holds a u8, u16 or u32 row number. */
 constexpr std::uint8_t kByteSite = 1, kShortSite = 2, kWordSite = 4;
 /** Every OpRecord flag bit version 2 defines. */
-constexpr std::uint8_t kOpFlags = kUniqueKey | kOrdered;
+constexpr std::uint8_t kOpFlags = kUniqueKey | kOrdered | kFold;
 
 /**
  * Reads one shape; element refs must point at later shapes, so shapes form no cycle.
@@ -129,8 +129,14 @@ read_shape(Cursor& cursor, std::uint32_t index, std::uint32_t shapeCount, Shape&
         || op.shape >= shapes.size() || op.modCount < op.stockCount || op.modCount > op.limit) {
         return false;
     }
+    // A fold op is an append op; without a key it is a top-level op of a pair group.
+    if ((op.flags & kFold) != 0
+        && (!g_sortedIndexEnabled.load(std::memory_order_relaxed) || op.kind != OpKind::append
+            || (op.keyWidth == 0 && (op.parentOp != kTopLevelOp || op.pairGroup == 0)))) {
+        return false;
+    }
     const std::uint32_t stride = shapes[op.shape].stride;
-    const bool keyed = op.flags != 0 || op.kind == OpKind::sortedMap;
+    const bool keyed = (op.flags & (kUniqueKey | kOrdered)) != 0 || op.kind == OpKind::sortedMap;
     if ((keyed && op.keyWidth == 0)
         || (op.keyWidth != 0 && std::uint64_t{op.keyOffset} + op.keyWidth > stride)) {
         return false;
