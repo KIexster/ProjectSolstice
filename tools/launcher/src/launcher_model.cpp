@@ -79,12 +79,12 @@ void simulate(Simulation simulation, Snapshot& state) {
     return !folder.empty() && std::filesystem::exists(folder / L"destiny2.exe", error);
 }
 
-/** %LOCALAPPDATA%\ProjectSolstice\launcher.txt: one line, the game folder. Nothing else is stored. */
-[[nodiscard]] std::filesystem::path settings_file() {
+/** %LOCALAPPDATA%\ProjectSolstice\launcher.txt: one line, the game folder. */
+[[nodiscard]] std::filesystem::path settings_file(const wchar_t* name = L"launcher.txt") {
     PWSTR local = nullptr;
     std::filesystem::path file;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
-        file = std::filesystem::path(local) / L"ProjectSolstice" / L"launcher.txt";
+        file = std::filesystem::path(local) / L"ProjectSolstice" / name;
     }
     CoTaskMemFree(local);
     return file;
@@ -309,6 +309,9 @@ bool Model::set_game_root(const std::filesystem::path& root) {
 Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.gameRoot = std::move(gameRoot);
     m_state.simulation = simulation;
+    const auto preferences = settings_file(L"launcher.ini");
+    m_state.hideModWarning = !preferences.empty() &&
+        GetPrivateProfileIntW(L"Mods", L"HideWarning", 0, preferences.c_str()) == 1;
     refresh_game();
     refresh_mods();
 }
@@ -322,6 +325,23 @@ Model::~Model() {
     }
     if (m_modWorker.joinable()) {
         m_modWorker.join();
+    }
+}
+
+void Model::hide_mod_warning() {
+    const auto preferences = settings_file(L"launcher.ini");
+    std::error_code error;
+    if (!preferences.empty()) {
+        std::filesystem::create_directories(preferences.parent_path(), error);
+    }
+    const bool saved = !preferences.empty() && !error &&
+        WritePrivateProfileStringW(L"Mods", L"HideWarning", L"1", preferences.c_str());
+    const std::scoped_lock lock(m_lock);
+    if (saved) {
+        m_state.hideModWarning = true;
+    } else {
+        m_state.modMessage += " No se pudo guardar la preferencia del aviso.";
+        m_state.modMessageIsError = true;
     }
 }
 

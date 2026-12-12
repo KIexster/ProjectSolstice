@@ -832,6 +832,10 @@ bool toggle_switch(const char* id, ImVec2 at, bool on, bool enabled, float scale
 void draw_mods(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
     ImDrawList* list = ImGui::GetWindowDrawList();
     const bool locked = state.gameRunning || state.modBusy || !state.gameFound;
+    static std::string pendingId;
+    static bool removing = false;
+    static bool hideWarning = false;
+    bool requestWarning = false;
 
     // Filters on the left, actions on the right.
     std::size_t counts[4]{state.mods.size(), 0, 0, 0};
@@ -971,13 +975,20 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
                       colour(mod.enabled ? kText : kMutedText), stateLabel);
         const bool member = !mod.family.empty() && !mod.familyMain;
         if (toggle_switch("##switch", {switchX, row.y + 12.0F * scale}, mod.enabled, !locked && !member, scale)) {
-            actions.modToggle = mod.id;
-            actions.modEnable = !mod.enabled;
+            g_confirmRemove.clear();
+            if (mod.enabled && !state.hideModWarning) {
+                pendingId = mod.id;
+                removing = false;
+                requestWarning = true;
+            } else {
+                actions.modToggle = mod.id;
+                actions.modEnable = !mod.enabled;
+            }
         }
         if (member && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("Hecho con Sundial: se activa, desactiva y quita junto con Parhelion.");
         }
-        // Remove asks once: the first click arms it, the second confirms.
+        // Keep the two-click safeguard when the inventory warning is hidden.
         const bool armed = g_confirmRemove == mod.id;
         ImGui::SetCursorScreenPos({row.x + width - 52.0F * scale, row.y + 8.0F * scale});
         ImGui::BeginDisabled(locked || member);
@@ -986,7 +997,11 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
             ImGui::PushStyleColor(ImGuiCol_Button, with_alpha(kBad, 0.85F));
         }
         if (ImGui::Button(armed ? "¿Sí?" : "Quitar", {44.0F * scale, 0.0F})) {
-            if (armed) {
+            if (!state.hideModWarning) {
+                pendingId = mod.id;
+                removing = true;
+                requestWarning = true;
+            } else if (armed) {
                 actions.modRemove = mod.id;
                 g_confirmRemove.clear();
             } else {
@@ -1004,6 +1019,43 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         ImGui::PopID();
         ImGui::SetCursorScreenPos({row.x, row.y + height + 8.0F * scale});
         ImGui::Dummy({width, 0.0F});
+    }
+    constexpr const char* title = "Confirmar cambio de mod";
+    if (requestWarning) {
+        hideWarning = false;
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowSize({440.0F * scale, 0.0F});
+    if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto target = std::find_if(state.mods.begin(), state.mods.end(), [](const mods::Mod& mod) {
+            return mod.id == pendingId && (removing || mod.enabled);
+        });
+        if (target == state.mods.end()) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::TextWrapped("¿%s %s?", removing ? "Quitar" : "Desactivar", target->name.c_str());
+            ImGui::Spacing();
+            ImGui::TextWrapped("Si tienes equipadas o en el inventario armas u objetos de este mod, "
+                               "desequípalos o bórralos antes, o el juego fallará con el error chicken al entrar.");
+            ImGui::Checkbox("No volver a mostrar", &hideWarning);
+            if (ImGui::Button("Cancelar") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(locked);
+            if (ImGui::Button(removing ? "Quitar" : "Desactivar")) {
+                if (removing) {
+                    actions.modRemove = pendingId;
+                } else {
+                    actions.modToggle = pendingId;
+                    actions.modEnable = false;
+                }
+                actions.hideModWarning = hideWarning;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndPopup();
     }
     if (!any) {
         ImGui::Dummy({0.0F, 10.0F * scale});

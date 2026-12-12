@@ -2,6 +2,15 @@
 
 ## 0.1.0-dev — en curso
 
+- Launcher: aviso configurable sobre el error chicken antes de desactivar o quitar mods.
+- Fusión de mods independientes (`sortedIndexMerge`, activado por defecto): Sunrise sabe rehacer un índice ordenado
+  por clave (op 3 de los `.merge`) a partir de las filas de la tabla que ordena, y sumar campos contador (tipo de campo
+  4: cada mod aporta su cambio respecto al original). Con esto, armas exportadas por separado con la copia de Sundial
+  del proyecto (`solstice/standalone-families`) cargan juntas sin el mod principal de Parhelion. Comprobado en el
+  juego: Haven, Furias III y Mahamayuri independientes, juntos, con su nombre, colecciones y ajustes; la prueba de
+  combinaciones de Sundial pasa en las 7 combinaciones. Con el interruptor apagado, esos `.merge` se ignoran como
+  antes.
+
 - Solstice Core: registro de módulos, `solstice.json` (esquema 1) y comprobación central del cliente 86657.
 - Feature flags para las funciones de Dawn: `thirdPersonCamera`, `loadoutStudio`, `movementWithoutCheats`.
 - Marca "PROJECT SOLSTICE" en el HUD, el menú y los créditos y en las texturas del título (`tools/branding/make_title_textures.py`, generadas sobre la base de Dawn 1.7.3).

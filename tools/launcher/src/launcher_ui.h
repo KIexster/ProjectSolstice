@@ -42,6 +42,7 @@ struct Actions final {
     /** Mods page: the mod to switch, and to which state. */
     std::string modToggle;
     bool modEnable{};
+    bool hideModWarning{};
     std::string modRemove;
     bool modInstallZip{};
     bool modInstallFolder{};

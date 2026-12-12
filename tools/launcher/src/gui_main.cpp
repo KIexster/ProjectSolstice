@@ -93,6 +93,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (!actions.modRemove.empty()) {
             model.remove_mod(actions.modRemove);
         }
+        if (actions.hideModWarning) {
+            model.hide_mod_warning();
+        }
         if (actions.modInstallZip) {
             if (const std::filesystem::path zip = launcher::pick_zip(frame.window); !zip.empty()) {
                 model.install_mod(zip);

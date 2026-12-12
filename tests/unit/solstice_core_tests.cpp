@@ -176,6 +176,7 @@ void test_config_defaults_and_unknown_keys() {
     CHECK(!parsed.features.thirdPersonCamera);
     CHECK(parsed.features.loadoutStudio);          // default kept
     CHECK(parsed.features.movementWithoutCheats);  // default kept
+    CHECK(parsed.features.sortedIndexMerge);       // default kept
     CHECK(parsed.enforceClientCheck);
 }
 
