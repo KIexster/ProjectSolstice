@@ -569,6 +569,15 @@ void Model::refresh_game() {
     m_state.gameRunning = running;
 }
 
+void Model::await_steam_session() {
+    const std::scoped_lock lock(m_lock);
+    if (m_state.phase != CheckPhase::running && !m_state.gameRunning) {
+        m_state.report = {};
+        m_state.failure = Failure::none;
+        m_state.phase = CheckPhase::awaitingSteam;
+    }
+}
+
 void Model::start_check() {
     {
         const std::scoped_lock lock(m_lock);

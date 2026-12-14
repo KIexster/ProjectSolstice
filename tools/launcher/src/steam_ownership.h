@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,10 +38,17 @@ struct DlcEntry final {
     bool owned{};
 };
 
+struct SteamAvatar final {
+    std::uint32_t width{}, height{};
+    std::vector<std::uint8_t> rgba;
+};
+
 /** What the Steam client on this PC reports for the signed-in account. */
 struct OwnershipReport final {
     /** Display name of the signed-in account, as Steam shows it to its owner. */
     std::string personaName;
+    // Share immutable pixels across snapshots without copying them on every frame.
+    std::shared_ptr<const SteamAvatar> avatar;
     /** The last four digits of the SteamID64: enough to tell accounts apart in logs, not to identify one. */
     std::string steamIdTail;
     bool ownsBaseGame{};

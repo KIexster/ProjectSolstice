@@ -7,6 +7,7 @@
 #include <dxgi.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -36,6 +37,8 @@ ID3D11Device* g_device{};
 ID3D11DeviceContext* g_context{};
 IDXGISwapChain* g_swapChain{};
 ID3D11RenderTargetView* g_target{};
+ID3D11ShaderResourceView* g_avatarView{};
+std::shared_ptr<const SteamAvatar> g_avatar;
 
 template <typename T> void release(T*& object) {
     if (object != nullptr) {
@@ -109,10 +112,30 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-/** Decodes the embedded logo PNG into a shader resource the window can draw. */
-[[nodiscard]] ID3D11ShaderResourceView* load_logo(IWICImagingFactory* factory) {
+ID3D11ShaderResourceView* upload_rgba(UINT width, UINT height, const void* pixels) {
+    ID3D11ShaderResourceView* view = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA data{pixels, width * 4U, 0};
+    ID3D11Texture2D* texture = nullptr;
+    if (SUCCEEDED(g_device->CreateTexture2D(&desc, &data, &texture))) {
+        (void)g_device->CreateShaderResourceView(texture, nullptr, &view);
+        texture->Release();
+    }
+    return view;
+}
+
+/** Decodes the embedded PNG into a shader resource the window can draw. */
+[[nodiscard]] ID3D11ShaderResourceView* load_image(IWICImagingFactory* factory, int resourceId) {
     const HMODULE module = GetModuleHandleW(nullptr);
-    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LAUNCHER_LOGO), RT_RCDATA);
+    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(resourceId), RT_RCDATA);
     const HGLOBAL loaded = resource != nullptr ? LoadResource(module, resource) : nullptr;
     const auto* bytes = loaded != nullptr ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr;
     const DWORD size = resource != nullptr ? SizeofResource(module, resource) : 0U;
@@ -135,21 +158,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         std::string pixels(static_cast<std::size_t>(width) * height * 4U, '\0');
         if (SUCCEEDED(converter->CopyPixels(nullptr, width * 4U, static_cast<UINT>(pixels.size()),
                                             reinterpret_cast<BYTE*>(pixels.data())))) {
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = width;
-            desc.Height = height;
-            desc.MipLevels = 1;
-            desc.ArraySize = 1;
-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_IMMUTABLE;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            const D3D11_SUBRESOURCE_DATA data{pixels.data(), width * 4U, 0};
-            ID3D11Texture2D* texture = nullptr;
-            if (SUCCEEDED(g_device->CreateTexture2D(&desc, &data, &texture))) {
-                (void)g_device->CreateShaderResourceView(texture, nullptr, &view);
-                texture->Release();
-            }
+            view = upload_rgba(width, height, pixels.data());
         }
     }
     release(converter);
@@ -231,6 +240,17 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 
 } // namespace
 
+ImTextureID avatar_texture(const std::shared_ptr<const SteamAvatar>& image) {
+    if (image != g_avatar) {
+        release(g_avatarView);
+        g_avatar = image;
+        if (image && image->width && image->height && image->rgba.size() == 4ULL * image->width * image->height) {
+            g_avatarView = upload_rgba(image->width, image->height, image->rgba.data());
+        }
+    }
+    return reinterpret_cast<ImTextureID>(g_avatarView);
+}
+
 void begin_drag(HWND window) {
     ReleaseCapture();
     SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
@@ -250,10 +270,17 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_LAUNCHER_ICON));
     windowClass.lpszClassName = options.className;
     RegisterClassExW(&windowClass);
-    const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    const int designWidth = options.borderless ? 1120 : kWidth;
+    const int designHeight = options.borderless ? 680 : kHeight;
+    float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    RECT work{};
+    if (options.borderless && SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        scale = (std::min)({scale, static_cast<float>(work.right - work.left) / designWidth,
+                           static_cast<float>(work.bottom - work.top) / designHeight});
+    }
     const DWORD style = options.borderless ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX)
                                            : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX);
-    RECT bounds{0, 0, static_cast<LONG>(kWidth * scale), static_cast<LONG>(kHeight * scale)};
+    RECT bounds{0, 0, static_cast<LONG>(designWidth * scale), static_cast<LONG>(designHeight * scale)};
     AdjustWindowRectEx(&bounds, style, FALSE, 0);
     const HWND window = CreateWindowExW(0, windowClass.lpszClassName, options.title, style, CW_USEDEFAULT,
                                         CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr,
@@ -268,8 +295,7 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
         (void)DwmSetWindowAttribute(window, 33, &corner, sizeof(corner));
         const BOOL dark = TRUE;
         (void)DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
-        RECT work{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+
         const int width = bounds.right - bounds.left;
         const int height = bounds.bottom - bounds.top;
         SetWindowPos(window, nullptr, work.left + (work.right - work.left - width) / 2,
@@ -306,7 +332,7 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     ui::apply_theme(scale);
     ImGui_ImplWin32_Init(window);
     ImGui_ImplDX11_Init(g_device, g_context);
-    ID3D11ShaderResourceView* logo = wic != nullptr ? load_logo(wic) : nullptr;
+    ID3D11ShaderResourceView* logo = wic != nullptr ? load_image(wic, IDR_LAUNCHER_LOGO) : nullptr;
     assets.logo = reinterpret_cast<ImTextureID>(logo);
 
     const auto started = std::chrono::steady_clock::now();
@@ -346,6 +372,8 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    release(g_avatarView);
+    g_avatar.reset();
     release(logo);
     destroy_device();
     DestroyWindow(window);

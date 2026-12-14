@@ -71,7 +71,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             lastRefresh = now;
         }
         const launcher::Snapshot state = model.snapshot();
-        const launcher::ui::Actions actions = launcher::ui::draw(state, frame.assets, frame.scale);
+        auto assets = frame.assets;
+        assets.avatar = launcher::host::avatar_texture(state.phase == launcher::CheckPhase::done ? state.report.avatar : nullptr);
+        const launcher::ui::Actions actions = launcher::ui::draw(state, assets, frame.scale);
         if (actions.drag) {
             launcher::host::begin_drag(frame.window);
         }
@@ -124,12 +126,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (state.updatePhase == launcher::UpdatePhase::starting) {
             PostMessageW(frame.window, WM_CLOSE, 0, 0);
         }
+        if ((actions.steamLogin || actions.steamLogout) && !state.gameRunning
+            && state.phase != launcher::CheckPhase::running) {
+            const wchar_t* instructions = actions.steamLogout
+                ? L"En Steam, abre el menú de tu perfil y confirma el cierre de sesión."
+                : state.phase == launcher::CheckPhase::done
+                    ? L"En Steam, abre el menú de tu perfil y selecciona Cambiar de cuenta."
+                    : L"Inicia sesión en el cliente de Steam.";
+            const std::wstring message = std::wstring(instructions)
+                + L"\n\nSolstice olvidará los datos de la cuenta actual. Al volver, pulsa Verificar para actualizar tu perfil y tus expansiones.\n\n¿Abrir Steam?";
+            if (MessageBoxW(frame.window, message.c_str(), L"Project Solstice · Steam",
+                            MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
+                if (simulation != launcher::Simulation::none) {
+                    model.await_steam_session();
+                } else if (reinterpret_cast<INT_PTR>(ShellExecuteW(frame.window, L"open", L"steam://open/main",
+                                                                   nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
+                    model.await_steam_session();
+                } else {
+                    MessageBoxW(frame.window, L"No se pudo abrir Steam. Abre el cliente manualmente y vuelve a verificar la cuenta.",
+                                L"Project Solstice", MB_OK | MB_ICONWARNING);
+                }
+            }
+        }
         if (actions.retry) {
-            model.set_setup_arguments(model_setup_extra);
-    model.start_check();
-    if (simulation == launcher::Simulation::none) {
-        model.start_update_check(feed);
-    }
+            model.start_check();
+            if (simulation == launcher::Simulation::none) {
+                model.start_update_check(feed);
+            }
         }
         if (actions.play) {
             model.play();

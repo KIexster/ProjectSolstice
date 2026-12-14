@@ -25,11 +25,14 @@ struct Options final {
     bool borderless{};
 };
 
+/** Uploads a new profile picture only when the account snapshot changes. Render thread only. */
+[[nodiscard]] ImTextureID avatar_texture(const std::shared_ptr<const SteamAvatar>& image);
+
 /** Starts moving the window as if its title bar were dragged. */
 void begin_drag(HWND window);
 
 /**
- * Opens the 960x600 Project Solstice window and calls frame once per frame between ImGui's NewFrame and Render.
+ * Opens the DPI-scaled Project Solstice window and calls frame once per frame between ImGui's NewFrame and Render.
  * @param frame Draws the frame; returns true when the content has settled (used by the screenshot option).
  * @return 0 on a normal close or a saved screenshot, 1 when the window could not open, 3 when the screenshot failed.
  */
