@@ -11,6 +11,7 @@
 #include "../account/account_state.h"
 #include "../account/inventory/inventory_state.h"
 #include "../build_data/runtime.h"
+#include "../investment/intro.h"
 #include "../investment/store_internal.h"
 #include "runtime.h"
 #include "state_account_transaction_helpers.h"
@@ -162,7 +163,7 @@ void report_refusal(const char* event, const char* stage) noexcept {
 
 /**
  * Adds a character to a free slot with its starter set and saves the account.
- * The character joins unselected. Only an opcode-504 or 505 pick selects a character.
+ * Selection, the starter set and the introduction commit with the new character.
  * @param characterClass Character class: 0 Titan, 1 Hunter, 2 Warlock.
  * @param gender Character gender: 0 male, 1 female.
  * @param race Character race: 0 human, 1 awoken, 2 exo.
@@ -212,7 +213,14 @@ bool create_character(std::uint8_t characterClass,
         report_refusal("create_character", "starter_set");
         return false;
     }
-    if (!investment::store::write_account(candidate)) {
+    for (auto& other : candidate.characters) {
+        other.selected = false;
+    }
+    character.selected = true;
+    investment::store::Transaction transaction;
+    if (!transaction.ready() || !investment::store::write_account(candidate)
+        || !investment::store::begin_intro(soid, candidate.characterCount - 1)
+        || !transaction.commit()) {
         report_refusal("create_character", "commit");
         return false;
     }
@@ -252,7 +260,8 @@ bool delete_character(std::uint64_t characterSoid) noexcept {
     // Both writes share one save transaction, so a refused one leaves neither.
     investment::store::Transaction transaction;
     if (!transaction.ready() || !investment::store::write_account(candidate)
-        || !investment::store::remove_character_rows(slot) || !transaction.commit()) {
+        || !investment::store::remove_character_rows(slot)
+        || !investment::store::clear_intro(characterSoid) || !transaction.commit()) {
         report_refusal("delete_character", "commit");
         return false;
     }
@@ -262,6 +271,23 @@ bool delete_character(std::uint64_t characterSoid) noexcept {
                       static_cast<unsigned long long>(characterSoid),
                       candidate.characterCount);
     return true;
+}
+
+AccountState banner_account_snapshot() noexcept {
+    const std::lock_guard lock(investment::store::g_mutex);
+    auto view = investment::store::account();
+    if (view.primarySoid && !view.characterCount) {
+        auto& standIn = view.characters[0];
+        standIn.soid = view.primarySoid + 1;
+        standIn.characterClass = CharacterClass::hunter;
+        standIn.signInSeconds = investment::store::g_session.signInSeconds;
+        view.characterCount = 1;
+        if (!investment::store::read_starter_character(standIn)
+            || !seed_starter_set(view, standIn, kMinimumPoweredLevel)) {
+            return {};
+        }
+    }
+    return view;
 }
 
 } // namespace sunrise::state

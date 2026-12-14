@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 
+#include "../../../solstice/red_war.h"
 #include "../../runtime/storage/internal.h"
 #include "internal.h"
 #include "runtime.h"
@@ -341,9 +342,10 @@ Status acknowledge_intent_output(const SessionBinding& binding,
                     }
                 }
             }
-            if (pending->value.kind == IntentKind::setLifetime
+            const bool completed = pending->value.kind == IntentKind::setLifetime
                 && pending->value.lifetimeState == kCompletedLifetimeState
-                && pending->value.attemptGeneration == candidate.attempt.generation) {
+                && pending->value.attemptGeneration == candidate.attempt.generation;
+            if (completed) {
                 candidate.attempt.complete = true;
             }
             candidate.pendingIntents.erase(candidate.pendingIntents.begin());
@@ -352,6 +354,9 @@ Status acknowledge_intent_output(const SessionBinding& binding,
                     status = Status::revisionExhausted;
                 } else {
                     record->mission = std::move(candidate);
+                    if (completed) {
+                        solstice::red_war::completed.store({binding.sessionId, binding.createdRevision});
+                    }
                 }
             }
         }

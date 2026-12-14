@@ -1,4 +1,5 @@
 #include "mission_launch.h"
+#include "red_war.h"
 
 #include <Windows.h>
 
@@ -248,7 +249,8 @@ state::activity::SessionBinding newest_joined_session() noexcept {
 }
 
 /** Records the outcome of the pending request and logs it. @param status The outcome. */
-void finish(Status status) noexcept {
+void finish(Status status, const state::activity::SessionBinding& session = {}) noexcept {
+    red_war::result(status, session);
     AcquireSRWLockExclusive(&g_lock);
     g_state.status = status;
     g_state.busy = status == Status::queued;
@@ -289,8 +291,9 @@ void finish(Status status) noexcept {
  */
 [[nodiscard]] bool
 arrived(const Snapshot& state,
-        std::span<const state::build_data::activities::Definition> rows) noexcept {
-    const auto session = newest_joined_session();
+        std::span<const state::build_data::activities::Definition> rows,
+        state::activity::SessionBinding& session) noexcept {
+    session = newest_joined_session();
     const auto& destination = session.destination;
     if (session.sessionId == 0 || state::activity::same_binding(session, g_previousSession)
         || state.index >= rows.size()
@@ -461,6 +464,8 @@ bool request_manual(std::uint16_t index, const forced::ForcedDestination& destin
 /** Validates the pending request against the catalog and the client, then submits it. */
 void poll(std::int32_t step) noexcept {
     const auto state = snapshot();
+    const bool cancel = red_war::countdown().seconds && (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+    red_war::poll(step == kSetupOrbitStep, state.busy, GetTickCount64(), cancel);
     if (!state.busy) {
         return;
     }
@@ -477,9 +482,11 @@ void poll(std::int32_t step) noexcept {
         g_leftOrbit = g_leftOrbit || step != kSetupOrbitStep;
         const bool movie = state.index < rows.size()
                            && state::build_data::activities::plays_movie(rows[state.index]);
+        state::activity::SessionBinding session{};
         if (g_leftOrbit
-            && (movie ? step == kWatchVideoStep : step == kInWorldStep && arrived(state, rows))) {
-            finish(Status::arrived);
+            && (movie ? step == kWatchVideoStep
+                      : step == kInWorldStep && arrived(state, rows, session))) {
+            finish(Status::arrived, session);
         } else if (GetTickCount64() - started > kArrivalTimeoutMs) {
             finish(Status::timedOut);
         }

@@ -22,11 +22,11 @@ nada se marca **IV**. Lo que se apoya solo en código, README o notas de los aut
 | Gameplay offline | IP | IP — "Load into any Destination (matchmade activities are currently broken)" | IP | Integrar | README Sunrise |
 | Actividades (motor) | IP — `state/activity` (442 arch.), motor `coo` (77), `server/runtime/activity` (140) | IP — `client/content/activity` (159), SDK Lua, `activity_sdk.pack` | IP — usa el de Sunrise | Integrar: motor Sunrise + registro común | árboles `src/` |
 | Misiones de campaña | IP — 8 guiones (Omega, Beyond Infinity, Gateway, Deadly Trial, Deep Storage, Pact, Hijacked, New Light) + Adieu/Homecoming/One AU nativos | IP — 47 actividades en SunriseMissions, incluidas las de Dawn portadas con huecos | IP — reutiliza SunriseMissions | Integrar; clasificar cada misión (cargada/parcial/jugable) | `Dawn/scripts/*.lua`, `DAWN_MISSION_GAPS.md` |
-| Campañas (encadenado) | ? | IP — `mission_*` Red War/Shadowkeep, `RED_WAR.md` | ? | Investigar | `scripts/RED_WAR.md` |
+| Campañas (encadenado) | ? | IP — `mission_*` Red War/Shadowkeep, `RED_WAR.md` | ? | IP — Guerra Roja, 16 lanzamientos desde órbita. Prueba simulada, jugabilidad pendiente | [Prueba y límites](RED_WAR.md) |
 | Strikes | IP — `strike_pact.lua`, `strike_bond.lua` | IP — `strike_pact`, `strike_bond` (huecos listados) | IP | Integrar | `DAWN_MISSION_GAPS.md` |
 | Raids | NI | EX — `raid_gluttony_0` | ? | Investigar | `scripts/raid_gluttony_0` |
 | Patrullas | IP — `*_freeroam.json` | IP — `*_freeroam` (EDZ, Luna, Mercurio, Nessus, Tangled Shore, Dreaming City…) | IP | Integrar | carpetas de scripts |
-| Personajes | IP — `state/account`, editor | IP — `state/account` (25) | IP | Unificar | árboles `src/` |
+| Personajes | IP — `state/account`, editor | IP — `state/account` (25) | IP | IP — creador nativo, apariencia y Nueva Luz automática. SQLite probado con catálogo simulado, prueba en juego pendiente | [Nueva Luz](NEW_LIGHT.md) |
 | Inventario | IP — Loadout Studio | IP — `state/investment` | IP — Loadout Studio sobre `investment::store` | Unificar (almacén Sunrise) | `PROJECT-RISING.md` Fase 3 |
 | Equipamiento | IP — `core/ui/modules/loadout` (27) | IP — `state/equipment`, `middleware/datagen/family4/loadout` | IP — probado: un arma de mod se da y aparece en el inventario | Unificar | `PROJECT-RISING.md` |
 | Subclases | IP — selección de subclase y sintonía en Loadout | IP | IP | Unificar | README Dawn |

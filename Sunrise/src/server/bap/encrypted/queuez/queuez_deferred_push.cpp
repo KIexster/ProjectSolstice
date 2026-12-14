@@ -1,3 +1,4 @@
+#include "state/investment/intro.h"
 #include <Windows.h>
 
 #include <algorithm>
@@ -419,7 +420,7 @@ selected_character(const state::AccountState& account) noexcept {
         return false;
     }
     // Retain the arm until the account has a character to name.
-    if (state::account::banner_character_soid(state::account_snapshot()) == 0) {
+    if (state::account::banner_character_soid(state::banner_account_snapshot()) == 0) {
         return false;
     }
     touchesScratch = true;

@@ -2441,6 +2441,7 @@
     <ClInclude Include="src\client\ui\mission_launch\mission_launch_manual.h" />
     <ClInclude Include="src\client\ui\mission_launch\mission_launch_detail_style.h" />
     <ClCompile Include="src\client\activity\mission_launch.cpp" />
+    <ClCompile Include="src\client\activity\red_war.cpp" />
     <ClInclude Include="src\client\activity\mission_launch.h" />
     <ClInclude Include="src\client\activity\mission_launch_options.h" />
     <ClCompile Include="src\client\content\activity\activity_catalog_build.cpp" />

@@ -483,7 +483,7 @@ void publish_sign_in_time(std::uint64_t seconds) noexcept;
 [[nodiscard]] bool set_selected_character(std::uint64_t characterSoid) noexcept;
 
 /**
- * Adds an unselected character to a free slot with its starter set and saves the account.
+ * Creates and selects a character, saving its starter set and pending introduction together.
  * @param characterClass Character class: 0 Titan, 1 Hunter, 2 Warlock.
  * @param gender Character gender: 0 male, 1 female.
  * @param race Character race: 0 human, 1 awoken, 2 exo.

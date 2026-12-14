@@ -148,6 +148,8 @@ void create_character(const middleware::web_service::Message& message, Outcome& 
     }
     outcome.hasRosterChange = true;
     outcome.createdCharacterSoid = characterSoid;
+    outcome.hasSelectedCharacter = true;
+    outcome.selectedCharacterSoid = characterSoid;
 }
 
 /**
