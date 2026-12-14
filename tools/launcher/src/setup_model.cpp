@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "setup_model.h"
 
 #include <Windows.h>
@@ -50,6 +51,9 @@ namespace {
 
 /** The installer script's progress lines, in the window's language; lines it does not know pass through. */
 [[nodiscard]] std::string translate(const std::string& line) {
+    if (interfaceLanguage.load() == InterfaceLanguage::english) {
+        return line.rfind("Launch destiny2.exe", 0) == 0 ? std::string{} : line;
+    }
     static const std::pair<const char*, const char*> kPrefixes[] = {
         {"Release:", "Versión:"},
         {"Game:", "Juego:"},
@@ -108,7 +112,7 @@ bool create_shortcut(const std::filesystem::path& link, const std::filesystem::p
     }
     (void)shell->SetPath(target.c_str());
     (void)shell->SetWorkingDirectory(target.parent_path().c_str());
-    (void)shell->SetDescription(L"Project Solstice para Destiny 2 (build 86657)");
+    (void)shell->SetDescription(tr(L"Project Solstice para Destiny 2 (build 86657)", L"Project Solstice for Destiny 2 (build 86657)"));
     (void)shell->SetIconLocation(target.c_str(), 0);
     IPersistFile* file = nullptr;
     bool saved = false;
@@ -352,7 +356,7 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
     const std::filesystem::path zip = stage / L"release.zip";
 
     // 1. The release ZIP embedded in this executable.
-    append("Preparando los archivos…");
+    append(tr("Preparando los archivos…", "Preparing files…"));
     const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_SETUP_RELEASE), RT_RCDATA);
     const HGLOBAL loaded = resource != nullptr ? LoadResource(nullptr, resource) : nullptr;
     const void* bytes = loaded != nullptr ? LockResource(loaded) : nullptr;
@@ -364,7 +368,7 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
         ok = static_cast<bool>(out);
     }
     if (!ok) {
-        fail("No se pudo escribir el paquete en " + to_utf8(stage.wstring()) + ". ¿Tienes permiso de escritura en la carpeta del juego?");
+        fail(tr("No se pudo escribir el paquete en ", "Could not write the package to ") + to_utf8(stage.wstring()) + tr(". ¿Tienes permiso de escritura en la carpeta del juego?", ". Do you have permission to write to the game folder?"));
         if (SUCCEEDED(com)) {
             CoUninitialize();
         }
@@ -384,17 +388,17 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
                                 L"Write-Output ('ERROR: ' + $_.Exception.Message); exit 1 }";
     std::wstring command = L"\"" + powershell_exe() + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + script + L"\"";
     if (!launcher_processes(root).empty()) {
-        append("Cerrando el launcher de Project Solstice para poder actualizarlo…");
+        append(tr("Cerrando el launcher de Project Solstice para poder actualizarlo…", "Closing the Project Solstice launcher for the update…"));
         if (!close_launchers(root)) {
             std::filesystem::remove_all(stage, error);
-            fail("El launcher de Project Solstice sigue abierto (si lo abriste como administrador, no puedo cerrarlo yo). Ciérralo y pulsa el botón otra vez; no se ha cambiado nada.");
+            fail(tr("El launcher de Project Solstice sigue abierto (si lo abriste como administrador, no puedo cerrarlo yo). Ciérralo y pulsa el botón otra vez; no se ha cambiado nada.", "Close the Project Solstice launcher and try again. No changes were made."));
             if (SUCCEEDED(com)) {
                 CoUninitialize();
             }
             return;
         }
     }
-    append("Instalando Project Solstice (se guarda copia de todo lo que se reemplaza)…");
+    append(tr("Instalando Project Solstice (se guarda copia de todo lo que se reemplaza)…", "Installing Project Solstice and backing up replaced files…"));
 
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     HANDLE readPipe = nullptr;
@@ -444,8 +448,8 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
     }
     std::filesystem::remove_all(stage, error);
     if (!started || exitCode != 0U) {
-        fail(started ? "La instalación se detuvo y el juego quedó como estaba. " + lastLine
-                     : std::string("No se pudo iniciar PowerShell."));
+        fail(started ? tr("La instalación se detuvo y el juego quedó como estaba. ", "Installation stopped. The game was left unchanged. ") + lastLine
+                     : std::string(tr("No se pudo iniciar PowerShell.", "Could not start PowerShell.")));
         if (SUCCEEDED(com)) {
             CoUninitialize();
         }
@@ -459,20 +463,23 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
         language = m_installLanguage;
     }
     if (const std::string failure = write_game_language(root, language); failure.empty()) {
-        append("Idioma del juego: " + std::string(game_languages()[language_index(language)].label) + ".");
+        append(tr("Idioma del juego: ", "Game language: ") + std::string(game_languages()[language_index(language)].label) + ".");
     } else {
-        append("No se pudo guardar el idioma: " + failure);
+        append(tr("No se pudo guardar el idioma: ", "Could not save the language: ") + failure);
     }
 
     // 4. Shortcuts and the remembered folder, so the launcher opens on this copy of the game.
     const std::filesystem::path launcherExe = root / L".solstice" / L"launcher" / L"SolsticeLauncher.exe";
     if (!m_testMode) {
+        if (!save_interface_language(interfaceLanguage.load())) {
+            append(tr("No se pudo guardar el idioma del launcher.", "Could not save the launcher language."));
+        }
         remember_game_root(root);
         const bool menu = create_shortcut(known_folder(FOLDERID_Programs) / L"Project Solstice.lnk", launcherExe);
-        append(menu ? "Acceso directo creado en el menú Inicio." : "No se pudo crear el acceso directo del menú Inicio.");
+        append(menu ? tr("Acceso directo creado en el menú Inicio.", "Start menu shortcut created.") : tr("No se pudo crear el acceso directo del menú Inicio.", "Could not create Start menu shortcut."));
         if (desktop) {
             const bool made = create_shortcut(known_folder(FOLDERID_Desktop) / L"Project Solstice.lnk", launcherExe);
-            append(made ? "Acceso directo creado en el escritorio." : "No se pudo crear el acceso directo del escritorio.");
+            append(made ? tr("Acceso directo creado en el escritorio.", "Desktop shortcut created.") : tr("No se pudo crear el acceso directo del escritorio.", "Could not create desktop shortcut."));
         }
     }
     {

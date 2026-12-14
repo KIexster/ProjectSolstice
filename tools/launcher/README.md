@@ -43,22 +43,29 @@ Options: `--game <folder>`, `--install` (start at once), `--test` (no shortcuts,
 On start the launcher reads `https://api.github.com/repos/KIexster/ProjectSolstice/releases/latest` (public, no
 token). When the tag is newer than the installed release and the release carries
 `ProjectSolstice-Setup-<x.y.z>.exe` and `ProjectSolstice-Setup-<x.y.z>.exe.sha256` (both written by
-`New-SolsticeSetup.ps1`), the Installation tab offers the update. The setup is downloaded to `<game>\.solstice\update`,
+`New-SolsticeSetup.ps1`), the Builds tab offers the update. The setup is downloaded to `<game>\.solstice\update`,
 checked against the SHA-256 file and started with `--game <folder> --install --relaunch`. To publish an update, upload
 both files to a GitHub release tagged `v<x.y.z>`.
 
 Test options: `--update-feed <local JSON>` (asset URLs may be local paths) and `--auto-update <setup args>` (starts the
 update at once and passes the arguments, such as `--test`, to the setup).
 
+The installer offers English and Spanish for the launcher and setup interface. With no saved choice,
+Spanish Windows installations default to Spanish and all others to English. Setup saves the choice
+after a successful installation unless running with `--test`. The launcher applies changes under
+Settings immediately. The preference lives in `%LOCALAPPDATA%\ProjectSolstice\launcher.ini` under
+`[Interface]` as `Language=es` or `Language=en`. Settings also lets you restore the mod warning.
+
 The game language is `steam.language` in `bin\x64\Sunrise\settings.json`, which Sunrise answers to the game's
 GetCurrentGameLanguage. The setup offers it (first guess: the existing setting, else the Windows locale) and writes it
-after installing; the launcher changes it on the Home and Installation pages while the game is closed.
+after installing; the launcher changes it in Settings while the game is closed.
 
 ## Navigation
 
-The launcher uses a 1120 × 680 layout scaled to the desktop work area. An animated blue and gold dot pattern frames the Solstice emblem. The sidebar opens Home, Expansions,
-Mods and Installation. The account menu and game folder picker stay available across pages.
-The sidebar and account menu use the signed-in Steam avatar when available, otherwise the initial.
+The launcher uses a 1120 × 680 layout scaled to the desktop work area. Pointer movement nudges existing dots along the direction of travel. Left clicks create a short local pulse at the click position. The top bar opens Play,
+News and Builds. Select the grid next to the profile to manage mods. The profile opens Settings,
+My expansions and Steam actions. The profile shows the Steam avatar or an initial.
+Use `--tab play|news|install|mods|settings|expansions` for screenshots. Capture mode skips the opening animation.
 Avatar pixels stay in memory and refresh with the Steam check.
 The profile menu opens Steam for sign-in, account switching or sign-out. Complete the action in Steam,
 then select Verify in Solstice to reload the account and expansion ownership before playing. The Home action

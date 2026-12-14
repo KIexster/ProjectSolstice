@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "update_client.h"
 
 #include <Windows.h>
@@ -39,13 +40,13 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     parts.lpszExtraInfo = extra;
     parts.dwExtraInfoLength = static_cast<DWORD>(std::size(extra));
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) {
-        return "Dirección de actualización no válida.";
+        return tr("Dirección de actualización no válida.", "Invalid update URL.");
     }
     const std::wstring object = std::wstring(path) + extra;
     const HINTERNET session = WinHttpOpen(L"ProjectSolstice-Launcher", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == nullptr) {
-        return "No se pudo abrir la conexión.";
+        return tr("No se pudo abrir la conexión.", "Could not open the connection.");
     }
     std::string failure;
     const HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
@@ -56,29 +57,29 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     const wchar_t* headers = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
     if (request == nullptr || !WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
         || !WinHttpReceiveResponse(request, nullptr)) {
-        failure = "Sin conexión con GitHub.";
+        failure = tr("Sin conexión con GitHub.", "Could not connect to GitHub.");
     } else {
         DWORD status = 0;
         DWORD size = sizeof(status);
         WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                             &status, &size, WINHTTP_NO_HEADER_INDEX);
         if (status == 404U) {
-            failure = "Todavía no hay versiones publicadas.";
+            failure = tr("Todavía no hay versiones publicadas.", "No releases published yet.");
         } else if (status != 200U) {
-            failure = "GitHub respondió " + std::to_string(status) + ".";
+            failure = tr("GitHub respondió ", "GitHub returned ") + std::to_string(status) + ".";
         } else {
             std::vector<char> buffer(64 * 1024);
             for (;;) {
                 DWORD read = 0;
                 if (!WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
-                    failure = "La descarga se cortó.";
+                    failure = tr("La descarga se cortó.", "The download was interrupted.");
                     break;
                 }
                 if (read == 0U) {
                     break;
                 }
                 if (!sink(buffer.data(), read)) {
-                    failure = "No se pudo guardar la descarga.";
+                    failure = tr("No se pudo guardar la descarga.", "Could not save the download.");
                     break;
                 }
             }
@@ -99,7 +100,7 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     if (!is_web(url)) {
         std::ifstream in(std::filesystem::path(url), std::ios::binary);
         if (!in) {
-            return "No se encontró el origen de actualizaciones.";
+            return tr("No se encontró el origen de actualizaciones.", "Update source not found.");
         }
         text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         return {};
@@ -114,11 +115,11 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     std::error_code error;
     if (!is_web(url)) {
         std::filesystem::copy_file(std::filesystem::path(url), file, std::filesystem::copy_options::overwrite_existing, error);
-        return error ? "No se pudo copiar la actualización." : std::string();
+        return error ? tr("No se pudo copiar la actualización.", "Could not copy the update.") : std::string();
     }
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     if (!out) {
-        return "No se pudo crear el archivo de la actualización.";
+        return tr("No se pudo crear el archivo de la actualización.", "Could not create the update file.");
     }
     return http_get(url, [&out](const char* data, DWORD size) {
         out.write(data, static_cast<std::streamsize>(size));
@@ -184,7 +185,7 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
     static const std::regex kTag(R"re("tag_name"\s*:\s*"v?([0-9]+(\.[0-9]+){1,3})")re");
     std::smatch match;
     if (!std::regex_search(json, match, kTag)) {
-        return "La última versión publicada no tiene un número válido.";
+        return tr("La última versión publicada no tiene un número válido.", "The latest release has an invalid version number.");
     }
     release = {};
     release.version = match[1].str();
@@ -220,7 +221,7 @@ std::string download_setup(const Release& release, const std::filesystem::path& 
         }
     }
     if (expected.size() != 64U) {
-        return "El SHA-256 publicado no es válido.";
+        return tr("El SHA-256 publicado no es válido.", "Invalid SHA-256 checksum.");
     }
     std::error_code error;
     std::filesystem::create_directories(folder, error);
@@ -232,11 +233,11 @@ std::string download_setup(const Release& release, const std::filesystem::path& 
     }
     if (sha256_hex(partial) != expected) {
         std::filesystem::remove(partial, error);
-        return "La descarga no coincide con el SHA-256 publicado; se ha borrado.";
+        return tr("La descarga no coincide con el SHA-256 publicado; se ha borrado.", "The checksum did not match. The download was deleted.");
     }
     std::filesystem::remove(setup, error);
     std::filesystem::rename(partial, setup, error);
-    return error ? "No se pudo preparar el instalador descargado." : std::string();
+    return error ? tr("No se pudo preparar el instalador descargado.", "Could not prepare the downloaded installer.") : std::string();
 }
 
 } // namespace solstice::launcher::update

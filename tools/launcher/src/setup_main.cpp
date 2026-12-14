@@ -7,6 +7,7 @@
  * --install starts at once; --test skips shortcuts and the remembered folder (for a scratch game folder);
  * --screenshot saves the window once it settles, then exits (the reproducible check for docs/TESTING.md).
  */
+#include "interface_language.h"
 #include <Windows.h>
 
 #include <chrono>
@@ -24,6 +25,7 @@
 namespace {
 
 namespace launcher = solstice::launcher;
+using solstice::launcher::tr;
 namespace setup = solstice::launcher::setup;
 namespace ui = solstice::launcher::ui;
 
@@ -45,90 +47,96 @@ struct Actions final {
 [[nodiscard]] std::string status_line(const setup::Snapshot& state) {
     switch (state.phase) {
     case setup::Phase::installing:
-        return "Instalando… no cierres esta ventana.";
+        return tr("Instalando… no cierres esta ventana.", "Installing… Keep this window open.");
     case setup::Phase::done:
-        return "Listo. Abre el launcher para comprobar tu cuenta de Steam y jugar.";
+        return tr("Listo. Abre el launcher para comprobar tu cuenta de Steam y jugar.", "Done. Open the launcher to verify your Steam account and play.");
     case setup::Phase::failed:
-        return "La instalación no terminó. Revisa el mensaje y vuelve a intentarlo.";
+        return tr("La instalación no terminó. Revisa el mensaje y vuelve a intentarlo.", "Installation failed. Review the message and try again.");
     case setup::Phase::ready:
         break;
     }
     if (!state.gameFound) {
-        return "No se encontró Destiny 2: pulsa Elegir carpeta y selecciona la que tiene destiny2.exe.";
+        return tr("No se encontró Destiny 2: pulsa Elegir carpeta y selecciona la que tiene destiny2.exe.", "Destiny 2 not found. Select Choose folder and locate the folder containing destiny2.exe.");
     }
     if (!state.version_ok()) {
-        return "Esta copia del juego no es la build 86657.";
+        return tr("Esta copia del juego no es la build 86657.", "This copy of Destiny 2 is not build 86657.");
     }
     if (state.gameRunning) {
-        return "Cierra Destiny 2 para instalar.";
+        return tr("Cierra Destiny 2 para instalar.", "Close Destiny 2 before installing.");
     }
     if (state.installed_vs_package() == 1) {
-        return "Ya tienes una versión más nueva instalada.";
+        return tr("Ya tienes una versión más nueva instalada.", "A newer version is already installed.");
     }
-    return "Todo listo para instalar.";
+    return tr("Todo listo para instalar.", "Ready to install.");
 }
 
 Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale) {
     Actions actions{};
-    const std::string subtitle = "Instalador  ·  versión " + state.packageRelease;
+    const std::string subtitle = tr("Instalador  ·  versión ", "Setup  ·  version ") + state.packageRelease;
     ui::begin_page(subtitle.c_str(), assets, scale);
     const bool busy = state.phase == setup::Phase::installing;
 
     if (ui::begin_card("folder", 104.0F * scale, scale)) {
         const float titleY = ImGui::GetCursorPosY();
-        ui::card_title("CARPETA DE DESTINY 2");
+        ui::card_title(tr("CARPETA DE DESTINY 2", "DESTINY 2 FOLDER"));
         const float afterTitle = ImGui::GetCursorPosY();
         const float changeWidth = 150.0F * scale;
         ImGui::SetCursorPos({ImGui::GetContentRegionMax().x - changeWidth, titleY - 4.0F * scale});
         ImGui::BeginDisabled(busy);
-        if (ImGui::Button(state.gameFound ? "Cambiar carpeta" : "Elegir carpeta", {changeWidth, 0.0F})) {
+        if (ImGui::Button(state.gameFound ? tr("Cambiar carpeta", "Change folder") : tr("Elegir carpeta", "Choose folder"), {changeWidth, 0.0F})) {
             actions.chooseFolder = true;
         }
         ImGui::EndDisabled();
         ImGui::SetCursorPosY(afterTitle);
         const bool ok = state.gameFound && state.version_ok() && !state.gameRunning;
         ui::status_mark(ok, scale);
-        ImGui::TextUnformatted(state.gameFound ? path_text(state.gameRoot).c_str() : "No encontrada");
+        ImGui::TextUnformatted(state.gameFound ? path_text(state.gameRoot).c_str() : tr("No encontrada", "Not found"));
         if (!state.gameFound) {
-            ImGui::TextDisabled("Busqué en tus bibliotecas de Steam y en las carpetas habituales.");
+            ImGui::TextDisabled(tr("Busqué en tus bibliotecas de Steam y en las carpetas habituales.", "Searched your Steam libraries and common installation folders."));
         } else if (!state.version_ok()) {
-            ImGui::TextDisabled("destiny2.exe es la versión %s; se necesita %s.",
-                                state.gameVersion.empty() ? "desconocida" : state.gameVersion.c_str(), setup::kGameVersion);
+            ImGui::TextDisabled(tr("destiny2.exe es la versión %s; se necesita %s.", "destiny2.exe version %s. Version %s required."),
+                                state.gameVersion.empty() ? tr("desconocida", "unknown") : state.gameVersion.c_str(), setup::kGameVersion);
         } else if (state.gameRunning) {
-            ImGui::TextDisabled("Destiny 2 está abierto.");
+            ImGui::TextDisabled(tr("Destiny 2 está abierto.", "Destiny 2 is running."));
         } else {
-            ImGui::TextDisabled("Build 86657 correcta.");
+            ImGui::TextDisabled(tr("Build 86657 correcta.", "Build 86657 verified."));
         }
     }
     ImGui::EndChild();
     ui::card_gap(scale);
 
     if (ui::begin_card("contents", 184.0F * scale, scale)) {
-        ui::card_title("SE INSTALARÁ");
-        ImGui::Text("Project Solstice %s y su launcher", state.packageRelease.c_str());
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10.0F * scale, 5.0F * scale});
+        ui::card_title(tr("SE INSTALARÁ", "INSTALLATION"));
+        ImGui::Text(tr("Project Solstice %s y su launcher", "Project Solstice %s and its launcher"), state.packageRelease.c_str());
         if (state.phase == setup::Phase::done) {
-            ImGui::TextDisabled("Instalado correctamente en esta carpeta.");
+            ImGui::TextDisabled(tr("Instalado correctamente en esta carpeta.", "Installed successfully in this folder."));
         } else if (state.installedRelease.empty()) {
-            ImGui::TextDisabled("Primera instalación en esta carpeta.");
+            ImGui::TextDisabled(tr("Primera instalación en esta carpeta.", "First installation in this folder."));
         } else {
-            ImGui::TextDisabled("Ahora tienes la %s. Tus ajustes, mods y cuenta se conservan.", state.installedRelease.c_str());
+            ImGui::TextDisabled(tr("Ahora tienes la %s. Tus ajustes, mods y cuenta se conservan.", "Currently installed: %s. Settings, mods and account data will be kept."), state.installedRelease.c_str());
         }
         ImGui::BeginDisabled(busy || state.phase == setup::Phase::done);
         bool desktop = state.desktopShortcut;
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {3.0F * scale, 3.0F * scale});
-        const bool toggled = ImGui::Checkbox("Acceso directo en el escritorio (y siempre en el menú Inicio)", &desktop);
+        const bool toggled = ImGui::Checkbox(tr("Acceso directo en el escritorio (y siempre en el menú Inicio)", "Create a desktop shortcut (a Start menu shortcut is always created)"), &desktop);
         ImGui::PopStyleVar();
         if (toggled) {
             actions.toggleDesktop = true;
         }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Idioma del juego");
-        ImGui::SameLine(0.0F, 12.0F * scale);
+        const float gap = 20.0F * scale;
+        const float column = (ImGui::GetContentRegionAvail().x - gap) * 0.5F;
+        const float second = ImGui::GetCursorPosX() + column + gap;
+        ImGui::TextUnformatted(tr("Idioma del launcher", "Launcher language"));
+        ImGui::SameLine(second);
+        ImGui::TextUnformatted(tr("Idioma del juego", "Game language"));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10.0F * scale, 5.0F * scale});
-        if (const int picked = ui::language_combo("##setup-language", state.language, 240.0F * scale); picked >= 0) {
+        ui::interface_language_combo(column, false);
+        ImGui::SameLine(second);
+        if (const int picked = ui::language_combo("##setup-language", state.language, column); picked >= 0) {
             actions.language = picked;
         }
-        ImGui::PopStyleVar();
+        ImGui::PopStyleVar(2);
         ImGui::EndDisabled();
     }
     ImGui::EndChild();
@@ -138,9 +146,9 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
     const float footTop = ui::foot_y(buttonHeight, scale);
     const float logHeight = footTop - ImGui::GetCursorPosY() - 16.0F * scale;
     if (ui::begin_card("progress", logHeight, scale)) {
-        ui::card_title("PROGRESO");
+        ui::card_title(tr("PROGRESO", "PROGRESS"));
         if (state.log.empty() && state.error.empty()) {
-            ImGui::TextDisabled("Antes de reemplazar nada se guarda una copia en .solstice\\release-backups.");
+            ImGui::TextDisabled(tr("Antes de reemplazar nada se guarda una copia en .solstice\\release-backups.", "Files are backed up in .solstice\\release-backups before replacement."));
         } else {
             ImGui::BeginChild("log", {0.0F, 0.0F}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -162,16 +170,16 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
     ImGui::SetCursorPosY(footTop);
     ImGui::TextDisabled("%s", status_line(state).c_str());
     if (state.phase == setup::Phase::done) {
-        if (ui::gold_button("ABRIR LAUNCHER", assets, {220.0F * scale, buttonHeight})) {
+        if (ui::gold_button(tr("ABRIR LAUNCHER", "OPEN LAUNCHER"), assets, {220.0F * scale, buttonHeight})) {
             actions.openLauncher = true;
         }
         ImGui::SameLine(0.0F, 12.0F * scale);
-        if (ImGui::Button("Cerrar", {120.0F * scale, buttonHeight})) {
+        if (ImGui::Button(tr("Cerrar", "Close"), {120.0F * scale, buttonHeight})) {
             actions.close = true;
         }
     } else {
         const int compare = state.installed_vs_package();
-        const char* label = busy ? "INSTALANDO…" : compare == 2 ? "INSTALAR" : compare == 0 ? "REINSTALAR" : "ACTUALIZAR";
+        const char* label = busy ? tr("INSTALANDO…", "INSTALLING…") : compare == 2 ? tr("INSTALAR", "INSTALL") : compare == 0 ? tr("REINSTALAR", "REINSTALL") : tr("ACTUALIZAR", "UPDATE");
         ImGui::BeginDisabled(!state.can_install() && state.phase != setup::Phase::failed);
         if (ui::gold_button(label, assets, {220.0F * scale, buttonHeight})) {
             actions.install = true;
@@ -185,8 +193,9 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandLine*/, int show) {
+    launcher::load_interface_language();
     std::filesystem::path gameRoot;
-    launcher::host::Options options{L"ProjectSolsticeSetup", L"Instalar Project Solstice", {}};
+    launcher::host::Options options{L"ProjectSolsticeSetup", tr(L"Instalar Project Solstice", L"Install Project Solstice"), {}};
     bool autoInstall = false;
     bool testMode = false;
     bool relaunch = false;
@@ -221,7 +230,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             lastRefresh = now;
         }
         const setup::Snapshot state = model.snapshot();
+        const auto before = launcher::interfaceLanguage.load();
         const Actions actions = draw(state, frame.assets, frame.scale);
+        if (before != launcher::interfaceLanguage.load()) {
+            SetWindowTextW(frame.window, tr(L"Instalar Project Solstice", L"Install Project Solstice"));
+        }
         if (actions.language >= 0) {
             model.set_language(launcher::game_languages()[static_cast<std::size_t>(actions.language)].token);
         }
@@ -242,7 +255,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (actions.chooseFolder) {
             const std::filesystem::path chosen = launcher::pick_folder(frame.window);
             if (!chosen.empty() && !model.set_game_root(chosen)) {
-                MessageBoxW(frame.window, L"Esa carpeta no tiene destiny2.exe. Elige la carpeta del juego.",
+                MessageBoxW(frame.window, tr(L"Esa carpeta no tiene destiny2.exe. Elige la carpeta del juego.", L"That folder does not contain destiny2.exe. Choose the game folder."),
                             L"Project Solstice", MB_OK | MB_ICONWARNING);
             }
         }

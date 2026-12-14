@@ -19,6 +19,7 @@ La especificación completa del usuario está resumida en `docs/` (empieza por `
 - Nunca añadir al repo archivos del juego, datos extraídos, bases de datos de guardado, credenciales ni contenido
   de terceros sin permiso de redistribución (ADR-008).
 - No publicar ni hacer push sin que el usuario lo pida.
+- Publicar todas las pull requests y releases de Project Solstice en inglés y español. Incluir ambos idiomas en los títulos y descripciones, primero inglés y después español. Mantener los nombres propios, versiones y nombres de archivo sin traducir.
 - No marcar nada como validado sin prueba reproducible; actualizar `docs/FEATURE_MATRIX.md` y `CHANGELOG.md`.
 - Estilo: el de Sunrise (`.clang-format`, `.clang-tidy`); warnings como errores.
 - Integrar cambios de Sunrise por la rama `integration/sunrise`; mantener las funciones de Dawn aisladas y con
