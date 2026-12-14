@@ -1,5 +1,6 @@
 #include "interface_language.h"
 #include "launcher_ui.h"
+#include "launcher_version.h"
 
 #include "game_language.h"
 #include "mod_manager.h"
@@ -674,7 +675,7 @@ void account_menu(const Snapshot& state, const Assets& assets, float scale, Acti
         const auto badges = ImGui::GetCursorScreenPos();
         const float w = tag(list, badges, known ? tr("Conectado", "Connected") : "Steam", known ? kGood : kWarn, assets, scale);
         if (!state.installedRelease.empty()) {
-            tag(list, {badges.x + w + 7 * scale, badges.y}, ("Solstice " + state.installedRelease).c_str(),
+            tag(list, {badges.x + w + 7 * scale, badges.y}, ("Solstice " + state.solsticeVersion).c_str(),
                 kAccentHovered, assets, scale);
         }
         ImGui::Dummy({258 * scale, 30 * scale});
@@ -766,7 +767,7 @@ void navigation(const Snapshot& state, const Assets& assets, float scale, ImVec2
     list->AddText(assets.strong, 17 * scale, {origin.x + 45 * scale, origin.y + 14 * scale}, colour(kText), "Solstice");
     if (!state.installedRelease.empty()) {
         list->AddText(assets.body, 15 * scale, {origin.x + 110 * scale, origin.y + 15 * scale},
-                      colour(kMutedText), ("v" + state.installedRelease).c_str());
+                      colour(kMutedText), ("v" + state.solsticeVersion).c_str());
     }
     const float y = origin.y + 48 * scale;
     struct Link { Tab tab; Icon icon; const char* title; };
@@ -907,7 +908,7 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
                                                                                                    : tr("No disponible", "Unavailable");
     list->AddText(assets.strong, assets.strong->LegacySize, {bar.x + 20.0F * scale, bar.y + 16.0F * scale}, colour(kText), heading);
     const std::string detail = !state.launchError.empty() ? state.launchError
-                               : playable ? "Project Solstice " + state.installedRelease + "  ·  Destiny 2"
+                               : playable ? "Project Solstice " + state.solsticeVersion + "  ·  Destiny 2"
                                           : reason;
     list->AddText(assets.body, assets.body->LegacySize * 0.86F, {bar.x + 20.0F * scale, bar.y + 40.0F * scale},
                   colour(state.launchError.empty() ? kMutedText : kBad), detail.c_str(), nullptr, 775 * scale);
@@ -1384,24 +1385,56 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
         ImGui::EndDisabled();
         ImGui::SetCursorScreenPos(after);
     }
+    section_heading(tr("ACTUALIZACIONES", "UPDATES"), assets, scale);
+    const auto startup = ImGui::GetCursorScreenPos();
+    info_row("startup", tr("Buscar actualizaciones al iniciar", "Check for updates on startup"),
+             tr("Consulta GitHub al abrir el launcher. Tú decides cuándo descargar.", "Check GitHub when the launcher opens. You decide when to download."),
+             state.checkAtStartup ? kGood : kMutedText, nullptr, assets, scale, width);
+    const auto afterStartup = ImGui::GetCursorScreenPos();
+    if (toggle_switch("##check-startup", {startup.x + width - 58 * scale, startup.y + 18 * scale},
+                      state.checkAtStartup, true, scale)) {
+        actions.toggleStartupCheck = true;
+    }
+    ImGui::SetCursorScreenPos(afterStartup);
     section_heading("MODS", assets, scale);
     const ImVec2 warning = ImGui::GetCursorScreenPos();
     info_row("mod-warning", tr("Confirmar cambios de mods", "Confirm mod changes"),
              tr("Mostrar un aviso antes de desactivar o quitar un mod.", "Show a warning before disabling or removing a mod."),
              state.hideModWarning ? kMutedText : kGood, nullptr, assets, scale, width);
+    const ImVec2 afterWarning = ImGui::GetCursorScreenPos();
     if (toggle_switch("##warn-mods", {warning.x + width - 58 * scale, warning.y + 18 * scale},
                       !state.hideModWarning, true, scale)) {
         actions.restoreModWarning = state.hideModWarning;
         actions.hideModWarning = !state.hideModWarning;
     }
+    ImGui::SetCursorScreenPos(afterWarning);
+    const std::string runtime = state.solsticeVersion.empty() ? tr("No instalado", "Not installed") : state.solsticeVersion;
+    info_row("about", tr("Acerca de", "About"), "Launcher v" LAUNCHER_VERSION "  ·  Solstice " + runtime,
+             kAccentHovered, nullptr, assets, scale, width);
 }
 
 void draw_install(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
     section_heading("PROJECT SOLSTICE", assets, scale);
-    info_row("release", tr("Versión instalada", "Installed version"),
-             state.installedRelease.empty() ? std::string(tr("No instalado en esta carpeta: ejecuta ProjectSolstice-Setup", "Not installed here. Run ProjectSolstice-Setup"))
-                                            : "Project Solstice " + state.installedRelease,
-             state.installedRelease.empty() ? kWarn : kGood, nullptr, assets, scale, width);
+    const bool ready = state.updatePhase == UpdatePhase::available;
+    const auto componentRow = [&](const char* id, const char* name, const std::string& installed,
+                                  const update::Component& part, update::Choice choice) {
+        std::string summary = installed.empty() ? tr("No instalado", "Not installed") : installed;
+        const bool available = ready && part.available;
+        if (available) {
+            const auto tenths = (part.bytes + 50000) / 100000;
+            summary += "  >  " + part.version + "  ·  " + std::to_string(tenths / 10) + tr(",", ".")
+                       + std::to_string(tenths % 10) + " MB";
+        }
+        if (info_row(id, name, summary, available ? kAccent : installed.empty() ? kMutedText : kGood,
+                     available ? tr("ACTUALIZAR", "UPDATE") : nullptr, assets, scale, width)) {
+            actions.component = choice;
+            actions.update = true;
+        }
+    };
+    const auto& latest = state.latest;
+    componentRow("launcher-build", "Launcher", state.installed.launcher.empty() ? LAUNCHER_VERSION : state.installed.launcher,
+                 latest.launcher, update::Choice::launcher);
+    componentRow("runtime-build", "Solstice", state.solsticeVersion, latest.solstice, update::Choice::solstice);
     const std::string folder = state.gameFound ? state.gameRoot.u8string().empty() ? std::string() : std::string(reinterpret_cast<const char*>(state.gameRoot.u8string().c_str()))
                                                : std::string(tr("No encontrada", "Not found"));
     if (info_row("folder", tr("Carpeta de Destiny 2", "Destiny 2 folder"), folder, state.gameFound ? kGood : kBad, tr("CAMBIAR", "CHANGE"), assets, scale, width)) {
@@ -1426,17 +1459,22 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
         dot = kAccent;
         break;
     case UpdatePhase::upToDate:
-        detail = tr("Tienes la última versión publicada (", "You have the latest release (") + state.latestRelease + ").";
+        detail = tr("No hay actualizaciones pendientes.", "No updates available.");
         dot = kGood;
         button = tr("BUSCAR", "CHECK");
         break;
     case UpdatePhase::available:
-        detail = tr("Versión nueva: ", "New version: ") + state.latestRelease + tr(". Se descarga, se verifica y se instala con copia de seguridad.", ". The installer verifies the download and backs up replaced files.");
+        if (state.recommended == update::Choice::full) {
+            detail = tr("Instalador completo disponible · ", "Full installer available · ") + latest.version;
+            button = tr("INSTALAR TODO", "INSTALL ALL");
+        } else {
+            detail = tr("Selecciona el componente que quieres actualizar.", "Select the component to update.");
+            button = tr("BUSCAR", "CHECK");
+        }
         dot = kAccent;
-        button = tr("ACTUALIZAR", "UPDATE");
         break;
     case UpdatePhase::downloading:
-        detail = tr("Descargando y comprobando la versión ", "Downloading and verifying version ") + state.latestRelease + "…";
+        detail = tr("Descargando y verificando el paquete…", "Downloading and verifying the package…");
         dot = kAccent;
         break;
     case UpdatePhase::starting:
@@ -1446,11 +1484,11 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
     case UpdatePhase::failed:
         detail = state.updateError;
         dot = kBad;
-        button = state.latestRelease.empty() ? tr("BUSCAR", "CHECK") : tr("REINTENTAR", "RETRY");
+        button = tr("REINTENTAR", "RETRY");
         break;
     }
     if (info_row("update", "Project Solstice", detail, dot, button, assets, scale, width)) {
-        if (state.updatePhase == UpdatePhase::available || (state.updatePhase == UpdatePhase::failed && !state.latestRelease.empty())) {
+        if (ready && state.recommended == update::Choice::full) {
             actions.update = true;
         } else {
             actions.checkUpdates = true;
@@ -1576,7 +1614,12 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     }
 
     if (home) {
-        const char* footer = tr("Sin afiliación con Bungie ni Valve", "Not affiliated with Bungie or Valve");
+        std::string versions = "Launcher v" LAUNCHER_VERSION;
+        if (!state.solsticeVersion.empty()) {
+            versions += "  ·  Solstice v" + state.solsticeVersion;
+        }
+        const auto caption = versions + "  ·  " + tr("Sin afiliación con Bungie ni Valve", "Not affiliated with Bungie or Valve");
+        const char* footer = caption.c_str();
         const float fontSize = 13 * scale;
         const float w = assets.body->CalcTextSizeA(fontSize, FLT_MAX, 0, footer).x;
         list->AddText(assets.body, fontSize, {origin.x + (size.x - w) / 2, end.y - 21 * scale},

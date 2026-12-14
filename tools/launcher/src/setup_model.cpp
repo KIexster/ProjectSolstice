@@ -1,5 +1,6 @@
 #include "interface_language.h"
 #include "setup_model.h"
+#include "setup_release.h"
 
 #include <Windows.h>
 #include <ShlObj.h>
@@ -456,30 +457,32 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
         return;
     }
 
-    // 3. The game language the player chose.
-    std::string language;
-    {
-        const std::scoped_lock lock(m_lock);
-        language = m_installLanguage;
-    }
-    if (const std::string failure = write_game_language(root, language); failure.empty()) {
-        append(tr("Idioma del juego: ", "Game language: ") + std::string(game_languages()[language_index(language)].label) + ".");
-    } else {
-        append(tr("No se pudo guardar el idioma: ", "Could not save the language: ") + failure);
-    }
-
-    // 4. Shortcuts and the remembered folder, so the launcher opens on this copy of the game.
     const std::filesystem::path launcherExe = root / L".solstice" / L"launcher" / L"SolsticeLauncher.exe";
-    if (!m_testMode) {
-        if (!save_interface_language(interfaceLanguage.load())) {
-            append(tr("No se pudo guardar el idioma del launcher.", "Could not save the launcher language."));
+    if (std::string_view(SETUP_COMPONENT) == "Setup") {
+        // 3. The game language the player chose.
+        std::string language;
+        {
+            const std::scoped_lock lock(m_lock);
+            language = m_installLanguage;
         }
-        remember_game_root(root);
-        const bool menu = create_shortcut(known_folder(FOLDERID_Programs) / L"Project Solstice.lnk", launcherExe);
-        append(menu ? tr("Acceso directo creado en el menú Inicio.", "Start menu shortcut created.") : tr("No se pudo crear el acceso directo del menú Inicio.", "Could not create Start menu shortcut."));
-        if (desktop) {
-            const bool made = create_shortcut(known_folder(FOLDERID_Desktop) / L"Project Solstice.lnk", launcherExe);
-            append(made ? tr("Acceso directo creado en el escritorio.", "Desktop shortcut created.") : tr("No se pudo crear el acceso directo del escritorio.", "Could not create desktop shortcut."));
+        if (const std::string failure = write_game_language(root, language); failure.empty()) {
+            append(tr("Idioma del juego: ", "Game language: ") + std::string(game_languages()[language_index(language)].label) + ".");
+        } else {
+            append(tr("No se pudo guardar el idioma: ", "Could not save the language: ") + failure);
+        }
+
+        // 4. Shortcuts and the remembered folder, so the launcher opens on this copy of the game.
+        if (!m_testMode) {
+            if (!save_interface_language(interfaceLanguage.load())) {
+                append(tr("No se pudo guardar el idioma del launcher.", "Could not save the launcher language."));
+            }
+            remember_game_root(root);
+            const bool menu = create_shortcut(known_folder(FOLDERID_Programs) / L"Project Solstice.lnk", launcherExe);
+            append(menu ? tr("Acceso directo creado en el menú Inicio.", "Start menu shortcut created.") : tr("No se pudo crear el acceso directo del menú Inicio.", "Could not create Start menu shortcut."));
+            if (desktop) {
+                const bool made = create_shortcut(known_folder(FOLDERID_Desktop) / L"Project Solstice.lnk", launcherExe);
+                append(made ? tr("Acceso directo creado en el escritorio.", "Desktop shortcut created.") : tr("No se pudo crear el acceso directo del escritorio.", "Could not create desktop shortcut."));
+            }
         }
     }
     {

@@ -60,9 +60,15 @@ foreach ($script in 'Install-Solstice.ps1', 'Install-Solstice.cmd', 'Update-Sols
                     'Uninstall-Solstice.cmd', 'LEEME.txt') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $folder $script)
 }
-$commit = (& git -C $repo rev-parse --short HEAD 2>$null)
+# Read both identities from the shipped files, even when packaging a previously built runtime.
+$solsticeVersion = (Get-Item -LiteralPath (Join-Path $payload 'bin\x64\steam_api64.dll')).VersionInfo.ProductVersion
+$launcherVersion = (Get-Item -LiteralPath (Join-Path $payload '.solstice\launcher\SolsticeLauncher.exe')).VersionInfo.ProductVersion
+if ($solsticeVersion -cnotmatch '^\d+\.\d+\.\d+-([a-f0-9]{7,40})$') { throw 'Build a versioned Solstice DLL first.' }
+$commit = $Matches[1]
+if ($launcherVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Build a versioned launcher first.' }
 $manifest = [ordered]@{
     schema = 1; product = 'Project Solstice'; release = $Release; gameBuild = 86657
+    solsticeVersion = $solsticeVersion; launcherVersion = $launcherVersion
     runtime = '0.6.0.0'; base = "Solstice $commit"; createdUtc = [DateTime]::UtcNow.ToString('o')
     files = $files.ToArray()
 }

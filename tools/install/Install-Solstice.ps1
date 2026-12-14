@@ -150,10 +150,21 @@ function Assert-SolsticeDll([string] $Path) {
     }
 }
 
+function Get-ComponentTargets([string] $Kind) {
+    switch -CaseSensitive ($Kind) {
+        'Launcher' { return @('.solstice/launcher', '.solstice/release.json') }
+        'Solstice' { return @('bin/x64/steam_api64.dll', '.solstice/release.json') }
+        'Setup' { return $script:Targets }
+        default { throw 'Unknown update component.' }
+    }
+}
+
 function Read-Release([string] $PackageRoot) {
     $manifest = Read-Object (Join-Path $PackageRoot 'release.json')
     if ($manifest.schema -ne 1 -or $manifest.product -cne 'Project Solstice' -or $manifest.gameBuild -ne 86657 -or
         $manifest.release -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Unsupported release manifest.' }
+    $kind = if ($manifest.PSObject.Properties['component']) { $manifest.component } else { 'Setup' }
+    $null = Get-ComponentTargets $kind
     $payload = Join-Path $PackageRoot 'payload'
     $known = @{}
     foreach ($entry in $manifest.files) {
@@ -171,15 +182,29 @@ function Read-Release([string] $PackageRoot) {
         }
         $known[$path] = $true
     }
-    if (-not $known.ContainsKey('bin/x64/steam_api64.dll')) { throw 'Incomplete release: bin/x64/steam_api64.dll' }
-    if (-not @($known.Keys | Where-Object { $_ -like '.solstice/licenses/*' }).Count) { throw 'Release licenses are missing.' }
+    if ($kind -eq 'Launcher') {
+        if ($known.Count -ne 2 -or !$known.ContainsKey('.solstice/launcher/SolsticeLauncher.exe') -or
+            !$known.ContainsKey('.solstice/launcher/SolsticeCheck.exe')) { throw 'Invalid launcher payload.' }
+    } elseif ($kind -eq 'Solstice') {
+        if ($known.Count -ne 1 -or !$known.ContainsKey('bin/x64/steam_api64.dll')) { throw 'Invalid runtime payload.' }
+    } else {
+        if (!$known.ContainsKey('bin/x64/steam_api64.dll') -or !$known.ContainsKey('.solstice/launcher/SolsticeLauncher.exe') -or
+            !@($known.Keys | Where-Object { $_ -like '.solstice/licenses/*' }).Count) { throw 'Incomplete release.' }
+    }
     $files = @(Get-PlainFiles $payload)
     if ($files.Count -ne $known.Count) { throw 'The payload contains files not listed in release.json.' }
     foreach ($file in $files) {
         $relative = $file.FullName.Substring($payload.Length + 1).Replace('\', '/')
         if (-not $known.ContainsKey($relative)) { throw "Unlisted payload file: $relative" }
     }
-    Assert-SolsticeDll (Join-Path $payload 'bin/x64/steam_api64.dll')
+    if ($kind -ne 'Launcher') {
+        $dll = Join-Path $payload 'bin/x64/steam_api64.dll'
+        Assert-SolsticeDll $dll
+        if ((Get-Item $dll).VersionInfo.ProductVersion -cne $manifest.solsticeVersion) { throw 'Runtime version mismatch.' }
+    }
+    if ($kind -ne 'Solstice' -and (Get-Item (Join-Path $payload '.solstice/launcher/SolsticeLauncher.exe')).VersionInfo.ProductVersion -cne $manifest.launcherVersion) {
+        throw 'Launcher version mismatch.'
+    }
     return $manifest
 }
 
@@ -199,10 +224,13 @@ function Restore-Transaction([string] $Root, [string] $Transaction) {
         throw 'This backup belongs to another installation or has already been restored.'
     }
     $count = @($journal.operations).Count
-    if ($count -ne $script:Targets.Count -and $count -ne $script:LegacyTargetCount) { throw 'Invalid backup operation count.' }
+    $allowedTargets = if ($journal.PSObject.Properties['component']) {
+        @(Get-ComponentTargets $journal.component)
+    } elseif ($count -eq $script:LegacyTargetCount) { $script:Targets[0..3] } else { $script:Targets }
+    if ($count -ne $allowedTargets.Count) { throw 'Invalid backup operation count.' }
     $seen = @{}
     foreach ($operation in $journal.operations) {
-        if ($operation.target -cnotin $script:Targets -or $seen.ContainsKey($operation.target) -or
+        if ($operation.target -cnotin $allowedTargets -or $seen.ContainsKey($operation.target) -or
             $operation.phase -notin @('pending', 'saving', 'saved', 'placing', 'placed', 'restoring', 'restored')) {
             throw 'Invalid backup journal.'
         }
@@ -293,7 +321,9 @@ function Invoke-SolsticeInstall {
         $unfinished = @($history | Where-Object { $_.Journal.state -notin @('complete', 'restored') })
         if ($unfinished.Count) { throw "An interrupted installation needs recovery. Run with -Restore -BackupPath `"$($unfinished[0].Path)`" first." }
         $release = Read-Release $PSScriptRoot
-        foreach ($relative in $script:Targets) {
+        $kind = if ($release.PSObject.Properties['component']) { $release.component } else { 'Setup' }
+        $targetsForUpdate = @(Get-ComponentTargets $kind)
+        foreach ($relative in $targetsForUpdate) {
             $target = Join-SafePath $root $relative
             Assert-PlainPath $target
             if ($PSScriptRoot -eq $target -or $PSScriptRoot.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -310,8 +340,43 @@ function Invoke-SolsticeInstall {
                 [version]::TryParse([string]$release.release, [ref]$newVersion) -and $oldVersion -gt $newVersion) {
                 throw "This release will not downgrade Project Solstice $oldVersion to $newVersion. Use -Restore with its matching backup instead."
             }
-        } elseif ($Update) {
+        } elseif ($Update -or $kind -ne 'Setup') {
             throw 'No Project Solstice installation found. Use Install-Solstice.cmd for the first installation.'
+        }
+        $receiptFiles = @($release.files)
+        $launcherVersion = $release.launcherVersion
+        $solsticeVersion = $release.solsticeVersion
+        $runtimeRelease = $release.release
+        $fullRelease = $release.release
+        if ($kind -ne 'Setup') {
+            if (!$previous.PSObject.Properties['solsticeVersion'] -or !$previous.PSObject.Properties['launcherVersion'] -or
+                $previous.product -cne 'Project Solstice' -or !$oldVersion) { throw 'Install the full package first.' }
+            $fullRelease = if ($previous.PSObject.Properties['fullRelease']) { $previous.fullRelease } else { $previous.release }
+            $lastRuntime = if ($previous.PSObject.Properties['runtimeRelease']) { $previous.runtimeRelease } else { $previous.release }
+            $oldRuntime = [version]($previous.solsticeVersion.Split('-')[0])
+            if ($kind -eq 'Launcher') {
+                if ([version]$launcherVersion -le [version]$previous.launcherVersion -or $oldRuntime -lt [version]$release.minimumPeer) {
+                    throw 'Launcher update is not newer or needs a newer runtime.'
+                }
+                $solsticeVersion = $previous.solsticeVersion
+                $runtimeRelease = $lastRuntime
+                $peer = 'bin/x64/steam_api64.dll'
+            } else {
+                if ([version]($solsticeVersion.Split('-')[0]) -lt $oldRuntime -or $solsticeVersion -eq $previous.solsticeVersion -or
+                    $newVersion -le [version]$lastRuntime -or [version]$previous.launcherVersion -lt [version]$release.minimumPeer) {
+                    throw 'Runtime update is not newer or needs a newer launcher.'
+                }
+                $launcherVersion = $previous.launcherVersion
+                $peer = '.solstice/launcher/SolsticeLauncher.exe'
+            }
+            $kept = @($previous.files | Where-Object {
+                if ($kind -eq 'Launcher') { $_.path -notlike '.solstice/launcher/*' } else { $_.path -ne 'bin/x64/steam_api64.dll' }
+            })
+            $peerEntry = @($kept | Where-Object { $_.path -eq $peer })
+            $peerPath = Join-SafePath $root $peer
+            Assert-PlainPath $peerPath
+            if ($peerEntry.Count -ne 1 -or (Get-Sha256 $peerPath) -ne $peerEntry[0].sha256) { throw 'Repair using the full package first.' }
+            $receiptFiles += $kept
         }
         $rootDll = Join-SafePath $root 'steam_api64.dll'
         Write-Host "Release: Project Solstice $($release.release)"
@@ -319,6 +384,7 @@ function Invoke-SolsticeInstall {
         Write-Host 'Kept:    bin\x64\Sunrise (account, mods, mission scripts, settings), the Dawn folders and display settings.'
         if (Test-Path -LiteralPath $rootDll) { Write-Host 'Root:    the steam_api64.dll in the game folder is moved to the backup so bin\x64 loads.' }
         $action = 'Back up and replace bin\x64\steam_api64.dll with Project Solstice'
+        if ($kind -ne 'Setup') { $action = "Back up and update $kind only" }
         if (-not $PSCmdlet.ShouldProcess($root, $action)) { return }
     }
 
@@ -357,14 +423,18 @@ function Invoke-SolsticeInstall {
             Copy-Verified $from $to
             if ((Get-Sha256 $to) -ne $entry.sha256) { throw "Payload changed while staging: $($entry.path)" }
         }
+        # Runtime-only staging has no launcher or license directory.
+        [IO.Directory]::CreateDirectory((Join-SafePath $stage '.solstice')) | Out-Null
         Write-Json (Join-SafePath $stage '.solstice/release.json') ([ordered]@{
             schema = 1; product = 'Project Solstice'; release = $release.release
-            installedUtc = [DateTime]::UtcNow.ToString('o'); backup = $transaction; files = $release.files
+            solsticeVersion = $solsticeVersion; launcherVersion = $launcherVersion
+            runtimeRelease = $runtimeRelease; fullRelease = $fullRelease
+            installedUtc = [DateTime]::UtcNow.ToString('o'); backup = $transaction; files = $receiptFiles
         })
-        $operations = @($script:Targets | ForEach-Object {
+        $operations = @($targetsForUpdate | ForEach-Object {
             [pscustomobject]@{ target = $_; existed = (Test-Path -LiteralPath (Join-SafePath $root $_)); phase = 'pending' }
         })
-        $journal = [pscustomobject]@{ schema = 1; gameRoot = $root; release = $release.release; state = 'prepared'; operations = $operations }
+        $journal = [pscustomobject]@{ schema = 1; gameRoot = $root; component = $kind; release = $release.release; state = 'prepared'; operations = $operations }
         $journalPath = Join-Path $transaction 'journal.json'
         Write-Json $journalPath $journal
         try {

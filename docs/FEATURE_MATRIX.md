@@ -1,5 +1,17 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Actualizaciones por componente
+
+| Función | Cobertura |
+|---|---|
+| Búsqueda en GitHub | Activada al iniciar de forma predeterminada. Preferencia local y búsqueda manual. Consulta del paquete público 0.2.8 verificada |
+| Selección de componentes | Pruebas locales de dependencias, versiones, cambio de hash, descarga individual y rechazo de archivos alterados |
+| Instalación parcial | Prueba en carpeta desechable con restauración por componente y desinstalación acumulada. Pendiente la primera publicación con los dos paquetes parciales |
+
+## Versiones independientes · En desarrollo
+
+Launcher 1.0.0 y Solstice 0.2.8 con revisión de Git. El paquete de distribución sigue teniendo su propia versión numérica. Ver [procedimiento de compilación](../tools/launcher/README.md#component-versions).
+
 ## Revisión de 0.2.8 · 14-12-2026
 
 | Flujo | Evidencia disponible | Validación pendiente |

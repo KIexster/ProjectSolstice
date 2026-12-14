@@ -1,5 +1,19 @@
 # Solstice launcher
 
+## Component versions
+
+- Set the launcher version in `src/launcher_version.h`. The UI and Windows version resource use the same numbers.
+- Set the Solstice version in `Sunrise/src/solstice/version.h`. Build Sunrise from a Git checkout with MSBuild. It generates `solstice_revision.h` in the intermediate directory from the current short HEAD. The DLL product version includes this revision. Its file version remains the upstream compatibility version.
+- Pass the built DLL to `New-SolsticeSetup.ps1 -DllPath` when using a separate output directory. The packager reads both product versions from the binaries. Reuse the same DLL for a launcher-only change.
+- The numeric `-Release` identifies the combined distribution. Increment it for each published update. The updater compares this number for full distributions and uses component versions and runtime revision history for partial updates. The launcher displays its own compiled version and the installed `solsticeVersion`, falling back to the package number for old receipts.
+
+
+## Checking for updates
+
+The launcher queries GitHub on startup by default. Settings → Updates persists the choice in the `Updates` section of `%LOCALAPPDATA%\ProjectSolstice\launcher.ini` as `CheckAtStartup=0` or `1`. Turning it off leaves Builds → Check available. A normal check never installs anything by itself.
+
+Build the distribution with `New-SolsticeSetup.ps1`. Publish the complete installer and its checksum plus both component installers without renaming them. See [component update packaging](../../docs/COMPONENT_UPDATES.md) for versioning and validation.
+
 Two programs: `SolsticeLauncher.exe` (the window: Steam account, required expansions, installed release, Play) and `SolsticeCheck.exe` (the same check in a console). Both ask the Steam client on this PC which Destiny 2 content the
 signed-in account owns. It never asks for, sees or stores a password, Steam Guard code or session token.
 

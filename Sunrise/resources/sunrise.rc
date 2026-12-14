@@ -1,6 +1,7 @@
 #include <winresrc.h>
 
 #include "resource.h"
+#include "../src/solstice/version.h"
 
 IDR_DEFAULT_SETTINGS RCDATA "default_settings.json"
 IDR_IMGUI_LICENSE RCDATA "../vendor/imgui/LICENSE.txt"
@@ -33,7 +34,7 @@ IDR_LOGO_SHEET RCDATA "logo_sheet.png"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION SUNRISE_VER_MAJOR, SUNRISE_VER_MINOR, SUNRISE_VER_PATCH, SUNRISE_VER_BUILD
-PRODUCTVERSION SUNRISE_VER_MAJOR, SUNRISE_VER_MINOR, SUNRISE_VER_PATCH, SUNRISE_VER_BUILD
+PRODUCTVERSION SOLSTICE_MAJOR, SOLSTICE_MINOR, SOLSTICE_PATCH, 0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -50,8 +51,8 @@ BEGIN
             VALUE "InternalName", "Sunrise"
             // The shipped file carries the name the game delay-imports, not the module's own.
             VALUE "OriginalFilename", "steam_api64.dll"
-            VALUE "ProductName", "Sunrise"
-            VALUE "ProductVersion", SUNRISE_VER_STRING
+            VALUE "ProductName", "Project Solstice"
+            VALUE "ProductVersion", SOLSTICE_VERSION
         END
     END
     BLOCK "VarFileInfo"

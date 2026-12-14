@@ -59,7 +59,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
     launcher::Model model(gameRoot, simulation);
     model.set_setup_arguments(model_setup_extra);
     model.start_check();
-    if (simulation == launcher::Simulation::none) {
+    if ((simulation == launcher::Simulation::none || feed != launcher::update::kDefaultFeed) && model.snapshot().checkAtStartup) {
         model.start_update_check(feed);
     }
     auto lastRefresh = std::chrono::steady_clock::now();
@@ -120,11 +120,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (actions.language >= 0) {
             model.set_language(launcher::game_languages()[static_cast<std::size_t>(actions.language)].token);
         }
+        if (actions.toggleStartupCheck && !model.set_check_at_startup(!state.checkAtStartup)) {
+            MessageBoxW(frame.window, tr(L"No se pudo guardar la preferencia.", L"Could not save this preference."),
+                        L"Project Solstice", MB_OK | MB_ICONWARNING);
+        }
         if (actions.checkUpdates) {
             model.start_update_check(feed);
         }
         if (actions.update || (autoUpdate && state.updatePhase == launcher::UpdatePhase::available)) {
-            model.start_update();
+            model.start_update(actions.component);
         }
         if (state.updatePhase == launcher::UpdatePhase::starting) {
             PostMessageW(frame.window, WM_CLOSE, 0, 0);
@@ -153,9 +157,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         }
         if (actions.retry) {
             model.start_check();
-            if (simulation == launcher::Simulation::none) {
-                model.start_update_check(feed);
-            }
         }
         if (actions.play) {
             model.play();
