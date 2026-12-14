@@ -1,5 +1,9 @@
 # Changelog
 
+## Sin publicar · Documentación
+
+- [Auditoría técnica de 0.2.8](docs/AUDIT_0_2_8.md) y [roadmap de 0.2.9 y 0.3.0](docs/ROADMAP_0_2_9_0_3_0.md) con pruebas de Nueva Luz, Guerra Roja, instalación y mods. Sin cambios de ejecución.
+
 ## 0.1.0-dev — en curso
 
 - El instalador y el launcher permiten elegir español o inglés para la interfaz. Ajustes permite cambiar el idioma de la interfaz, el del juego y el aviso de mods por separado.
