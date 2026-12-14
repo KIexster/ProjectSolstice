@@ -2,6 +2,14 @@
 
 ## Sin publicar
 
+### Solstice 0.2.9 y Launcher 1.0.1 · Pruebas locales
+
+- La pestaña Campañas comprueba los guiones y las bibliotecas de Nueva Luz, Homecoming y Adieu. Importa desde una carpeta local únicamente archivos ausentes con el SHA-256 de referencia. El launcher preserva los archivos personalizados.
+- Nueva Luz distingue una lectura fallida de una introducción completada. El Director espera si está ocupado, rechaza destinos ambiguos y permite reintentar desde órbita con Ctrl+Mayús+R cuando aparece un aviso.
+- Las pruebas cubren migraciones de partidas, fallos de lectura y escritura y la transición simulada desde Nueva Luz hasta Adieu. Queda pendiente la validación jugada.
+
+### Distribución 0.2.8.1
+
 - El launcher busca actualizaciones en GitHub al abrirse. Ajustes permite desactivar la consulta automática y Versiones mantiene la búsqueda manual.
 - Versiones permite actualizar Launcher y Solstice por separado. Cada descarga parcial muestra su tamaño y comprueba su SHA-256. El instalador completo sigue disponible para migración y actualizaciones conjuntas.
 

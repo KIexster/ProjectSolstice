@@ -127,7 +127,9 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     });
 }
 
-[[nodiscard]] std::string sha256_hex(const std::filesystem::path& file) {
+} // namespace
+
+std::string sha256_hex(const std::filesystem::path& file) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     std::string hex;
@@ -159,6 +161,7 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     return hex;
 }
 
+namespace {
 [[nodiscard]] std::vector<int> parts_of(const std::string& version) {
     std::vector<int> parts;
     std::stringstream stream(version);

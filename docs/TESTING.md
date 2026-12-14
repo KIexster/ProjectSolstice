@@ -9,6 +9,8 @@
 Compila `tests/unit/solstice_core_tests.cpp` con MSVC (Build Tools 18, `/W4 /WX`) en
 `F:\Compilaciones\ProjectSolstice\tests` y lo ejecuta. También corre en GitHub Actions (`.github/workflows/build.yml`).
 
+El mismo comando ejecuta las pruebas de campaña en SQLite temporal y los ensayos de contenido y actualizaciones del launcher. El ensayo de importación usa datos sintéticos y una función de hash simulada. La implementación real de SHA-256 se comprueba por separado con un vector conocido. No se inicia el juego ni se modifican partidas reales.
+
 Cubren las partes puras de Solstice Core:
 
 | Área | Qué se comprueba |

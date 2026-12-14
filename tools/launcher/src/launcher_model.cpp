@@ -279,7 +279,7 @@ bool destiny_running() { return game_running(); }
 
 std::string read_installed_release(const std::filesystem::path& root) { return installed_release(root); }
 
-std::filesystem::path pick_folder(void* owner) {
+std::filesystem::path pick_folder(void* owner, bool scripts) {
     IFileOpenDialog* dialog = nullptr;
     std::filesystem::path chosen;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
@@ -289,7 +289,9 @@ std::filesystem::path pick_folder(void* owner) {
     if (SUCCEEDED(dialog->GetOptions(&options))) {
         (void)dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
     }
-    (void)dialog->SetTitle(tr(L"Elige la carpeta de Destiny 2 (la que tiene destiny2.exe)", L"Choose the Destiny 2 folder containing destiny2.exe"));
+    (void)dialog->SetTitle(scripts
+        ? tr(L"Elige la carpeta de SunriseMissions que contiene lib", L"Choose the SunriseMissions folder containing lib")
+        : tr(L"Elige la carpeta de Destiny 2 (la que tiene destiny2.exe)", L"Choose the Destiny 2 folder containing destiny2.exe"));
     IShellItem* item = nullptr;
     PWSTR path = nullptr;
     if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog->GetResult(&item))
@@ -347,6 +349,7 @@ bool Model::set_game_root(const std::filesystem::path& root) {
     }
     remember_game_root(root);
     refresh_game();
+    check_campaigns();
     refresh_mods();
     start_check();
     return true;
@@ -360,6 +363,7 @@ Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.hideModWarning = !preferences.empty() &&
         GetPrivateProfileIntW(L"Mods", L"HideWarning", 0, preferences.c_str()) == 1;
     refresh_game();
+    check_campaigns();
     refresh_mods();
 }
 
@@ -399,6 +403,33 @@ void Model::set_mod_warning_hidden(bool hidden) {
         m_state.modMessage += tr(" No se pudo guardar la preferencia del aviso.", " Could not save the warning preference.");
         m_state.modMessageIsError = true;
     }
+}
+
+void Model::check_campaigns(const std::filesystem::path& source) {
+    std::filesystem::path root;
+    {
+        const std::scoped_lock lock(m_lock);
+        if (m_state.gameFound) {
+            root = m_state.gameRoot;
+        }
+    }
+    std::string message;
+    campaigns::Report report;
+    if (!root.empty()) {
+        if (!source.empty()) {
+            if (game_running()) {
+                message = tr("Cierra el juego antes de importar.", "Close the game before importing.");
+            } else {
+                const auto count = campaigns::import_missing(root, source);
+                message = tr("Archivos añadidos: ", "Files added: ") + std::to_string(count)
+                          + tr(". Se conservan los archivos existentes.", ". Existing files are preserved.");
+            }
+        }
+        report = campaigns::check(campaigns::scripts(root));
+    }
+    const std::scoped_lock lock(m_lock);
+    m_state.campaignContent = report;
+    m_state.campaignMessage = std::move(message);
 }
 
 void Model::refresh_mods() {

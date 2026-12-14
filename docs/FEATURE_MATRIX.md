@@ -1,5 +1,14 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Campañas · 0.2.9 en desarrollo
+
+| Área | Pruebas locales | Pendiente |
+|---|---|---|
+| Contenido | Diagnóstico por misión, importación parcial de archivos simulados y conservación de personalizados | Carga de los Lua reales en el cliente |
+| Partidas | Esquemas 1 y 2 reconstruidos y reabiertos dos veces. Esquema 3 con apariencia de 36 bytes. Fallos de lectura y guardado | Partidas representativas y comparación visual |
+| Nueva Luz y Guerra Roja | Director simulado, selección ambigua, reintento, llegada a la Torre, encargo simulado y Homecoming → Adieu | Creador, Amanda, catálogo, objetivos y HUD reales |
+| Distribución | Actualización aislada de 0.2.8.1 a la compilación local de 0.2.9 con mod de prueba | Candidato final y publicación |
+
 ## Actualizaciones por componente
 
 | Función | Cobertura |

@@ -117,6 +117,47 @@ static int scalar(const char* sql) {
     return value;
 }
 
+static void test_migrations(const fs::path& database) {
+    const auto root = fs::current_path();
+    for (const int version : {1, 2}) {
+        const auto folder = root / std::to_string(version);
+        fs::create_directory(folder);
+        fs::current_path(folder);
+        open_save(database);
+        state::AppearanceHeader face{};
+        std::uint64_t id{};
+        assert(state::create_character(0, 0, 0, face, id));
+        const auto before = db::account().characters[0];
+        assert(before.equipment.slots[0]);
+        // Reconstruct the older schema around an actual roster and its inventory.
+        assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
+                           "DROP TABLE starter_items; DROP TABLE starter_character;"
+                           "ALTER TABLE characters DROP COLUMN appearance_header_valid;"
+                           "ALTER TABLE characters DROP COLUMN appearance_header;"
+                           "PRAGMA user_version=2;"));
+        if (version == 1) {
+            assert(db::execute("ALTER TABLE items DROP COLUMN seen; ALTER TABLE profile_items DROP COLUMN seen;"
+                               "DROP TABLE account_key_bindings; DROP TABLE account_social; DROP TABLE account_interface;"
+                               "DROP TABLE account_display; DROP TABLE account_audio; DROP TABLE account_controls;"
+                               "DROP TABLE account_preferences; PRAGMA user_version=1;"));
+        }
+        db::shutdown();
+        for (int pass = 0; pass < 2; ++pass) {
+            open_save(database);
+            assert(scalar("PRAGMA user_version") == 3);
+            assert(db::intro_stage(id) == Stage::none);
+            const auto saved = db::account();
+            assert(saved.characterCount == 1 && saved.characters[0].soid == id);
+            assert(!saved.characters[0].appearanceHeaderValid);
+            assert(saved.characters[0].equipment.slots[0]);
+            assert(saved.characters[0].equipment.slots[0]->instanceSoid == before.equipment.slots[0]->instanceSoid);
+            db::shutdown();
+        }
+        fs::current_path(root);
+    }
+    std::puts("PASS upgrades from schemas 1 and 2, two opens, veteran identity and inventory");
+}
+
 static void test_intro(const fs::path& database) {
     open_save(database);
     assert(scalar("SELECT count(*) FROM characters") == 0);
@@ -177,7 +218,11 @@ static void test_intro(const fs::path& database) {
     std::string("mission_launchpad").copy(rows[16].package.data(), 17);
     std::string("city_tower_social_d2").copy(rows[17].package.data(), 20);
     orbit(-1); // Missing script leaves the intro pending.
+    assert(client::notice() == client::Notice::missingScript);
     fs::create_directories("Sunrise/scripts/mission_launchpad");
+    std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua").close();
+    orbit(-1);
+    assert(client::notice() == client::Notice::missingScript);
     std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua") << "-- test";
     const auto automatic = [](int index) {
         requested = -1;
@@ -186,22 +231,73 @@ static void test_intro(const fs::path& database) {
         client::poll(true, false, 1001);
         assert(requested == index && !client::countdown().seconds);
     };
-    automatic(16);
+    const auto tower = rows[17];
+    rows[17] = rows[16];
+    rows[17].index = 17;
+    orbit(-1);
+    assert(client::notice() == client::Notice::ambiguous);
+    rows[17] = tower;
+
+    guardian.inventory.count = 1;
+    auto& quest = guardian.inventory.values[0];
+    quest.definitionHash = campaign::kQuest;
+    quest.quantity = 1;
+    quest.instanceSoid = 100;
+    assert(db::execute("ALTER TABLE solstice_intro RENAME TO paused_intro"));
+    assert(db::intro_stage(8) == Stage::unavailable);
+    orbit(-1);
+    assert(client::notice() == client::Notice::readFailed);
+    assert(db::execute("ALTER TABLE paused_intro RENAME TO solstice_intro"));
+    client::poll(true, false, 6001, false, true);
+    assert(requested == 16 && client::notice() == client::Notice::none);
+    client::result(launch::Status::descriptorRejected, {});
+    assert(client::notice() == client::Notice::launchFailed);
+    requested = -1;
+    client::poll(true, false, 6002, true);
+    client::poll(true, false, 9000);
+    assert(requested == -1 && client::notice() == client::Notice::none);
+
+    client::poll(false, false, 0);
+    client::poll(true, true, 1);
+    client::poll(true, false, 2001);
+    assert(requested == -1);
+    client::poll(true, false, 3001);
+    assert(requested == 16);
     arrive(100);
     campaign::completed.store({123, 99});
     orbit(-1);
     assert(db::intro_stage(8) == Stage::newLight);
     automatic(16);
     arrive(101);
+    assert(db::execute("CREATE TRIGGER block_progress BEFORE UPDATE ON solstice_intro BEGIN SELECT RAISE(IGNORE); END"));
     campaign::completed.store({123, 101});
-    client::poll(false, false, 0);
+    requested = -1;
+    client::poll(true, false, 0);
+    assert(db::intro_stage(8) == Stage::newLight && client::notice() == client::Notice::saveFailed);
+    assert(db::execute("DROP TRIGGER block_progress"));
+    client::poll(true, false, 999);
+    assert(requested == -1 && db::intro_stage(8) == Stage::newLight);
+    client::poll(false, false, 1000);
     assert(db::intro_stage(8) == Stage::tower);
     db::shutdown();
     open_save(database);
     automatic(17);
+    assert(db::execute("CREATE TRIGGER block_tower BEFORE DELETE ON solstice_intro BEGIN SELECT RAISE(IGNORE); END"));
     arrive(102);
+    assert(db::intro_stage(8) == Stage::tower);
+    assert(db::execute("DROP TRIGGER block_tower"));
+    client::poll(false, false, GetTickCount64() + 2000);
     assert(db::intro_stage(8) == Stage::none);
+    // The same character can now use the native quest without opening the Hub.
+    orbit(0);
+    arrive(103);
+    campaign::completed.store({123, 103});
+    client::poll(false, false, 0);
+    orbit(1);
+    client::result(launch::Status::descriptorRejected, {});
+    guardian.inventory.count = 0;
     orbit(-1);
+    std::puts("PASS intro read failure, retry, ambiguous route, interrupted saves, Tower to Homecoming to Adieu");
     assert(db::begin_intro(9, 2) && db::clear_intro(9));
     assert(db::intro_stage(9) == Stage::none);
     guardian.soid = 7;
@@ -269,6 +365,7 @@ int main(int argc, char** argv) {
         std::ofstream(folder / (name + ".lua")) << "-- test";
     }
     orbit(-1);
+    test_migrations(argv[1]);
     test_intro(argv[1]);
     guardian.inventory.count = 1;
     auto& item = guardian.inventory.values[0];

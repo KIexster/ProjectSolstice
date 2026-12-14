@@ -8,6 +8,8 @@ namespace solstice::launcher::update {
 /** The GitHub releases the launcher reads: public, so no token is needed or stored. */
 inline constexpr const wchar_t* kDefaultFeed = L"https://api.github.com/repos/KIexster/ProjectSolstice/releases/latest";
 
+[[nodiscard]] std::string sha256_hex(const std::filesystem::path& file);
+
 /** Stored separately from the game settings. A missing preference enables checks. */
 [[nodiscard]] bool check_on_startup(const std::filesystem::path& ini);
 [[nodiscard]] bool save_startup_check(const std::filesystem::path& ini, bool enabled);

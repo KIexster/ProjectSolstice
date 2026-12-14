@@ -243,7 +243,7 @@ float foot_y(float buttonHeight, float scale) { return ImGui::GetWindowHeight() 
 namespace {
 
 // Launcher navigation and project status.
-enum class Tab { play, expansions, install, mods, settings, news };
+enum class Tab { play, expansions, install, mods, settings, news, campaigns };
 ImGuiTextFilter g_search;
 int g_modFilter = 0; // 0 all, 1 weapons, 2 maps, 3 other
 std::string g_confirmRemove;
@@ -772,6 +772,7 @@ void navigation(const Snapshot& state, const Assets& assets, float scale, ImVec2
     const float y = origin.y + 48 * scale;
     struct Link { Tab tab; Icon icon; const char* title; };
     const Link links[] = {{Tab::play, Icon::play, tr("Jugar", "Play")},
+                          {Tab::campaigns, Icon::folder, tr("Campañas", "Campaigns")},
                           {Tab::news, Icon::list, tr("Noticias", "News")},
                           {Tab::install, Icon::box, tr("Versiones", "Builds")}};
     const float gap = 52 * scale;
@@ -895,6 +896,9 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
                 : failed ? tr("Servidor no disponible", "Update server unreachable")
                 : installed ? tr("Solstice instalado", "Solstice installed") : tr("Sin instalar", "Not installed"),
          update || failed || !installed ? kWarn : kGood, Tab::install);
+    if (state.gameFound && state.campaignContent.issue(3) != campaigns::files.size()) {
+        chip(tr("Revisar Nueva Luz", "Check New Light"), kWarn, Tab::campaigns);
+    }
 
     const float barHeight = 90 * scale;
     const ImVec2 bar{at.x + 26 * scale, at.y + size.y - barHeight - 46 * scale};
@@ -1413,6 +1417,48 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
              kAccentHovered, nullptr, assets, scale, width);
 }
 
+void draw_campaigns(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
+    if (!state.gameFound) {
+        actions.chooseFolder = info_row("campaign-root", tr("Carpeta del juego", "Game folder"),
+            tr("Selecciona la carpeta que contiene destiny2.exe.", "Select the folder containing destiny2.exe."),
+            kWarn, tr("ELEGIR", "CHOOSE"), assets, scale, width);
+        return;
+    }
+    section_heading(tr("INICIO DE CAMPAÑA", "CAMPAIGN START"), assets, scale);
+    const auto mission = [&](std::size_t index, const char* title, const char* hint) {
+        const auto issue = state.campaignContent.issue(index);
+        const bool known = issue == campaigns::files.size();
+        std::string text = hint;
+        if (!known) {
+            const bool missing = state.campaignContent.status[issue] == campaigns::Status::missing;
+            text = std::string(missing ? tr("Falta o está vacío: ", "Missing or empty: ")
+                                       : tr("Versión diferente: ", "Different version: ")) + campaigns::files[issue].path;
+        }
+        info_row(title, title, text, known ? kGood : kWarn, nullptr, assets, scale, width);
+    };
+    mission(3, tr("Nueva Luz", "New Light"),
+            tr("Archivos verificados. Crea un personaje para empezar.", "Files verified. Create a character to begin."));
+    mission(4, tr("Guerra Roja  ·  Homecoming", "Red War  ·  Homecoming"),
+            tr("Archivos verificados. Acepta el encargo de Amanda en la Torre.", "Files verified. Accept Amanda's quest in the Tower."));
+    mission(5, tr("Guerra Roja  ·  Adieu", "Red War  ·  Adieu"),
+            tr("Archivos verificados. Vuelve a órbita tras completar Homecoming.", "Files verified. Return to orbit after Homecoming."));
+    section_heading(tr("GUIONES DE MISIÓN", "MISSION SCRIPTS"), assets, scale);
+    if (info_row("source", "SunriseMissions  ·  f360baf",
+                 tr("Versión de referencia en GitHub.", "Reference version on GitHub."),
+                 kMutedText, tr("COPIAR ENLACE", "COPY LINK"), assets, scale, width)) {
+        ImGui::SetClipboardText("https://github.com/stanuwu/SunriseMissions/tree/f360baf2b49f2da0840140c994d28adfa62f50f4");
+    }
+    const auto importHint = state.gameRunning
+        ? tr("Cierra el juego para importar.", "Close the game before importing.")
+        : tr("Elige la carpeta que contiene lib. Solo se añaden archivos verificados que falten.",
+             "Choose the folder containing lib. Only missing, verified files are added.");
+    actions.importCampaigns = info_row("import", tr("Carpeta local", "Local folder"), importHint, kMutedText,
+        state.gameRunning ? nullptr : tr("IMPORTAR", "IMPORT"), assets, scale, width);
+    actions.checkCampaigns = info_row("verify", tr("Verificar archivos", "Verify files"),
+        state.campaignMessage.empty() ? "bin/x64/Sunrise/scripts" : state.campaignMessage, kMutedText,
+        tr("VERIFICAR", "VERIFY"), assets, scale, width);
+}
+
 void draw_install(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
     section_heading("PROJECT SOLSTICE", assets, scale);
     const bool ready = state.updatePhase == UpdatePhase::available;
@@ -1536,7 +1582,7 @@ int language_combo(const char* id, const std::string& token, float width) {
 }
 
 void set_page(int page) {
-    g_tab = page == 1 ? Tab::expansions : page == 2 ? Tab::install : page == 3 ? Tab::mods : page == 4 ? Tab::settings : page == 5 ? Tab::news : Tab::play;
+    g_tab = page == 1 ? Tab::expansions : page == 2 ? Tab::install : page == 3 ? Tab::mods : page == 4 ? Tab::settings : page == 5 ? Tab::news : page == 6 ? Tab::campaigns : Tab::play;
 }
 
 Actions draw(const Snapshot& state, const Assets& assets, float scale) {
@@ -1581,6 +1627,7 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     } else {
         const float inset = 28 * scale;
         const char* heading = g_tab == Tab::settings ? tr("Ajustes", "Settings") : g_tab == Tab::news ? tr("Noticias", "News")
+                            : g_tab == Tab::campaigns ? tr("Campañas", "Campaigns")
                             : g_tab == Tab::mods ? "Mods" : tr("Versiones", "Builds");
         list->AddText(assets.strong, 28 * scale, {panel.x + inset, panel.y + 22 * scale}, colour(kText), heading);
         if (g_tab == Tab::mods) {
@@ -1603,6 +1650,8 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
             draw_news(assets, scale, rowWidth);
         } else if (g_tab == Tab::mods) {
             draw_mods(state, assets, scale, rowWidth, actions);
+        } else if (g_tab == Tab::campaigns) {
+            draw_campaigns(state, assets, scale, rowWidth, actions);
         } else if (g_tab == Tab::settings) {
             draw_settings(state, assets, scale, rowWidth, actions);
         } else {

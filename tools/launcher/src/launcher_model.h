@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "mod_manager.h"
+#include "campaign_content.h"
 #include "update_client.h"
 #include "steam_ownership.h"
 
@@ -65,6 +66,8 @@ struct Snapshot final {
     update::Installed installed;
     update::Choice recommended{update::Choice::automatic};
     bool checkAtStartup{true};
+    campaigns::Report campaignContent;
+    std::string campaignMessage;
     std::string updateError;
     /** Mods in bin\x64\Sunrise\mods, enabled and disabled. */
     std::vector<mods::Mod> mods;
@@ -108,6 +111,7 @@ public:
     [[nodiscard]] bool set_check_at_startup(bool enabled);
     /** Re-reads the mods folder. */
     void refresh_mods();
+    void check_campaigns(const std::filesystem::path& source = {});
     void set_mod_warning_hidden(bool hidden);
     void set_mod_enabled(const std::string& id, bool enabled);
     /** Installs a mod from a .zip or a folder, on a worker thread. */
@@ -146,7 +150,7 @@ void remember_game_root(const std::filesystem::path& root);
 [[nodiscard]] std::string read_installed_release(const std::filesystem::path& root);
 
 /** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
-[[nodiscard]] std::filesystem::path pick_folder(void* owner);
+[[nodiscard]] std::filesystem::path pick_folder(void* owner, bool scripts = false);
 
 /** Opens the Windows file picker for a .zip. @return The chosen file, or an empty path when cancelled. */
 [[nodiscard]] std::filesystem::path pick_zip(void* owner);
