@@ -1,5 +1,17 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Revisión de 0.2.8 · 14-12-2026
+
+| Flujo | Evidencia disponible | Validación pendiente |
+|---|---|---|
+| Nueva Luz → Torre | SQLite temporal y Director simulado | Cliente 86657 y contenido real desde instalación limpia |
+| Guerra Roja | 16 solicitudes simuladas. Dos casos reproducidos de pérdida de confirmación en simulación | Amanda, objetivos y 16 finales jugados |
+| Distribución y mods | 14 comprobaciones del instalador y 5 de dependencias aprobadas | Asistente gráfico, contenido Lua externo y prueba con partidas representativas |
+
+Consultar la [auditoría](AUDIT_0_2_8.md) y el [roadmap de campañas](ROADMAP_0_2_9_0_3_0.md) para conocer el alcance de las pruebas y los criterios de publicación.
+
+## Referencia histórica de integración
+
 - Versión: 0.1.0-dev (11-12-2026). Se actualiza en cada bloque de trabajo.
 - Referencias de código: Sunrise = `F:\Compilaciones\sunrise` @ `9ab7b50b` (salvo que se indique `ec2df8bd`);
   Dawn = `F:\Compilaciones\dawn` @ `f58981c` (v1.7.2 + commits posteriores); Rising = `F:\Compilaciones\project-rising`;

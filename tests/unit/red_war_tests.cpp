@@ -9,6 +9,8 @@
 #include "state/investment/intro.h"
 #include "state/investment/store_internal.h"
 
+#include <Windows.h>
+
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -206,6 +208,48 @@ static void test_intro(const fs::path& database) {
     std::puts("PASS New Light: empty save, upgrade, appearance, rollback, resume, Tower and deletion");
 }
 
+// Regressions from docs/AUDIT_0_2_8.md (A2 and A3), on a fresh quest instance.
+static void test_late_and_unsaved() {
+    auto& item = account.characters[0].inventory.values[0];
+    item.instanceSoid = 11;
+    // A2: the confirmation arrives after the return to orbit was handled.
+    orbit(0);
+    arrive(77);
+    orbit(-1); // Left unfinished: no relaunch during this visit.
+    campaign::completed.store({123, 77});
+    client::poll(false, false, 0);
+    orbit(1); // Adieu, not Homecoming again.
+    // A2: a second confirmation arrives before the game thread reads the first.
+    arrive(78);
+    campaign::completed.store({123, 78});
+    campaign::completed.store({999, 79});
+    client::poll(false, false, 0);
+    orbit(2);
+    // A late confirmation cannot advance past a launch that is already under way.
+    arrive(80);
+    orbit(-1);
+    orbit(2);
+    campaign::completed.store({123, 80});
+    client::poll(false, false, 0);
+    arrive(81);
+    campaign::completed.store({123, 81});
+    client::poll(false, false, 0);
+    orbit(3);
+    // A3: a failed save keeps the step and blocks launches until it is written.
+    arrive(82);
+    const auto ini = fs::current_path() / "Sunrise" / "campaigns.ini";
+    assert(fs::exists(ini));
+    assert(SetFileAttributesW(ini.c_str(), FILE_ATTRIBUTE_READONLY));
+    campaign::completed.store({123, 82});
+    client::poll(false, false, 0);
+    orbit(-1);
+    assert(SetFileAttributesW(ini.c_str(), FILE_ATTRIBUTE_NORMAL));
+    client::poll(false, false, 10000);
+    orbit(4);
+    item.instanceSoid = 9;
+    std::puts("PASS Red War: late and queued confirmations, failed save retried");
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     assert(!fs::exists("Sunrise"));
@@ -284,6 +328,7 @@ int main(int argc, char** argv) {
     client::result(launch::Status::descriptorRejected, {});
     item.instanceSoid = 9;
     orbit(-1);
+    test_late_and_unsaved();
     db::shutdown();
     std::puts("PASS Red War: 16 launches, cancellation, session identity, persistence, character isolation");
 }
