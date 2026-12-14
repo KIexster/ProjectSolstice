@@ -171,10 +171,58 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
 
 } // namespace
 
+bool check_on_startup(const std::filesystem::path& ini) {
+    return ini.empty() || GetPrivateProfileIntW(L"Updates", L"CheckAtStartup", 1, ini.c_str()) != 0;
+}
+
+bool save_startup_check(const std::filesystem::path& ini, bool enabled) {
+    if (ini.empty()) {
+        return false;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(ini.parent_path(), error);
+    return !error && WritePrivateProfileStringW(L"Updates", L"CheckAtStartup", enabled ? L"1" : L"0", ini.c_str());
+}
+
 int compare_versions(const std::string& a, const std::string& b) {
     const auto left = parts_of(a);
     const auto right = parts_of(b);
     return left < right ? -1 : left == right ? 0 : 1;
+}
+
+Choice plan(Release& release, const Installed& installed, const std::string& package) {
+    auto& app = release.launcher;
+    auto& game = release.solstice;
+    app.available = game.available = false;
+    const bool newer = package.empty() || compare_versions(release.version, package) > 0;
+    if (package.empty() || installed.launcher.empty() || installed.solstice.empty()
+        || (app.url.empty() && game.url.empty())) {
+        return newer ? Choice::full : Choice::automatic;
+    }
+    if (compare_versions(release.version, package) < 0) {
+        return Choice::automatic;
+    }
+    const auto runtime = installed.solstice.substr(0, installed.solstice.find('-'));
+    const int appOrder = app.url.empty() ? 0 : compare_versions(app.version, installed.launcher);
+    const int gameOrder = game.url.empty() ? 0 : compare_versions(game.version.substr(0, game.version.find('-')), runtime);
+    const bool needApp = appOrder > 0;
+    const bool needGame = !game.url.empty() && gameOrder >= 0 && game.version != installed.solstice
+                          && compare_versions(release.version, installed.runtimeRelease) > 0;
+    app.available = needApp && compare_versions(runtime, app.minimumPeer) >= 0;
+    game.available = needGame && compare_versions(installed.launcher, game.minimumPeer) >= 0;
+    if (app.available && !game.available) {
+        return Choice::launcher;
+    }
+    if (game.available && !app.available) {
+        return Choice::solstice;
+    }
+    if (app.available && game.available && (release.setupUrl.empty() || release.checksumUrl.empty())) {
+        return Choice::launcher;
+    }
+    if ((needApp || needGame) && appOrder >= 0 && gameOrder >= 0) {
+        return Choice::full;
+    }
+    return Choice::automatic;
 }
 
 std::string fetch_latest(const std::wstring& feed, Release& release) {
@@ -198,7 +246,29 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
         }
         const std::size_t slash = url.find_last_of("/\\");
         const std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
-        if (name == setupName) {
+        if (is_web(feed) && url.rfind("https://", 0) != 0) {
+            continue;
+        }
+        if (feed == kDefaultFeed && url != "https://github.com/KIexster/ProjectSolstice/releases/download/v"
+                                          + release.version + "/" + name) {
+            continue;
+        }
+        // The release asset name carries the digest and size, so a check needs one API request.
+        static const std::regex component(
+            R"(ProjectSolstice-(Launcher|Solstice)-([0-9.]+)-([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(-[a-f0-9]{7,40})?-min([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([1-9][0-9]{0,8})-([0-9a-f]{64})\.exe)");
+        std::smatch fields;
+        if (std::regex_match(name, fields, component) && fields[2].str() == release.version) {
+            const bool app = fields[1].str() == "Launcher";
+            auto& target = app ? release.launcher : release.solstice;
+            if (!target.url.empty() || app == fields[4].matched) {
+                return tr("Paquete de actualización ambiguo.", "Ambiguous update package.");
+            }
+            target.url = url;
+            target.version = fields[3].str() + fields[4].str();
+            target.minimumPeer = fields[5].str();
+            target.bytes = std::stoull(fields[6].str());
+            target.sha256 = fields[7].str();
+        } else if (name == setupName) {
             release.setupUrl = url;
         } else if (name == setupName + ".sha256") {
             release.checksumUrl = url;
@@ -207,10 +277,14 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
     return {};
 }
 
-std::string download_setup(const Release& release, const std::filesystem::path& folder, std::filesystem::path& setup) {
-    std::string checksum;
-    if (std::string failure = get_text(widen(release.checksumUrl), checksum); !failure.empty()) {
-        return failure;
+std::string download_setup(const Release& release, const std::filesystem::path& folder, std::filesystem::path& setup, Choice choice) {
+    const Component* part = choice == Choice::launcher ? &release.launcher
+                          : choice == Choice::solstice ? &release.solstice : nullptr;
+    std::string checksum = part ? part->sha256 : std::string{};
+    if (!part) {
+        if (std::string failure = get_text(widen(release.checksumUrl), checksum); !failure.empty()) {
+            return failure;
+        }
     }
     std::string expected;
     for (const char character : checksum) {
@@ -225,13 +299,14 @@ std::string download_setup(const Release& release, const std::filesystem::path& 
     }
     std::error_code error;
     std::filesystem::create_directories(folder, error);
-    setup = folder / ("ProjectSolstice-Setup-" + release.version + ".exe");
+    const std::string prefix = choice == Choice::launcher ? "Launcher" : choice == Choice::solstice ? "Solstice" : "Setup";
+    setup = folder / ("ProjectSolstice-" + prefix + "-" + release.version + ".exe");
     const std::filesystem::path partial = setup.wstring() + L".part";
-    if (std::string failure = get_file(widen(release.setupUrl), partial); !failure.empty()) {
+    if (std::string failure = get_file(widen(part ? part->url : release.setupUrl), partial); !failure.empty()) {
         std::filesystem::remove(partial, error);
         return failure;
     }
-    if (sha256_hex(partial) != expected) {
+    if ((part && std::filesystem::file_size(partial, error) != part->bytes) || sha256_hex(partial) != expected) {
         std::filesystem::remove(partial, error);
         return tr("La descarga no coincide con el SHA-256 publicado; se ha borrado.", "The checksum did not match. The download was deleted.");
     }

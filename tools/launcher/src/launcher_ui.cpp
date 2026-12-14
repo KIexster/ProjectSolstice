@@ -1385,6 +1385,17 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
         ImGui::EndDisabled();
         ImGui::SetCursorScreenPos(after);
     }
+    section_heading(tr("ACTUALIZACIONES", "UPDATES"), assets, scale);
+    const auto startup = ImGui::GetCursorScreenPos();
+    info_row("startup", tr("Buscar actualizaciones al iniciar", "Check for updates on startup"),
+             tr("Consulta GitHub al abrir el launcher. Tú decides cuándo descargar.", "Check GitHub when the launcher opens. You decide when to download."),
+             state.checkAtStartup ? kGood : kMutedText, nullptr, assets, scale, width);
+    const auto afterStartup = ImGui::GetCursorScreenPos();
+    if (toggle_switch("##check-startup", {startup.x + width - 58 * scale, startup.y + 18 * scale},
+                      state.checkAtStartup, true, scale)) {
+        actions.toggleStartupCheck = true;
+    }
+    ImGui::SetCursorScreenPos(afterStartup);
     section_heading("MODS", assets, scale);
     const ImVec2 warning = ImGui::GetCursorScreenPos();
     info_row("mod-warning", tr("Confirmar cambios de mods", "Confirm mod changes"),
@@ -1404,10 +1415,26 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
 
 void draw_install(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
     section_heading("PROJECT SOLSTICE", assets, scale);
-    info_row("release", tr("Versión instalada", "Installed version"),
-             state.installedRelease.empty() ? std::string(tr("No instalado en esta carpeta: ejecuta ProjectSolstice-Setup", "Not installed here. Run ProjectSolstice-Setup"))
-                                            : "Project Solstice " + state.solsticeVersion,
-             state.installedRelease.empty() ? kWarn : kGood, nullptr, assets, scale, width);
+    const bool ready = state.updatePhase == UpdatePhase::available;
+    const auto componentRow = [&](const char* id, const char* name, const std::string& installed,
+                                  const update::Component& part, update::Choice choice) {
+        std::string summary = installed.empty() ? tr("No instalado", "Not installed") : installed;
+        const bool available = ready && part.available;
+        if (available) {
+            const auto tenths = (part.bytes + 50000) / 100000;
+            summary += "  >  " + part.version + "  ·  " + std::to_string(tenths / 10) + tr(",", ".")
+                       + std::to_string(tenths % 10) + " MB";
+        }
+        if (info_row(id, name, summary, available ? kAccent : installed.empty() ? kMutedText : kGood,
+                     available ? tr("ACTUALIZAR", "UPDATE") : nullptr, assets, scale, width)) {
+            actions.component = choice;
+            actions.update = true;
+        }
+    };
+    const auto& latest = state.latest;
+    componentRow("launcher-build", "Launcher", state.installed.launcher.empty() ? LAUNCHER_VERSION : state.installed.launcher,
+                 latest.launcher, update::Choice::launcher);
+    componentRow("runtime-build", "Solstice", state.solsticeVersion, latest.solstice, update::Choice::solstice);
     const std::string folder = state.gameFound ? state.gameRoot.u8string().empty() ? std::string() : std::string(reinterpret_cast<const char*>(state.gameRoot.u8string().c_str()))
                                                : std::string(tr("No encontrada", "Not found"));
     if (info_row("folder", tr("Carpeta de Destiny 2", "Destiny 2 folder"), folder, state.gameFound ? kGood : kBad, tr("CAMBIAR", "CHANGE"), assets, scale, width)) {
@@ -1432,17 +1459,22 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
         dot = kAccent;
         break;
     case UpdatePhase::upToDate:
-        detail = tr("Tienes la última versión publicada (", "You have the latest release (") + state.latestRelease + ").";
+        detail = tr("No hay actualizaciones pendientes.", "No updates available.");
         dot = kGood;
         button = tr("BUSCAR", "CHECK");
         break;
     case UpdatePhase::available:
-        detail = tr("Versión nueva: ", "New version: ") + state.latestRelease + tr(". Se descarga, se verifica y se instala con copia de seguridad.", ". The installer verifies the download and backs up replaced files.");
+        if (state.recommended == update::Choice::full) {
+            detail = tr("Instalador completo disponible · ", "Full installer available · ") + latest.version;
+            button = tr("INSTALAR TODO", "INSTALL ALL");
+        } else {
+            detail = tr("Selecciona el componente que quieres actualizar.", "Select the component to update.");
+            button = tr("BUSCAR", "CHECK");
+        }
         dot = kAccent;
-        button = tr("ACTUALIZAR", "UPDATE");
         break;
     case UpdatePhase::downloading:
-        detail = tr("Descargando y comprobando la versión ", "Downloading and verifying version ") + state.latestRelease + "…";
+        detail = tr("Descargando y verificando el paquete…", "Downloading and verifying the package…");
         dot = kAccent;
         break;
     case UpdatePhase::starting:
@@ -1452,11 +1484,11 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
     case UpdatePhase::failed:
         detail = state.updateError;
         dot = kBad;
-        button = state.latestRelease.empty() ? tr("BUSCAR", "CHECK") : tr("REINTENTAR", "RETRY");
+        button = tr("REINTENTAR", "RETRY");
         break;
     }
     if (info_row("update", "Project Solstice", detail, dot, button, assets, scale, width)) {
-        if (state.updatePhase == UpdatePhase::available || (state.updatePhase == UpdatePhase::failed && !state.latestRelease.empty())) {
+        if (ready && state.recommended == update::Choice::full) {
             actions.update = true;
         } else {
             actions.checkUpdates = true;

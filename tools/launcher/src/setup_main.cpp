@@ -108,7 +108,14 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
     if (ui::begin_card("contents", 184.0F * scale, scale)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10.0F * scale, 5.0F * scale});
         ui::card_title(tr("SE INSTALARÁ", "INSTALLATION"));
-        ImGui::TextUnformatted("Solstice " SETUP_SOLSTICE_VERSION "  ·  Launcher " SETUP_LAUNCHER_VERSION);
+        const std::string_view component(SETUP_COMPONENT);
+        if (component == "Launcher") {
+            ImGui::TextUnformatted("Launcher " SETUP_LAUNCHER_VERSION);
+        } else if (component == "Solstice") {
+            ImGui::TextUnformatted("Solstice " SETUP_SOLSTICE_VERSION);
+        } else {
+            ImGui::TextUnformatted("Solstice " SETUP_SOLSTICE_VERSION "  ·  Launcher " SETUP_LAUNCHER_VERSION);
+        }
         if (state.phase == setup::Phase::done) {
             ImGui::TextDisabled(tr("Instalado correctamente en esta carpeta.", "Installed successfully in this folder."));
         } else if (state.installedRelease.empty()) {
@@ -116,28 +123,32 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
         } else {
             ImGui::TextDisabled(tr("Ahora tienes la %s. Tus ajustes, mods y cuenta se conservan.", "Currently installed: %s. Settings, mods and account data will be kept."), state.installedRelease.c_str());
         }
-        ImGui::BeginDisabled(busy || state.phase == setup::Phase::done);
-        bool desktop = state.desktopShortcut;
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {3.0F * scale, 3.0F * scale});
-        const bool toggled = ImGui::Checkbox(tr("Acceso directo en el escritorio (y siempre en el menú Inicio)", "Create a desktop shortcut (a Start menu shortcut is always created)"), &desktop);
-        ImGui::PopStyleVar();
-        if (toggled) {
-            actions.toggleDesktop = true;
+        if (component == "Setup") {
+            ImGui::BeginDisabled(busy || state.phase == setup::Phase::done);
+            bool desktop = state.desktopShortcut;
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {3.0F * scale, 3.0F * scale});
+            const bool toggled = ImGui::Checkbox(tr("Acceso directo en el escritorio (y siempre en el menú Inicio)", "Create a desktop shortcut (a Start menu shortcut is always created)"), &desktop);
+            ImGui::PopStyleVar();
+            if (toggled) {
+                actions.toggleDesktop = true;
+            }
+            const float gap = 20.0F * scale;
+            const float column = (ImGui::GetContentRegionAvail().x - gap) * 0.5F;
+            const float second = ImGui::GetCursorPosX() + column + gap;
+            ImGui::TextUnformatted(tr("Idioma del launcher", "Launcher language"));
+            ImGui::SameLine(second);
+            ImGui::TextUnformatted(tr("Idioma del juego", "Game language"));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10.0F * scale, 5.0F * scale});
+            ui::interface_language_combo(column, false);
+            ImGui::SameLine(second);
+            if (const int picked = ui::language_combo("##setup-language", state.language, column); picked >= 0) {
+                actions.language = picked;
+            }
+            ImGui::PopStyleVar(2);
+            ImGui::EndDisabled();
+        } else {
+            ImGui::TextDisabled(tr("Se conserva el otro componente y tus ajustes.", "Your other component and settings will be preserved."));
         }
-        const float gap = 20.0F * scale;
-        const float column = (ImGui::GetContentRegionAvail().x - gap) * 0.5F;
-        const float second = ImGui::GetCursorPosX() + column + gap;
-        ImGui::TextUnformatted(tr("Idioma del launcher", "Launcher language"));
-        ImGui::SameLine(second);
-        ImGui::TextUnformatted(tr("Idioma del juego", "Game language"));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10.0F * scale, 5.0F * scale});
-        ui::interface_language_combo(column, false);
-        ImGui::SameLine(second);
-        if (const int picked = ui::language_combo("##setup-language", state.language, column); picked >= 0) {
-            actions.language = picked;
-        }
-        ImGui::PopStyleVar(2);
-        ImGui::EndDisabled();
     }
     ImGui::EndChild();
     ui::card_gap(scale);
@@ -179,7 +190,7 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
         }
     } else {
         const int compare = state.installed_vs_package();
-        const char* label = busy ? tr("INSTALANDO…", "INSTALLING…") : compare == 2 ? tr("INSTALAR", "INSTALL") : compare == 0 ? tr("REINSTALAR", "REINSTALL") : tr("ACTUALIZAR", "UPDATE");
+        const char* label = busy ? tr("INSTALANDO…", "INSTALLING…") : compare == 2 ? tr("INSTALAR", "INSTALL") : compare == 0 && std::string_view(SETUP_COMPONENT) == "Setup" ? tr("REINSTALAR", "REINSTALL") : tr("ACTUALIZAR", "UPDATE");
         ImGui::BeginDisabled(!state.can_install() && state.phase != setup::Phase::failed);
         if (ui::gold_button(label, assets, {220.0F * scale, buttonHeight})) {
             actions.install = true;

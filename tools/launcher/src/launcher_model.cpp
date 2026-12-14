@@ -48,7 +48,7 @@ namespace {
 }
 
 /** The "release" field of the installer's receipt; the receipt is the installer's own JSON, so a pattern suffices. */
-[[nodiscard]] std::string installed_release(const std::filesystem::path& gameRoot, std::string* runtime = nullptr) {
+[[nodiscard]] std::string installed_release(const std::filesystem::path& gameRoot, update::Installed* runtime = nullptr) {
     std::ifstream file(gameRoot / L".solstice" / L"release.json", std::ios::binary);
     if (!file) {
         return {};
@@ -64,7 +64,15 @@ namespace {
     const std::string release = match[1].str();
     if (runtime) {
         static const std::regex kRuntime(R"re("solsticeVersion"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+-[a-f0-9]{7,40})")re");
-        *runtime = std::regex_search(content, match, kRuntime) ? match[1].str() : release;
+        static const std::regex kLauncher(R"re("launcherVersion"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)")re");
+        static const std::regex kRuntimeRelease(R"re("runtimeRelease"\s*:\s*"([0-9]+(\.[0-9]+){1,3})")re");
+        if (std::regex_search(content, match, kRuntime)) {
+            runtime->solstice = match[1].str();
+        }
+        if (std::regex_search(content, match, kLauncher)) {
+            runtime->launcher = match[1].str();
+        }
+        runtime->runtimeRelease = std::regex_search(content, match, kRuntimeRelease) ? match[1].str() : release;
     }
     return release;
 }
@@ -328,7 +336,13 @@ bool Model::set_game_root(const std::filesystem::path& root) {
         if (m_state.phase == CheckPhase::running) {
             return false;
         }
+        if (m_state.updatePhase == UpdatePhase::downloading || m_state.updatePhase == UpdatePhase::starting ||
+            m_state.updatePhase == UpdatePhase::checking) {
+            return false;
+        }
         m_state.gameRoot = root;
+        m_state.updatePhase = UpdatePhase::idle;
+        m_state.latest = {};
         m_state.phase = CheckPhase::idle;
     }
     remember_game_root(root);
@@ -342,6 +356,7 @@ Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.gameRoot = std::move(gameRoot);
     m_state.simulation = simulation;
     const auto preferences = settings_file(L"launcher.ini");
+    m_state.checkAtStartup = update::check_on_startup(preferences);
     m_state.hideModWarning = !preferences.empty() &&
         GetPrivateProfileIntW(L"Mods", L"HideWarning", 0, preferences.c_str()) == 1;
     refresh_game();
@@ -358,6 +373,15 @@ Model::~Model() {
     if (m_modWorker.joinable()) {
         m_modWorker.join();
     }
+}
+
+bool Model::set_check_at_startup(bool enabled) {
+    if (!update::save_startup_check(settings_file(L"launcher.ini"), enabled)) {
+        return false;
+    }
+    const std::scoped_lock lock(m_lock);
+    m_state.checkAtStartup = enabled;
+    return true;
 }
 
 void Model::set_mod_warning_hidden(bool hidden) {
@@ -500,6 +524,8 @@ void Model::start_update_check(std::wstring feed) {
             return;
         }
         m_state.updatePhase = UpdatePhase::checking;
+        m_state.latest = {};
+        m_state.recommended = update::Choice::automatic;
         m_state.updateError.clear();
         m_feed = std::move(feed);
     }
@@ -520,29 +546,34 @@ void Model::start_update_check(std::wstring feed) {
             m_state.updateError = std::move(failure);
             return;
         }
-        m_state.latestRelease = release.version;
-        m_setupUrl = release.setupUrl;
-        m_checksumUrl = release.checksumUrl;
-        const bool newer = m_state.installedRelease.empty()
-                           || update::compare_versions(release.version, m_state.installedRelease) > 0;
-        if (newer && (m_setupUrl.empty() || m_checksumUrl.empty())) {
+        const auto choice = update::plan(release, m_state.installed, m_state.installedRelease);
+        if (choice == update::Choice::full && (release.setupUrl.empty() || release.checksumUrl.empty())) {
             m_state.updatePhase = UpdatePhase::failed;
-            m_state.updateError = tr("La versión ", "Version ") + release.version + tr(" no trae el instalador y su SHA-256: instálala a mano.", " is missing the installer or checksum. Install manually.");
+            m_state.updateError = tr("Falta el instalador completo o su SHA-256.", "Missing full installer or checksum.");
             return;
         }
-        m_state.updatePhase = newer ? UpdatePhase::available : UpdatePhase::upToDate;
+        m_state.recommended = choice;
+        m_state.latest = std::move(release);
+        m_state.updatePhase = choice == update::Choice::automatic ? UpdatePhase::upToDate : UpdatePhase::available;
     });
 }
 
-void Model::start_update() {
+void Model::start_update(update::Choice choice) {
     update::Release release;
     std::filesystem::path root;
     {
         const std::scoped_lock lock(m_lock);
-        if (m_state.updatePhase != UpdatePhase::available && m_state.updatePhase != UpdatePhase::failed) {
+        if (m_state.updatePhase != UpdatePhase::available || !m_state.gameFound) {
             return;
         }
-        if (m_state.latestRelease.empty() || m_setupUrl.empty() || !m_state.gameFound) {
+        if (choice == update::Choice::automatic) {
+            choice = m_state.recommended;
+        }
+        release = m_state.latest;
+        if ((choice == update::Choice::launcher && !release.launcher.available)
+            || (choice == update::Choice::solstice && !release.solstice.available)
+            || (choice == update::Choice::full && m_state.recommended != choice)
+            || choice == update::Choice::automatic) {
             return;
         }
         if (m_state.gameRunning) {
@@ -550,9 +581,6 @@ void Model::start_update() {
             m_state.updateError = tr("Cierra Destiny 2 para actualizar.", "Close Destiny 2 before updating.");
             return;
         }
-        release.version = m_state.latestRelease;
-        release.setupUrl = m_setupUrl;
-        release.checksumUrl = m_checksumUrl;
         root = m_state.gameRoot;
         m_state.updatePhase = UpdatePhase::downloading;
         m_state.updateError.clear();
@@ -560,9 +588,9 @@ void Model::start_update() {
     if (m_updateWorker.joinable()) {
         m_updateWorker.join();
     }
-    m_updateWorker = std::thread([this, release, root, extra = m_setupExtra] {
+    m_updateWorker = std::thread([this, release, root, choice, extra = m_setupExtra] {
         std::filesystem::path setup;
-        std::string failure = update::download_setup(release, root / L".solstice" / L"update", setup);
+        std::string failure = update::download_setup(release, root / L".solstice" / L"update", setup, choice);
         if (failure.empty()) {
             // The setup closes this launcher, installs with backups, then opens the new launcher (--relaunch).
             std::wstring command = L"\"" + setup.wstring() + L"\" --game \"" + root.wstring() + L"\" --install --relaunch" + extra;
@@ -591,7 +619,7 @@ void Model::refresh_game() {
     }
     std::error_code error;
     const bool found = !root.empty() && std::filesystem::exists(root / L"destiny2.exe", error);
-    std::string runtime;
+    update::Installed runtime;
     std::string release = found ? installed_release(root, &runtime) : std::string{};
     const bool running = game_running();
     std::string language = found ? read_game_language(root) : std::string("english");
@@ -599,7 +627,8 @@ void Model::refresh_game() {
     m_state.language = std::move(language);
     m_state.gameFound = found;
     m_state.installedRelease = std::move(release);
-    m_state.solsticeVersion = std::move(runtime);
+    m_state.installed = std::move(runtime);
+    m_state.solsticeVersion = m_state.installed.solstice.empty() ? m_state.installedRelease : m_state.installed.solstice;
     m_state.gameRunning = running;
 }
 

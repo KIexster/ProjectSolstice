@@ -1,6 +1,32 @@
 # Descargas independientes de Project Solstice
 
-Investigación del 14 de diciembre de 2026 sobre fb0b167 y los cambios locales de versionado. La separación de descargas es una propuesta pendiente.
+## Implementación para Launcher 1.0.0
+
+Al iniciar, el launcher consulta la última release de GitHub salvo que se desactive en Ajustes. La búsqueda manual de Versiones funciona en ambos casos. La consulta informa sobre las actualizaciones disponibles. El usuario elige qué descargar.
+
+### Publicación
+
+1. Usar una etiqueta numérica creciente con prefijo v. El número de distribución se pasa a `New-SolsticeSetup.ps1 -Release`. Es independiente de las versiones del launcher y de Solstice. No reemplazar los archivos de una distribución publicada.
+2. Incrementar la versión del launcher al modificar sus binarios. Reutilizar la DLL anterior si solo cambió el launcher. Al actualizar Solstice, el cambio de revisión de Git con la misma versión base requiere un número de distribución superior al último runtime instalado.
+3. Indicar `-MinimumLauncher` y `-MinimumSolstice` si cambian las dependencias. Los valores predeterminados son 1.0.0 y 0.2.8, respectivamente.
+4. Adjuntar al mismo lanzamiento los tres ejecutables y el archivo de suma del instalador completo. Conservar los nombres generados. La lista de archivos de la API HTTPS de GitHub aporta los metadatos sin descargas adicionales. Cada paquete parcial sigue la convención `ProjectSolstice-{Launcher|Solstice}-{distribución}-{versión}-min{versión mínima del otro componente}-{bytes}-{SHA256}.exe`.
+5. Verificar la migración con el instalador completo. Los clientes anteriores y los recibos sin versiones de componentes requieren esa vía. Si ambos componentes pueden actualizarse por separado se ofrece también la actualización conjunta cuando el instalador completo está disponible.
+
+La validación comprueba procedencia de las URL en el canal predeterminado, tamaño y SHA-256 de cada descarga parcial. La confianza depende de GitHub y de los permisos de publicación. No hay firma independiente del editor. No usar fuentes locales de pruebas con contenido que no sea de confianza.
+
+### Recibos y recuperación
+
+El recibo conserva la versión de distribución más reciente en `release`, la última instalación completa en `fullRelease` y la distribución del último runtime en `runtimeRelease`. Conserva las versiones individuales y los hashes de los archivos del componente sin cambios. Al actualizar, el asistente se ejecuta desde fuera del directorio del launcher. El diario registra el componente, su destino y el recibo. Para restaurar o desinstalar tras actualizaciones parciales, usar el script de esta versión o posterior y restaurar en orden inverso.
+
+### Pruebas
+
+- Compilar `tools/launcher/tests/component_updates_test.cpp` con `update_client.cpp`, C++20, UTF-8, WinHTTP y BCrypt. Ejecutar en una carpeta temporal vacía. Verifica la preferencia, selección, compatibilidad, orden de instalación, reintento y validación de la descarga.
+- Ejecutar `tools/install/tests/Test-ComponentUpdates.ps1 -BuildRoot <salida> -Release <distribución> -GameExe <copia de prueba>` con PowerShell 7 tras empaquetar. La prueba simula versiones anteriores en el recibo de una instalación desechable. Usa los mínimos predeterminados.
+- Comprobar la interfaz en español e inglés y una actualización desde GitHub al publicar los primeros componentes. Las pruebas con un archivo local no verifican la publicación remota.
+
+## Investigación original
+
+Datos del 14 de diciembre de 2026 sobre fb0b167 y los cambios iniciales de versionado. Las observaciones que siguen describen el cliente anterior al soporte de actualizaciones parciales.
 
 ## Medición y compatibilidad
 
@@ -17,7 +43,7 @@ El [cliente](../tools/launcher/src/update_client.cpp) consulta releases/latest. 
 
 El [instalador](../tools/install/Install-Solstice.ps1) exige la DLL y las licencias. Su diario solo acepta el número actual o histórico de operaciones. Reutilizarlo sin cambios para un paquete parcial podría retirar archivos ajenos a la actualización o invalidar la restauración.
 
-## Propuesta de implementación
+## Propuesta original y alternativas de firma
 
 1. Conservar una distribución completa con etiqueta numérica superior a v0.2.8 para migrar clientes antiguos. Mantener el instalador y su SHA-256 en cada distribución completa. No sustituir los archivos de v0.2.8 esperando que el cliente detecte un cambio.
 2. Publicar junto a ella un manifiesto estable de componentes con versión de esquema, versión visible, número de compilación creciente por componente, compatibilidad mínima, tamaño, URL HTTPS y SHA-256. Firmar el manifiesto y verificarlo con una clave pública incluida en el cliente. El hash Git identifica el origen y no determina antigüedad.

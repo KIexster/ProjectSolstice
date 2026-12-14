@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "mod_manager.h"
+#include "update_client.h"
 #include "steam_ownership.h"
 
 namespace solstice::launcher {
@@ -60,7 +61,10 @@ struct Snapshot final {
     std::string languageError;
     UpdatePhase updatePhase{UpdatePhase::idle};
     /** The newest published release, once checked. */
-    std::string latestRelease;
+    update::Release latest;
+    update::Installed installed;
+    update::Choice recommended{update::Choice::automatic};
+    bool checkAtStartup{true};
     std::string updateError;
     /** Mods in bin\x64\Sunrise\mods, enabled and disabled. */
     std::vector<mods::Mod> mods;
@@ -100,7 +104,8 @@ public:
     /** Asks GitHub (or a test feed) for the newest release, on a worker thread. */
     void start_update_check(std::wstring feed);
     /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */
-    void start_update();
+    void start_update(update::Choice choice = update::Choice::automatic);
+    [[nodiscard]] bool set_check_at_startup(bool enabled);
     /** Re-reads the mods folder. */
     void refresh_mods();
     void set_mod_warning_hidden(bool hidden);
@@ -119,8 +124,6 @@ private:
     std::thread m_modWorker;
     std::wstring m_feed;
     std::wstring m_setupExtra;
-    std::string m_setupUrl;
-    std::string m_checksumUrl;
 };
 
 /**
