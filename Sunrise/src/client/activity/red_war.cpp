@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 
 #include "../../core/filesystem/path.h"
@@ -59,6 +60,25 @@ std::uint64_t g_due{};
 bool g_checked{};
 bool g_launching{};
 unsigned g_retries{};
+
+// The player can be back in orbit before the State writer confirms the end of the mission they
+// left. That attempt stays accepted until a new attempt arrives or another quest is selected.
+struct Attempt {
+    std::uint64_t session{};
+    std::uint64_t revision{};
+};
+Attempt g_late{};
+
+// A confirmed step that is not on disk yet. Nothing launches until it is written, so a failed
+// save can neither drop the step nor send the player back into the mission they finished.
+enum class Save { none, newLight, tower, redWar };
+struct Unsaved {
+    Save kind{};
+    unsigned next{};
+    std::uint64_t retryAt{};
+    bool reported{};
+};
+Unsaved g_unsaved{};
 std::atomic<Countdown> g_hint{};
 Countdown g_pending{};
 
@@ -75,38 +95,78 @@ void clear_hint() noexcept {
     }
     swprintf_s(g_key.data(), g_key.size(), L"%llu-%llu-%llu",
                quest.account, quest.character, quest.instance);
+    if (!(quest == g_quest)) {
+        g_late = {};
+    }
     g_progress = {};
     g_progress.next = GetPrivateProfileIntW(L"RedWar", g_key.data(), 0, g_file.chars.data());
     g_quest = quest;
     return g_progress.next < campaign::kRoute.size();
 }
 
-void check_completion() noexcept {
-    if (!g_progress.session) {
+[[nodiscard]] bool write_unsaved() noexcept {
+    switch (g_unsaved.kind) {
+    case Save::newLight:
+        return store::advance_intro(g_quest.character, Stage::newLight);
+    case Save::tower:
+        return store::advance_intro(g_quest.character, Stage::tower);
+    case Save::redWar: {
+        wchar_t value[16]{};
+        swprintf_s(value, L"%u", g_unsaved.next);
+        return WritePrivateProfileStringW(L"RedWar", g_key.data(), value, g_file.chars.data()) != FALSE;
+    }
+    case Save::none:
+        break;
+    }
+    return true;
+}
+
+void save(std::uint64_t now) noexcept {
+    if (write_unsaved()) {
+        if (g_unsaved.kind == Save::redWar) {
+            log::writef(log::Channel::client, log::Level::info, "ev=red_war completed=%u", g_unsaved.next);
+        }
+        g_unsaved = {};
         return;
     }
-    const auto event = campaign::completed.load();
+    if (!g_unsaved.reported) {
+        g_unsaved.reported = true;
+        log::write(log::Channel::client, log::Level::warn,
+                   g_unsaved.kind == Save::redWar ? "ev=red_war result=save_failed retry=1"
+                                                  : "ev=new_light result=save_failed retry=1");
+    }
+    g_unsaved.retryAt = now + 1000;
+}
+
+void accept(const campaign::Completion& event, std::uint64_t now) noexcept {
+    if (g_unsaved.kind != Save::none) {
+        return;
+    }
     auto updated = g_progress;
     if (!updated.complete(event.session, event.revision)) {
-        return;
+        // Once a new launch is under way the late confirmation would advance past it.
+        campaign::Progress late{g_progress.next, g_late.session, g_late.revision};
+        if (g_launching || !late.complete(event.session, event.revision)) {
+            return;
+        }
+        updated = late;
     }
+    g_late = {};
     if (g_quest.intro == Stage::newLight) {
         g_progress = {};
-        if (!store::advance_intro(g_quest.character, Stage::newLight)) {
-            log::write(log::Channel::client, log::Level::warn, "ev=new_light result=save_failed");
-        }
-        return;
+        g_unsaved = {Save::newLight};
+    } else {
+        g_progress = updated;
+        g_unsaved = {Save::redWar, updated.next};
     }
-    wchar_t value[16]{};
-    swprintf_s(value, L"%u", updated.next);
-    if (!WritePrivateProfileStringW(L"RedWar", g_key.data(), value, g_file.chars.data())) {
-        log::write(log::Channel::client, log::Level::warn, "ev=red_war result=save_failed");
-        g_progress.session = 0;
-        g_checked = true;
-        return;
+    save(now);
+}
+
+void check_completion(std::uint64_t now) noexcept {
+    campaign::completed.drain([now](const campaign::Completion& event) noexcept { accept(event, now); });
+    if (g_unsaved.kind != Save::none && now >= g_unsaved.retryAt) {
+        save(now);
     }
-    g_progress = updated;
-    log::writef(log::Channel::client, log::Level::info, "ev=red_war completed=%u", updated.next);
 }
 
 [[nodiscard]] bool has_script(std::string_view package) noexcept {
@@ -130,12 +190,16 @@ Countdown countdown() noexcept {
 }
 
 void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
-    check_completion();
+    check_completion(now);
     if (!orbit) {
         clear_hint();
         g_due = 0;
         g_checked = false;
         g_retries = 0;
+        return;
+    }
+    if (g_unsaved.kind != Save::none) {
+        clear_hint();
         return;
     }
     if (busy || (cancel && g_pending.seconds)) {
@@ -174,8 +238,10 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
     g_checked = true;
     const Quest quest = selected_quest();
     if (g_progress.session && quest == g_quest) {
-        // Leaving an unfinished mission must not immediately put the player back in it.
-        g_progress = {};
+        // Leaving an unfinished mission must not immediately put the player back in it. Its
+        // confirmation may still be on the way, so keep accepting that attempt.
+        g_late = {g_progress.session, g_progress.revision};
+        g_progress.session = g_progress.revision = 0;
         return;
     }
     // The first trip uses the same validated Director request as the campaign. No Hub or quest
@@ -190,6 +256,9 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
             if (quest.intro == Stage::newLight && !has_script(package)) {
                 log::write(log::Channel::client, log::Level::warn, "ev=new_light result=missing_script");
                 return;
+            }
+            if (!(quest == g_quest)) {
+                g_late = {};
             }
             g_progress = {};
             g_quest = quest;
@@ -233,10 +302,11 @@ void result(launch::Status status, const state::activity::SessionBinding& bindin
     }
     g_launching = false;
     if (status == launch::Status::arrived) {
+        // A new attempt replaces the one the player left.
+        g_late = {};
         if (g_quest.intro == Stage::tower) {
-            if (!store::advance_intro(g_quest.character, Stage::tower)) {
-                log::write(log::Channel::client, log::Level::warn, "ev=new_light result=tower_save_failed");
-            }
+            g_unsaved = {Save::tower};
+            save(GetTickCount64());
             return;
         }
         g_progress.session = binding.sessionId;

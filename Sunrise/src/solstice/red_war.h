@@ -1,8 +1,9 @@
 #pragma once
 
 #include <array>
-#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string_view>
 
 namespace solstice::red_war {
@@ -59,6 +60,43 @@ struct Completion {
     std::uint64_t revision{};
 };
 
-inline std::atomic<Completion> completed{};
+// Several completions can be confirmed between two game-thread polls, so each one is queued in
+// order instead of replacing the previous one. When full, the oldest entry is dropped.
+class CompletionQueue {
+public:
+    static constexpr std::size_t kCapacity = 16;
+
+    void store(Completion completion) noexcept {
+        const std::scoped_lock lock(m_lock);
+        m_items[m_end % kCapacity] = completion;
+        ++m_end;
+        if (m_end - m_begin > kCapacity) {
+            m_begin = m_end - kCapacity;
+        }
+    }
+
+    // Hands every queued completion to the caller, oldest first, outside the lock.
+    template <typename Visitor> void drain(Visitor&& visit) noexcept {
+        std::array<Completion, kCapacity> copy{};
+        std::size_t count = 0;
+        {
+            const std::scoped_lock lock(m_lock);
+            for (; m_begin != m_end; ++m_begin) {
+                copy[count++] = m_items[m_begin % kCapacity];
+            }
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            visit(copy[i]);
+        }
+    }
+
+private:
+    std::mutex m_lock;
+    std::array<Completion, kCapacity> m_items{};
+    std::size_t m_begin{};
+    std::size_t m_end{};
+};
+
+inline CompletionQueue completed{};
 
 } // namespace solstice::red_war
