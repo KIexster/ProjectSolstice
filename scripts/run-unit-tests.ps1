@@ -28,4 +28,32 @@ $command = "set `"PATH=%PATH%;$installer`" && `"$vcvars`" >nul && cl /nologo /st
 cmd /c $command
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)." }
 & $exe
-exit $LASTEXITCODE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# The fixture creates its own Sunrise/scripts and campaigns.ini beside the test binary.
+$campaign = Join-Path $OutputDirectory ('red-war-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $campaign | Out-Null
+$source = Join-Path $repo 'Sunrise\src'
+$test = Join-Path $repo 'tests\unit\red_war_tests.cpp'
+$sqlite = Join-Path $repo 'Sunrise\vendor\sqlite'
+$database = Join-Path $repo 'Sunrise\resources\database'
+Push-Location $campaign
+try {
+    $command = "call `"$vcvars`" >nul && cl /nologo /c /w `"$sqlite\sqlite3.c`" && " +
+        "cl /nologo /std:c++20 /EHsc /W4 /WX /permissive- /utf-8 /I`"$sqlite`" /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I`"$source`" " +
+        "`"$source\state\investment\investment_account_store.cpp`" " +
+        "`"$source\state\investment\investment_inventory_store.cpp`" " +
+        "`"$source\state\investment\investment_settings_store.cpp`" " +
+        "`"$source\state\account\account_state.cpp`" `"$source\state\account\settings\settings_state.cpp`" " +
+        "`"$source\state\account\inventory\inventory_state.cpp`" " +
+        "`"$source\state\runtime\state_account_roster_runtime.cpp`" " +
+        "`"$source\state\investment\investment_database.cpp`" " +
+        "`"$test`" `"$source\client\activity\red_war.cpp`" " +
+        "`"$source\core\filesystem\path.cpp`" /Fe:red_war_tests.exe sqlite3.obj /link /STACK:8388608"
+    cmd /c $command
+    if ($LASTEXITCODE -ne 0) { throw "Campaign test compilation failed ($LASTEXITCODE)." }
+    & .\red_war_tests.exe $database
+    if ($LASTEXITCODE -ne 0) { throw "Campaign tests failed ($LASTEXITCODE)." }
+} finally {
+    Pop-Location
+}

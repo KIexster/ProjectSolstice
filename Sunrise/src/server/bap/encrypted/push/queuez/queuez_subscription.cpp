@@ -1,3 +1,4 @@
+#include "state/investment/intro.h"
 #include <array>
 #include <limits>
 
@@ -148,7 +149,7 @@ void append_queuez_notification(Scratch& scratch,
     if (subscription.familyType == queuez::kBannerFamilyType) {
         // Family zero's version and flags come from this peer's own ladder, so it is prepared
         // here instead of through the generic initial-snapshot path.
-        const state::AccountState account = state::account_snapshot();
+        const state::AccountState account = state::banner_account_snapshot();
         // The first character stands in before any pick. The record accepts a snapshot only in the
         // short window the subscribe opens, so holding the answer for the pick spends that window
         // and the subscription times out. The pick moves the pair afterwards.
@@ -256,7 +257,7 @@ bool prepare_subscription_answer(Scratch& scratch,
     snapshot::Prepared prepared{};
     bool built = false;
     if (subscription.familyType == queuez::kBannerFamilyType) {
-        const state::AccountState account = state::account_snapshot();
+        const state::AccountState account = state::banner_account_snapshot();
         const std::uint64_t selected = state::account::banner_character_soid(account);
         if (selected != 0) {
             bool publish = true;

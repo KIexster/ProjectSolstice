@@ -24,7 +24,7 @@ struct Outcome {
     bool hasRecordClaim{};
     /** An earned title changed on the selected character; roster and banner must be republished. */
     bool hasTitleEquip{};
-    /** An opcode-504 pick was recorded and its Family-4 update still has to follow. */
+    /** An opcode-501 creation or opcode-504 pick selected a character for a Family-4 update. */
     bool hasSelectedCharacter{};
     std::uint64_t selectedCharacterSoid{};
     /** An opcode-501 create or 502 delete saved a roster change; the account resync follows. */

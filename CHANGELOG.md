@@ -2,6 +2,12 @@
 
 ## 0.1.0-dev — en curso
 
+- Creador nativo y Nueva Luz. Una cuenta nueva empieza vacía. Al crear un personaje se conserva
+  su apariencia, se selecciona y se programa el inicio de Nueva Luz desde órbita. La finalización
+  confirmada habilita el viaje a la Torre. Los personajes anteriores no inician la introducción.
+
+- Guerra Roja experimental. El encargo de Amanda Holliday inicia una secuencia de 16 misiones desde órbita,
+  con cuenta atrás cancelable y progreso por personaje. Pendiente de prueba dentro del juego.
 - El launcher impide quitar un mod o una familia si otro mod activo necesita alguno de sus componentes.
 
 - Launcher: aviso configurable sobre el error chicken antes de desactivar o quitar mods.

@@ -1,4 +1,5 @@
 #include "store_internal.h"
+#include "intro.h"
 
 namespace sunrise::state::investment::store {
 
@@ -169,6 +170,12 @@ bool open(std::string_view path,
                 && execute(starterText.c_str()) && execute("PRAGMA user_version=3")
                 && transaction.commit();
     }
+    // Version 3 saves predate Solstice introductions. Install only missing starter metadata.
+    if (ready && version == 3) {
+        Transaction transaction;
+        ready = transaction.ready() && !characterStarter.empty() && execute(starterText.c_str())
+                && transaction.commit();
+    }
     if (!ready) {
         shutdown();
     }
@@ -215,6 +222,42 @@ bool use_session_copy() noexcept {
     sqlite3_close_v2(g_database);
     g_database = memory;
     return true;
+}
+
+// Called inside the same transaction as the new roster. Never seed an existing character.
+bool begin_intro(std::uint64_t character, std::size_t slot) noexcept {
+    Transaction transaction;
+    Statement seed("INSERT OR IGNORE INTO unlocks SELECT ?,bank,slot,lane,value FROM solstice_starter_unlocks");
+    Statement start("INSERT INTO solstice_intro VALUES (?,1)");
+    return transaction.ready() && seed.write(slot) && start.write(character) && transaction.commit();
+}
+
+bool clear_intro(std::uint64_t character) noexcept {
+    const std::lock_guard lock(g_mutex);
+    Statement drop("DELETE FROM solstice_intro WHERE character_soid=?");
+    return drop.write(character);
+}
+
+IntroStage intro_stage(std::uint64_t character) noexcept {
+    const std::lock_guard lock(g_mutex);
+    Statement query("SELECT stage FROM solstice_intro WHERE character_soid=?");
+    IntroStage stage{};
+    if (query.parameters(character) && query.step() == SQLITE_ROW && query.column(0, stage)) {
+        return stage;
+    }
+    return IntroStage::none;
+}
+
+bool advance_intro(std::uint64_t character, IntroStage stage) noexcept {
+    const std::lock_guard lock(g_mutex);
+    if (stage == IntroStage::none || intro_stage(character) != stage) {
+        return false;
+    }
+    if (stage == IntroStage::tower) {
+        return clear_intro(character);
+    }
+    Statement next("UPDATE solstice_intro SET stage=2 WHERE character_soid=?");
+    return next.write(character);
 }
 
 /** Saves are synchronous, so shutdown only closes the handle and discards session fields. */

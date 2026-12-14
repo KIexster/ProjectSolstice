@@ -138,7 +138,7 @@ class_ability_bucket(CharacterClass characterClass) noexcept {
 /** Authored state for one playable character slot. */
 struct CharacterState {
     std::uint64_t soid{};
-    /** Runtime selection, moved only by the character pick. No character is selected at boot. */
+    /** Runtime selection, moved on creation or character pick. No character is selected at boot. */
     bool selected{};
     CharacterRace race{CharacterRace::human};
     CharacterGender gender{CharacterGender::male};

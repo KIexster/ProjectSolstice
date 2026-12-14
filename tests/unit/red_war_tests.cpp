@@ -1,0 +1,289 @@
+// Run in an empty output directory. Only the account, catalog, clock and launch client are simulated.
+#include "client/activity/red_war.h"
+#include "core/logging/log.h"
+#include "solstice/red_war.h"
+#include "state/build_data/activities/activity_catalog.h"
+#include "state/runtime/runtime.h"
+#include "state/build_data/runtime.h"
+#include "state/runtime/state_account_transaction_helpers.h"
+#include "state/investment/intro.h"
+#include "state/investment/store_internal.h"
+
+#include <cassert>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+namespace campaign = solstice::red_war;
+namespace client = sunrise::client::activity::red_war;
+namespace launch = sunrise::client::activity::mission_launch;
+namespace state = sunrise::state;
+namespace fs = std::filesystem;
+
+static state::AccountState account;
+static std::array<state::build_data::activities::Definition, 18> rows;
+static int requested = -1;
+
+namespace sunrise::state {
+AccountState account_snapshot() noexcept { return ::account; }
+
+// The package catalog is unavailable offline. Exercise the real SQLite roster with a single
+// equipment slot per class and the class-specific hashes from character_starter.sql.
+namespace build_data {
+bool find_item_definition_hash(std::uint32_t, items::Definition&) noexcept { return true; }
+bool find_configured_item_detail(std::uint16_t, items::details::Definition& item) noexcept {
+    item.equipmentSlot = std::int8_t{0};
+    return true;
+}
+bool find_item_definition_index(std::uint16_t, items::Definition&) noexcept { return false; }
+bool find_starter_set(std::uint8_t, starter_sets::Definition&) noexcept { return true; }
+void invalidate_ability_buckets() noexcept {}
+}
+namespace runtime::detail {
+bool semantic_equipment_slot(std::uint8_t, std::size_t& slot) noexcept {
+    slot = 0;
+    return true;
+}
+bool next_item_instance_soid(const AccountState&, std::uint64_t& output) noexcept {
+    static std::uint64_t next = 1000;
+    output = ++next;
+    return true;
+}
+std::int32_t acquisition_level(const CharacterState&) noexcept { return 1; }
+}
+namespace build_data::activities {
+std::span<const Definition> entries() noexcept { return rows; }
+const Presentation& presentation(std::uint16_t) noexcept {
+    static const Presentation value{};
+    return value;
+}
+}
+}
+
+namespace sunrise::core::log {
+void write(Channel, Level, std::string_view) noexcept {}
+void writef(Channel, Level, const char*, ...) noexcept {}
+}
+
+bool launch::request(std::uint16_t index) noexcept {
+    assert(requested == -1);
+    requested = index;
+    return true;
+}
+
+static void orbit(int expected) {
+    requested = -1;
+    client::poll(false, false, 0);
+    client::poll(true, false, 1);
+    client::poll(true, false, 1001);
+    assert(client::countdown().seconds == (expected < 0 ? 0U : 4U));
+    client::poll(true, false, 5000);
+    assert(requested == -1);
+    client::poll(true, false, 5001);
+    client::poll(true, false, 6000);
+    assert(!client::countdown().seconds);
+    assert(requested == expected);
+}
+
+static void arrive(unsigned generation) {
+    state::activity::SessionBinding binding{};
+    binding.sessionId = 123;
+    binding.createdRevision = generation;
+    client::result(launch::Status::queued, {});
+    client::result(launch::Status::arrived, binding);
+    client::poll(false, false, 0);
+}
+
+namespace db = state::investment::store;
+using Stage = db::IntroStage;
+
+static void open_save(const fs::path& database) {
+    const auto sql = [&](const char* file) {
+        std::ifstream input(database / file);
+        assert(input);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    assert(db::open("test.db", sql("investment_schema.sql"), sql("investment_defaults.sql"),
+                    sql("account_settings_schema.sql"), sql("account_settings_defaults.sql"),
+                    sql("character_starter.sql")));
+}
+
+static int scalar(const char* sql) {
+    db::Statement query(sql);
+    int value = 0;
+    assert(query.step() == SQLITE_ROW && query.column(0, value));
+    return value;
+}
+
+static void test_intro(const fs::path& database) {
+    open_save(database);
+    assert(scalar("SELECT count(*) FROM characters") == 0);
+    assert(scalar("SELECT count(*) FROM starter_items") == 3);
+    assert(scalar("SELECT count(*) FROM unlocks WHERE character_slot>=0") == 0);
+    assert(state::banner_account_snapshot().characterCount == 1);
+    assert(db::account().characterCount == 0);
+    std::array<std::uint64_t, 3> ids{};
+    const std::array<std::uint32_t, 3> hashes{3105935002U, 3635991036U, 3481861797U};
+    for (std::uint8_t i = 0; i < 3; ++i) {
+        state::AppearanceHeader face{};
+        face.fill(static_cast<std::uint8_t>(11 + i));
+        assert(state::create_character(i, i % 2, i, face, ids[i]));
+        const auto saved = db::account();
+        assert(saved.characterCount == static_cast<std::size_t>(i) + 1);
+        assert(saved.characters[i].selected && saved.characters[i].appearanceHeader == face);
+        assert(saved.characters[i].equipment.slots[0]->definitionHash == hashes[i]);
+        assert(db::intro_stage(ids[i]) == Stage::newLight);
+    }
+    db::shutdown();
+    open_save(database);
+    assert(state::delete_character(ids[1]));
+    assert(db::intro_stage(ids[1]) == Stage::none);
+    const auto survivor = db::account().characters[1];
+    assert(survivor.soid == ids[2] && survivor.appearanceHeaderValid && survivor.appearanceHeader[0] == 13);
+    std::uint64_t reused{};
+    assert(state::create_character(1, 0, 1, {}, reused));
+    assert(reused == ids[1] && db::intro_stage(reused) == Stage::newLight);
+    for (const auto id : ids) {
+        assert(state::delete_character(id));
+    }
+    assert(db::account().characterCount == 0 && state::banner_account_snapshot().characterCount == 1);
+    // Simulate upgrading an existing v3 character with a non-default 36-byte appearance.
+    assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
+                       "INSERT INTO characters VALUES(0,7,2,1,0,50,1,1.0,308080871,1,65535,-1,57,"
+                       "randomblob(36),1); CREATE TABLE old AS SELECT * FROM characters;"));
+    db::shutdown();
+    open_save(database);
+    assert(scalar("SELECT count(*) FROM (SELECT * FROM old EXCEPT SELECT * FROM characters)") == 0);
+    assert(db::intro_stage(7) == Stage::none);
+    {
+        db::Transaction rollback;
+        assert(db::begin_intro(8, 1));
+    }
+    assert(db::intro_stage(8) == Stage::none);
+    assert(scalar("SELECT count(*) FROM unlocks WHERE character_slot=1") == 0);
+    assert(db::begin_intro(8, 1));
+    assert(scalar("SELECT count(*) FROM unlocks WHERE character_slot=1") == 161);
+    db::shutdown();
+    open_save(database);
+    assert(db::intro_stage(8) == Stage::newLight);
+    assert(db::intro_stage(7) == Stage::none);
+    auto& guardian = account.characters[0];
+    guardian.soid = 8;
+    rows[16].index = 16;
+    rows[16].movieRoute = true; // A route without an actual movie remains playable.
+    rows[17].index = 17;
+    std::string("mission_launchpad").copy(rows[16].package.data(), 17);
+    std::string("city_tower_social_d2").copy(rows[17].package.data(), 20);
+    orbit(-1); // Missing script leaves the intro pending.
+    fs::create_directories("Sunrise/scripts/mission_launchpad");
+    std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua") << "-- test";
+    const auto automatic = [](int index) {
+        requested = -1;
+        client::poll(false, false, 0);
+        client::poll(true, false, 1);
+        client::poll(true, false, 1001);
+        assert(requested == index && !client::countdown().seconds);
+    };
+    automatic(16);
+    arrive(100);
+    campaign::completed.store({123, 99});
+    orbit(-1);
+    assert(db::intro_stage(8) == Stage::newLight);
+    automatic(16);
+    arrive(101);
+    campaign::completed.store({123, 101});
+    client::poll(false, false, 0);
+    assert(db::intro_stage(8) == Stage::tower);
+    db::shutdown();
+    open_save(database);
+    automatic(17);
+    arrive(102);
+    assert(db::intro_stage(8) == Stage::none);
+    orbit(-1);
+    assert(db::begin_intro(9, 2) && db::clear_intro(9));
+    assert(db::intro_stage(9) == Stage::none);
+    guardian.soid = 7;
+    std::puts("PASS New Light: empty save, upgrade, appearance, rollback, resume, Tower and deletion");
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    assert(!fs::exists("Sunrise"));
+    account.primarySoid = 42;
+    account.characterCount = 1;
+    auto& guardian = account.characters[0];
+    guardian.selected = true;
+    guardian.soid = 7;
+    for (std::uint16_t i = 0; i < campaign::kRoute.size(); ++i) {
+        auto& row = rows[i];
+        row.hash = campaign::kRoute[i].hash;
+        row.index = i;
+        const std::string name(campaign::kRoute[i].package);
+        name.copy(row.package.data(), row.package.size() - 1);
+        const auto folder = fs::path("Sunrise/scripts") / name;
+        fs::create_directories(folder);
+        std::ofstream(folder / (name + ".lua")) << "-- test";
+    }
+    orbit(-1);
+    test_intro(argv[1]);
+    guardian.inventory.count = 1;
+    auto& item = guardian.inventory.values[0];
+    item.instanceSoid = 9;
+    item.definitionHash = campaign::kQuest;
+    item.quantity = 1;
+    fs::rename("Sunrise/scripts/mission_towerfall", "Sunrise/scripts/paused");
+    orbit(-1);
+    fs::rename("Sunrise/scripts/paused", "Sunrise/scripts/mission_towerfall");
+    rows[0].hash = 0xF07A75D3U;
+    orbit(-1);
+    rows[0].hash = campaign::kRoute[0].hash;
+    client::poll(false, false, 0);
+    client::poll(true, false, 1);
+    client::poll(true, false, 1001);
+    assert(client::countdown().seconds == 4);
+    client::poll(true, false, 1002, true);
+    client::poll(true, false, 6000);
+    assert(!client::countdown().seconds && requested == -1);
+    client::poll(false, false, 0);
+    client::poll(true, false, 1);
+    client::poll(true, false, 1001);
+    client::poll(true, true, 2001);
+    client::poll(true, false, 7001);
+    assert(!client::countdown().seconds && requested == -1);
+    client::poll(false, false, 0);
+    client::poll(true, false, 1);
+    client::poll(true, false, 1001);
+    guardian.selected = false;
+    client::poll(true, false, 5001);
+    assert(!client::countdown().seconds && requested == -1);
+    guardian.selected = true;
+    orbit(0);
+    arrive(1);
+    campaign::completed.store({123, 2});
+    orbit(-1); // Cancelled. A different generation cannot advance it.
+    for (unsigned i = 0; i < campaign::kRoute.size(); ++i) {
+        if (i == 1) {
+            item.quantity = 0;
+            orbit(-1);
+            item.quantity = 1;
+        }
+        orbit(static_cast<int>(i));
+        arrive(i + 10);
+        campaign::completed.store({123, i + 10});
+        client::poll(false, false, 0);
+        client::poll(false, false, 1);
+    }
+    orbit(-1);
+    guardian.soid = 8;
+    orbit(0);
+    client::result(launch::Status::entryUnavailable, {});
+    guardian.soid = 7;
+    orbit(-1);
+    item.instanceSoid = 10;
+    orbit(0);
+    client::result(launch::Status::descriptorRejected, {});
+    item.instanceSoid = 9;
+    orbit(-1);
+    db::shutdown();
+    std::puts("PASS Red War: 16 launches, cancellation, session identity, persistence, character isolation");
+}

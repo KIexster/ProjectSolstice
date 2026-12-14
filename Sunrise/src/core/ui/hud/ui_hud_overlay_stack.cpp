@@ -8,6 +8,8 @@
 #include <imgui.h>
 
 #include "../scaling/dpi/ui_dpi_scaling.h"
+#include "../../../client/activity/red_war.h"
+#include "../../../state/build_data/activities/activity_catalog.h"
 #include "overlay.h"
 #include "overlays/ui_hud_logo_overlay.h"
 #include "overlays/ui_hud_mission_script_overlay.h"
@@ -250,6 +252,23 @@ bool draw(bool interfaceEnabled) noexcept {
             ImGui::PopStyleVar();
             drawn = true;
         }
+    }
+    const auto campaign = client::activity::red_war::countdown();
+    if (campaign.seconds) {
+        const auto& activity = state::build_data::activities::presentation(campaign.index);
+        ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * 0.5F,
+                                 viewport->WorkPos.y + viewport->WorkSize.y - margin},
+                                ImGuiCond_Always, {0.5F, 1.0F});
+        ImGui::SetNextWindowBgAlpha(0.85F);
+        if (ImGui::Begin("##red_war_countdown", nullptr, kOverlayFlags)) {
+            ImGui::TextColored({0.94F, 0.79F, 0.49F, 1.0F}, "GUERRA ROJA   %02d / 16", campaign.number);
+            if (activity.title[0]) {
+                ImGui::TextUnformatted(activity.title.data());
+            }
+            ImGui::Text("Inicio en %d s    [Esc] Cancelar", campaign.seconds);
+        }
+        ImGui::End();
+        drawn = true;
     }
     return drawn;
 }
