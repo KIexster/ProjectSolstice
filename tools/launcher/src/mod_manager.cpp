@@ -454,10 +454,18 @@ std::string remove(const std::filesystem::path& gameRoot, const std::string& id)
     if (!mod->family.empty() && !mod->familyMain) {
         return mod->name + " es parte de Parhelion (Sundial): se quita junto con Parhelion.";
     }
+    const auto removing = [mod](const Mod& candidate) {
+        return &candidate == mod || (mod->familyMain && candidate.family == mod->family);
+    };
     for (const Mod& other : all) {
-        if (other.enabled && other.family != mod->family
-            && std::find(other.dependencies.begin(), other.dependencies.end(), id) != other.dependencies.end()) {
-            return other.name + " necesita este mod. Desactiva o quita " + other.name + " primero.";
+        if (!other.enabled || removing(other)) {
+            continue;
+        }
+        for (const auto& dependency : other.dependencies) {
+            const Mod* required = find(all, dependency);
+            if (required != nullptr && removing(*required)) {
+                return other.name + " necesita " + required->name + ". Desactiva o quita " + other.name + " primero.";
+            }
         }
     }
     const auto base = mods_folder(gameRoot);
@@ -465,7 +473,7 @@ std::string remove(const std::filesystem::path& gameRoot, const std::string& id)
         // The whole family goes into one folder, so it can be put back as Sundial installed it.
         const auto slot = removed_slot(base, mod->folder + "-familia");
         for (const Mod& member : all) {
-            if (member.family == mod->family) {
+            if (removing(member)) {
                 if (std::string failure = move_folder(location(gameRoot, member), slot / widen(member.folder)); !failure.empty()) {
                     return failure;
                 }

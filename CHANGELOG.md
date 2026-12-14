@@ -2,6 +2,8 @@
 
 ## 0.1.0-dev — en curso
 
+- El launcher impide quitar un mod o una familia si otro mod activo necesita alguno de sus componentes.
+
 - Launcher: aviso configurable sobre el error chicken antes de desactivar o quitar mods.
 - Fusión de mods independientes (`sortedIndexMerge`, activado por defecto): Sunrise sabe rehacer un índice ordenado
   por clave (op 3 de los `.merge`) a partir de las filas de la tabla que ordena, y sumar campos contador (tipo de campo
