@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "mod_manager.h"
 
 #include <Windows.h>
@@ -209,10 +210,10 @@ void read_folder(const std::filesystem::path& folder, bool enabled, std::vector<
     std::error_code error;
     std::filesystem::create_directories(to.parent_path(), error);
     if (std::filesystem::exists(to, error)) {
-        return "Ya existe " + narrow(to.wstring()) + "; no he movido nada.";
+        return tr("Ya existe ", "Already exists: ") + narrow(to.wstring()) + tr("; no he movido nada.", ". No files were moved.");
     }
     std::filesystem::rename(from, to, error);
-    return error ? "No se pudo mover " + narrow(from.filename().wstring()) + " (¿está abierto el juego o algún archivo del mod?)."
+    return error ? tr("No se pudo mover ", "Could not move ") + narrow(from.filename().wstring()) + tr(" (¿está abierto el juego o algún archivo del mod?).", ". Close the game and any open mod files.")
                  : std::string();
 }
 
@@ -273,15 +274,15 @@ void read_folder(const std::filesystem::path& folder, bool enabled, std::vector<
 const char* category_label(Category category) {
     switch (category) {
     case Category::weapon:
-        return "Arma";
+        return tr("Arma", "Weapon");
     case Category::map:
-        return "Mapa";
+        return tr("Mapa", "Map");
     case Category::base:
-        return "Paquete base";
+        return tr("Paquete base", "Base package");
     case Category::other:
         break;
     }
-    return "Otro";
+    return tr("Otro", "Other");
 }
 
 std::filesystem::path mods_folder(const std::filesystem::path& gameRoot) {
@@ -317,7 +318,7 @@ std::string set_enabled(const std::filesystem::path& gameRoot, const std::string
     const std::vector<Mod> all = scan(gameRoot);
     const Mod* target = find(all, id);
     if (target == nullptr) {
-        return "No encuentro ese mod.";
+        return tr("No encuentro ese mod.", "Mod not found.");
     }
     // Everything that has to move with it: its dependencies when enabling, its dependents when disabling.
     std::vector<std::string> group{id};
@@ -336,7 +337,7 @@ std::string set_enabled(const std::filesystem::path& gameRoot, const std::string
         if (enabled) {
             for (const auto& dependency : current->dependencies) {
                 if (find(all, dependency) == nullptr) {
-                    return "Falta " + dependency + ", que " + current->name + " necesita. Instálalo primero.";
+                    return tr("Falta ", "Missing ") + dependency + tr(", que ", ", required by ") + current->name + tr(" necesita. Instálalo primero.", ". Install it first.");
                 }
                 if (std::find(group.begin(), group.end(), dependency) == group.end()) {
                     group.push_back(dependency);
@@ -389,40 +390,40 @@ std::string install(const std::filesystem::path& gameRoot, const std::filesystem
         std::transform(extension.begin(), extension.end(), extension.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
         if (extension != ".zip") {
             cleanup();
-            return "Elige un .zip o una carpeta con mod.json.";
+            return tr("Elige un .zip o una carpeta con mod.json.", "Choose a ZIP or a folder containing mod.json.");
         }
         unpacked = staging / L"unpacked";
         std::filesystem::create_directories(unpacked, error);
         if (!extract_zip(source, unpacked)) {
             cleanup();
-            return "No se pudo abrir el .zip.";
+            return tr("No se pudo abrir el .zip.", "Could not open the ZIP.");
         }
     }
     const std::filesystem::path root = manifest_root(unpacked);
     if (root.empty()) {
         cleanup();
-        return "No encuentro mod.json (debe estar arriba del todo o dentro de una sola carpeta).";
+        return tr("No encuentro mod.json (debe estar arriba del todo o dentro de una sola carpeta).", "mod.json must be at the root or inside a single folder.");
     }
     std::string json;
     if (!read_text(root / L"mod.json", json)) {
         cleanup();
-        return "No se pudo leer mod.json.";
+        return tr("No se pudo leer mod.json.", "Could not read mod.json.");
     }
     const std::string id = string_field(json, "id");
     const std::string name = string_field(json, "name");
     if (string_field(json, "version").empty() || name.empty() || json.find("\"manifestVersion\"") == std::string::npos) {
         cleanup();
-        return "mod.json no es de un mod de Sunrise (faltan manifestVersion, id, version o name).";
+        return tr("mod.json no es de un mod de Sunrise (faltan manifestVersion, id, version o name).", "Invalid Sunrise mod.json (missing manifestVersion, id, version or name).");
     }
     if (!valid_folder_name(id)) {
         cleanup();
-        return "El id del mod (" + id + ") tiene caracteres que Sunrise no admite.";
+        return tr("El id del mod (", "Mod ID (") + id + tr(") tiene caracteres que Sunrise no admite.", ") contains unsupported characters.");
     }
     const std::filesystem::path copy = staging / L"mod";
     std::filesystem::copy(root, copy, std::filesystem::copy_options::recursive, error);
     if (error) {
         cleanup();
-        return "No se pudo copiar el mod: " + narrow(widen(error.message()));
+        return tr("No se pudo copiar el mod: ", "Could not copy mod: ") + narrow(widen(error.message()));
     }
     // An installed copy of the same mod, enabled or disabled, is kept in .removed.
     const std::vector<Mod> all = scan(gameRoot);
@@ -449,10 +450,10 @@ std::string remove(const std::filesystem::path& gameRoot, const std::string& id)
     const std::vector<Mod> all = scan(gameRoot);
     const Mod* mod = find(all, id);
     if (mod == nullptr) {
-        return "No encuentro ese mod.";
+        return tr("No encuentro ese mod.", "Mod not found.");
     }
     if (!mod->family.empty() && !mod->familyMain) {
-        return mod->name + " es parte de Parhelion (Sundial): se quita junto con Parhelion.";
+        return mod->name + tr(" es parte de Parhelion (Sundial): se quita junto con Parhelion.", " is part of Parhelion (Sundial) and must be removed with it.");
     }
     const auto removing = [mod](const Mod& candidate) {
         return &candidate == mod || (mod->familyMain && candidate.family == mod->family);
@@ -464,7 +465,7 @@ std::string remove(const std::filesystem::path& gameRoot, const std::string& id)
         for (const auto& dependency : other.dependencies) {
             const Mod* required = find(all, dependency);
             if (required != nullptr && removing(*required)) {
-                return other.name + " necesita " + required->name + ". Desactiva o quita " + other.name + " primero.";
+                return other.name + tr(" necesita ", " requires ") + required->name + tr(". Desactiva o quita ", ". Disable or remove ") + other.name + tr(" primero.", " first.");
             }
         }
     }

@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "steam_ownership.h"
 
 #include <Windows.h>
@@ -109,18 +110,18 @@ const char* describe(Failure failure) noexcept {
     case Failure::none:
         return "ok";
     case Failure::dllNotFound:
-        return "No se encontró la steam_api64.dll original de Valve en la carpeta del juego ni en sus copias de "
-               "seguridad.";
+        return tr("No se encontró la steam_api64.dll original de Valve en la carpeta del juego ni en sus copias de seguridad.",
+                  "The original Valve steam_api64.dll was not found in the game folder or its backups.");
     case Failure::dllUnsigned:
-        return "La DLL indicada no está firmada por Valve.";
+        return tr("La DLL indicada no está firmada por Valve.", "The specified DLL is not signed by Valve.");
     case Failure::dllLoad:
-        return "No se pudo cargar la DLL de Steam o le faltan funciones.";
+        return tr("No se pudo cargar la DLL de Steam o le faltan funciones.", "Could not load the Steam DLL or required functions.");
     case Failure::steamNotRunning:
-        return "Steam no respondió: abre Steam e inicia sesión con la cuenta que tiene Destiny 2.";
+        return tr("Steam no respondió: abre Steam e inicia sesión con la cuenta que tiene Destiny 2.", "Steam did not respond. Sign in with the account that owns Destiny 2.");
     case Failure::interfaces:
-        return "El cliente de Steam no entregó las interfaces necesarias.";
+        return tr("El cliente de Steam no entregó las interfaces necesarias.", "The Steam client did not provide the required interfaces.");
     }
-    return "error desconocido";
+    return tr("error desconocido", "unknown error");
 }
 
 bool signed_by_valve(const std::filesystem::path& file) {

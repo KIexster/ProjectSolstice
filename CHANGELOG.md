@@ -2,9 +2,11 @@
 
 ## 0.1.0-dev — en curso
 
+- El instalador y el launcher permiten elegir español o inglés para la interfaz. Ajustes permite cambiar el idioma de la interfaz, el del juego y el aviso de mods por separado.
+
 - El menú de cuenta permite abrir Steam para iniciar sesión, cambiar de cuenta o cerrar sesión y volver a verificar las expansiones.
-- El launcher muestra la foto de Steam en la barra lateral y en el menú de cuenta. Si no está disponible, conserva la inicial.
-- Launcher con emblema de Solstice y fondo animado de puntos azules y dorados, navegación lateral, barra inferior de juego, acción contextual en Inicio y búsqueda de mods por nombre, autor o ID.
+- El launcher muestra la foto de Steam en la barra superior y en el menú de cuenta. Si no está disponible, conserva la inicial.
+- Launcher con apertura y cierre animados, partículas azules y doradas que se mueven suavemente en la dirección del cursor y reaccionan al clic con un pulso breve, navegación superior por Jugar, Noticias y Versiones, ventana de expansiones y búsqueda de mods por nombre, autor o ID.
 
 - Creador nativo y Nueva Luz. Una cuenta nueva empieza vacía. Al crear un personaje se conserva
   su apariencia, se selecciona y se programa el inicio de Nueva Luz desde órbita. La finalización

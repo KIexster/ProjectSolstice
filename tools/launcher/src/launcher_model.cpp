@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "launcher_model.h"
 
 #include "game_language.h"
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -104,6 +106,28 @@ void simulate(Simulation simulation, Snapshot& state) {
 }
 
 } // namespace
+
+void load_interface_language() {
+    const auto path = settings_file(L"launcher.ini");
+    wchar_t code[16]{};
+    if (!path.empty()) {
+        GetPrivateProfileStringW(L"Interface", L"Language", L"", code, 16, path.c_str());
+    }
+    const std::wstring_view saved(code);
+    const bool spanish = saved == L"es" || (saved != L"en" && PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_SPANISH);
+    interfaceLanguage = spanish ? InterfaceLanguage::spanish : InterfaceLanguage::english;
+}
+
+bool save_interface_language(InterfaceLanguage language) {
+    const auto path = settings_file(L"launcher.ini");
+    std::error_code error;
+    if (path.empty()) {
+        return false;
+    }
+    std::filesystem::create_directories(path.parent_path(), error);
+    return !error && WritePrivateProfileStringW(L"Interface", L"Language",
+        language == InterfaceLanguage::english ? L"en" : L"es", path.c_str());
+}
 
 void remember_game_root(const std::filesystem::path& root) {
     const std::filesystem::path file = settings_file();
@@ -249,7 +273,7 @@ std::filesystem::path pick_folder(void* owner) {
     if (SUCCEEDED(dialog->GetOptions(&options))) {
         (void)dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
     }
-    (void)dialog->SetTitle(L"Elige la carpeta de Destiny 2 (la que tiene destiny2.exe)");
+    (void)dialog->SetTitle(tr(L"Elige la carpeta de Destiny 2 (la que tiene destiny2.exe)", L"Choose the Destiny 2 folder containing destiny2.exe"));
     IShellItem* item = nullptr;
     PWSTR path = nullptr;
     if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog->GetResult(&item))
@@ -270,9 +294,9 @@ std::filesystem::path pick_zip(void* owner) {
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
         return chosen;
     }
-    const COMDLG_FILTERSPEC filter[] = {{L"Mods en .zip", L"*.zip"}};
+    const COMDLG_FILTERSPEC filter[] = {{tr(L"Mods en .zip", L"ZIP mods"), L"*.zip"}};
     (void)dialog->SetFileTypes(1, filter);
-    (void)dialog->SetTitle(L"Elige el .zip del mod");
+    (void)dialog->SetTitle(tr(L"Elige el .zip del mod", L"Choose a mod ZIP"));
     IShellItem* item = nullptr;
     PWSTR path = nullptr;
     if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner))) && SUCCEEDED(dialog->GetResult(&item))
@@ -328,19 +352,19 @@ Model::~Model() {
     }
 }
 
-void Model::hide_mod_warning() {
+void Model::set_mod_warning_hidden(bool hidden) {
     const auto preferences = settings_file(L"launcher.ini");
     std::error_code error;
     if (!preferences.empty()) {
         std::filesystem::create_directories(preferences.parent_path(), error);
     }
     const bool saved = !preferences.empty() && !error &&
-        WritePrivateProfileStringW(L"Mods", L"HideWarning", L"1", preferences.c_str());
+        WritePrivateProfileStringW(L"Mods", L"HideWarning", hidden ? L"1" : L"0", preferences.c_str());
     const std::scoped_lock lock(m_lock);
     if (saved) {
-        m_state.hideModWarning = true;
+        m_state.hideModWarning = hidden;
     } else {
-        m_state.modMessage += " No se pudo guardar la preferencia del aviso.";
+        m_state.modMessage += tr(" No se pudo guardar la preferencia del aviso.", " Could not save the warning preference.");
         m_state.modMessageIsError = true;
     }
 }
@@ -365,7 +389,7 @@ void Model::set_mod_enabled(const std::string& id, bool enabled) {
     {
         const std::scoped_lock lock(m_lock);
         if (m_state.gameRunning || m_state.modBusy) {
-            m_state.modMessage = "Cierra Destiny 2 para cambiar los mods: el juego los lee al arrancar.";
+            m_state.modMessage = tr("Cierra Destiny 2 para cambiar los mods: el juego los lee al arrancar.", "Close Destiny 2 before changing mods.");
             m_state.modMessageIsError = true;
             return;
         }
@@ -375,9 +399,9 @@ void Model::set_mod_enabled(const std::string& id, bool enabled) {
     std::string failure = mods::set_enabled(root, id, enabled, changed);
     std::string message;
     if (failure.empty()) {
-        message = enabled ? "Activado." : "Desactivado.";
+        message = enabled ? tr("Activado.", "Enabled.") : tr("Desactivado.", "Disabled.");
         if (!changed.empty()) {
-            message += enabled ? " También se activó lo que necesita: " : " También se desactivó lo que lo necesita: ";
+            message += enabled ? tr(" También se activó lo que necesita: ", " Also enabled dependencies: ") : tr(" También se desactivó lo que lo necesita: ", " Also disabled dependent mods: ");
             for (std::size_t index = 0; index < changed.size(); ++index) {
                 message += (index == 0 ? "" : ", ") + changed[index];
             }
@@ -397,13 +421,13 @@ void Model::install_mod(const std::filesystem::path& source) {
     {
         const std::scoped_lock lock(m_lock);
         if (m_state.gameRunning || m_state.modBusy || !m_state.gameFound) {
-            m_state.modMessage = "Cierra Destiny 2 para instalar mods.";
+            m_state.modMessage = tr("Cierra Destiny 2 para instalar mods.", "Close Destiny 2 before installing mods.");
             m_state.modMessageIsError = true;
             return;
         }
         root = m_state.gameRoot;
         m_state.modBusy = true;
-        m_state.modMessage = "Instalando el mod…";
+        m_state.modMessage = tr("Instalando el mod…", "Installing mod…");
         m_state.modMessageIsError = false;
     }
     if (m_modWorker.joinable()) {
@@ -415,7 +439,7 @@ void Model::install_mod(const std::filesystem::path& source) {
         {
             const std::scoped_lock lock(m_lock);
             m_state.modBusy = false;
-            m_state.modMessage = failure.empty() ? "Instalado: " + name + "." : failure;
+            m_state.modMessage = failure.empty() ? tr("Instalado: ", "Installed: ") + name + "." : failure;
             m_state.modMessageIsError = !failure.empty();
         }
         refresh_mods();
@@ -427,7 +451,7 @@ void Model::remove_mod(const std::string& id) {
     {
         const std::scoped_lock lock(m_lock);
         if (m_state.gameRunning || m_state.modBusy) {
-            m_state.modMessage = "Cierra Destiny 2 para quitar mods.";
+            m_state.modMessage = tr("Cierra Destiny 2 para quitar mods.", "Close Destiny 2 before removing mods.");
             m_state.modMessageIsError = true;
             return;
         }
@@ -436,7 +460,7 @@ void Model::remove_mod(const std::string& id) {
     std::string failure = mods::remove(root, id);
     {
         const std::scoped_lock lock(m_lock);
-        m_state.modMessage = failure.empty() ? "Quitado. Se guarda en mods\\.removed por si lo quieres recuperar." : failure;
+        m_state.modMessage = failure.empty() ? tr("Quitado. Se guarda en mods\\.removed por si lo quieres recuperar.", "Removed. Restore it from mods\\.removed if needed.") : failure;
         m_state.modMessageIsError = !failure.empty();
     }
     refresh_mods();
@@ -448,7 +472,7 @@ void Model::set_language(const std::string& token) {
         const std::scoped_lock lock(m_lock);
         root = m_state.gameRoot;
         if (!m_state.gameFound || m_state.gameRunning) {
-            m_state.languageError = "Cierra Destiny 2 para cambiar el idioma.";
+            m_state.languageError = tr("Cierra Destiny 2 para cambiar el idioma.", "Close Destiny 2 to change the game language.");
             return;
         }
     }
@@ -495,7 +519,7 @@ void Model::start_update_check(std::wstring feed) {
                            || update::compare_versions(release.version, m_state.installedRelease) > 0;
         if (newer && (m_setupUrl.empty() || m_checksumUrl.empty())) {
             m_state.updatePhase = UpdatePhase::failed;
-            m_state.updateError = "La versión " + release.version + " no trae el instalador y su SHA-256: instálala a mano.";
+            m_state.updateError = tr("La versión ", "Version ") + release.version + tr(" no trae el instalador y su SHA-256: instálala a mano.", " is missing the installer or checksum. Install manually.");
             return;
         }
         m_state.updatePhase = newer ? UpdatePhase::available : UpdatePhase::upToDate;
@@ -515,7 +539,7 @@ void Model::start_update() {
         }
         if (m_state.gameRunning) {
             m_state.updatePhase = UpdatePhase::failed;
-            m_state.updateError = "Cierra Destiny 2 para actualizar.";
+            m_state.updateError = tr("Cierra Destiny 2 para actualizar.", "Close Destiny 2 before updating.");
             return;
         }
         release.version = m_state.latestRelease;
@@ -542,7 +566,7 @@ void Model::start_update() {
                 CloseHandle(process.hThread);
                 CloseHandle(process.hProcess);
             } else {
-                failure = "No se pudo abrir el instalador descargado.";
+                failure = tr("No se pudo abrir el instalador descargado.", "Could not open the downloaded installer.");
             }
         }
         const std::scoped_lock lock(m_lock);
@@ -646,7 +670,7 @@ void Model::play() {
                                         &process);
     const std::scoped_lock lock(m_lock);
     if (started == FALSE) {
-        m_state.launchError = "No se pudo iniciar destiny2.exe (error " + std::to_string(GetLastError()) + ").";
+        m_state.launchError = tr("No se pudo iniciar destiny2.exe (error ", "Could not start destiny2.exe (error ") + std::to_string(GetLastError()) + ").";
         return;
     }
     CloseHandle(process.hThread);

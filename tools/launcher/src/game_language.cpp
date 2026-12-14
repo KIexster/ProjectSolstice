@@ -1,3 +1,4 @@
+#include "interface_language.h"
 #include "game_language.h"
 
 #include <Windows.h>
@@ -69,7 +70,20 @@ constexpr std::array<GameLanguage, 13> kLanguages{{
 
 } // namespace
 
-std::span<const GameLanguage> game_languages() { return kLanguages; }
+std::span<const GameLanguage> game_languages() {
+    static constexpr auto english = [] {
+        auto languages = kLanguages;
+        constexpr std::array labels{"English", "Spanish (Spain)", "Spanish (Latin America)", "French", "German",
+                                    "Italian", "Portuguese (Brazil)", "Polish", "Russian", "Japanese", "Korean",
+                                    "Simplified Chinese", "Traditional Chinese"};
+        static_assert(labels.size() == languages.size());
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            languages[i].label = labels[i];
+        }
+        return languages;
+    }();
+    return interfaceLanguage.load() == InterfaceLanguage::english ? english : kLanguages;
+}
 
 std::size_t language_index(const std::string& token) {
     for (std::size_t index = 0; index < kLanguages.size(); ++index) {
@@ -92,20 +106,20 @@ std::string read_game_language(const std::filesystem::path& gameRoot) {
 
 std::string write_game_language(const std::filesystem::path& gameRoot, const std::string& token) {
     if (language_index(token) == 0 && token != "english") {
-        return "Idioma no admitido.";
+        return tr("Idioma no admitido.", "Unsupported language.");
     }
     const std::filesystem::path file = settings_path(gameRoot);
     std::string text;
     if (!read_text(file, text)) {
         text = default_settings();
         if (text.empty()) {
-            return "No se encontraron los ajustes por defecto de Sunrise.";
+            return tr("No se encontraron los ajustes por defecto de Sunrise.", "Sunrise default settings not found.");
         }
     }
     std::size_t start = 0;
     std::size_t end = 0;
     if (!find_language(text, start, end)) {
-        return "settings.json no tiene \"steam.language\"; no lo he tocado.";
+        return tr("settings.json no tiene \"steam.language\"; no lo he tocado.", "Missing steam.language in settings.json. No changes made.");
     }
     if (text.compare(start, end - start, token) == 0 && std::filesystem::exists(file)) {
         return {};
@@ -118,12 +132,12 @@ std::string write_game_language(const std::filesystem::path& gameRoot, const std
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
         if (!out) {
-            return "No se pudo escribir settings.json.";
+            return tr("No se pudo escribir settings.json.", "Could not write settings.json.");
         }
     }
     if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         std::filesystem::remove(temporary, error);
-        return "No se pudo reemplazar settings.json (¿está abierto el juego?).";
+        return tr("No se pudo reemplazar settings.json (¿está abierto el juego?).", "Could not replace settings.json. Is the game running?");
     }
     return {};
 }

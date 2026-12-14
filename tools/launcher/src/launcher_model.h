@@ -101,7 +101,7 @@ public:
     void start_update();
     /** Re-reads the mods folder. */
     void refresh_mods();
-    void hide_mod_warning();
+    void set_mod_warning_hidden(bool hidden);
     void set_mod_enabled(const std::string& id, bool enabled);
     /** Installs a mod from a .zip or a folder, on a worker thread. */
     void install_mod(const std::filesystem::path& source);

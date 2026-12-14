@@ -6,6 +6,7 @@
  * --simulate shows a fixed test state with Play disabled; --screenshot saves the window once the check settles, then
  * exits (the reproducible check for docs/TESTING.md).
  */
+#include "interface_language.h"
 #include <Windows.h>
 #include <shellapi.h>
 
@@ -21,6 +22,8 @@
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandLine*/, int show) {
     namespace launcher = solstice::launcher;
+    using solstice::launcher::tr;
+    launcher::load_interface_language();
     std::filesystem::path gameRoot;
     launcher::host::Options options{L"ProjectSolsticeLauncher", L"Project Solstice", {}, true};
     launcher::Simulation simulation = launcher::Simulation::none;
@@ -42,7 +45,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             feed = value;
         } else if (option == L"--tab") {
             const std::wstring_view page = value;
-            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : page == L"mods" ? 3 : 0);
+            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : page == L"mods" ? 3 : page == L"settings" ? 4 : page == L"news" ? 5 : 0);
         } else if (option == L"--simulate") {
             const std::wstring_view state = value;
             simulation = state == L"missing" ? launcher::Simulation::missing
@@ -95,8 +98,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (!actions.modRemove.empty()) {
             model.remove_mod(actions.modRemove);
         }
-        if (actions.hideModWarning) {
-            model.hide_mod_warning();
+        if (actions.hideModWarning || actions.restoreModWarning) {
+            model.set_mod_warning_hidden(actions.hideModWarning);
         }
         if (actions.modInstallZip) {
             if (const std::filesystem::path zip = launcher::pick_zip(frame.window); !zip.empty()) {
@@ -129,12 +132,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if ((actions.steamLogin || actions.steamLogout) && !state.gameRunning
             && state.phase != launcher::CheckPhase::running) {
             const wchar_t* instructions = actions.steamLogout
-                ? L"En Steam, abre el menú de tu perfil y confirma el cierre de sesión."
+                ? tr(L"En Steam, abre el menú de tu perfil y confirma el cierre de sesión.", L"In Steam, open your profile menu and confirm sign-out.")
                 : state.phase == launcher::CheckPhase::done
-                    ? L"En Steam, abre el menú de tu perfil y selecciona Cambiar de cuenta."
-                    : L"Inicia sesión en el cliente de Steam.";
+                    ? tr(L"En Steam, abre el menú de tu perfil y selecciona Cambiar de cuenta.", L"In Steam, open your profile menu and select Change Account.")
+                    : tr(L"Inicia sesión en el cliente de Steam.", L"Sign in using the Steam client.");
             const std::wstring message = std::wstring(instructions)
-                + L"\n\nSolstice olvidará los datos de la cuenta actual. Al volver, pulsa Verificar para actualizar tu perfil y tus expansiones.\n\n¿Abrir Steam?";
+                + tr(L"\n\nSolstice olvidará los datos de la cuenta actual. Al volver, pulsa Verificar para actualizar tu perfil y tus expansiones.\n\n¿Abrir Steam?", L"\n\nSolstice will clear the current profile. When you return, select Verify to refresh your account and expansions.\n\nOpen Steam?");
             if (MessageBoxW(frame.window, message.c_str(), L"Project Solstice · Steam",
                             MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
                 if (simulation != launcher::Simulation::none) {
@@ -143,7 +146,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
                                                                    nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
                     model.await_steam_session();
                 } else {
-                    MessageBoxW(frame.window, L"No se pudo abrir Steam. Abre el cliente manualmente y vuelve a verificar la cuenta.",
+                    MessageBoxW(frame.window, tr(L"No se pudo abrir Steam. Abre el cliente manualmente y vuelve a verificar la cuenta.", L"Could not open Steam. Open it manually and verify your account again."),
                                 L"Project Solstice", MB_OK | MB_ICONWARNING);
                 }
             }
@@ -160,7 +163,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         if (actions.chooseFolder) {
             const std::filesystem::path chosen = launcher::pick_folder(frame.window);
             if (!chosen.empty() && !model.set_game_root(chosen)) {
-                MessageBoxW(frame.window, L"Esa carpeta no tiene destiny2.exe. Elige la carpeta del juego.",
+                MessageBoxW(frame.window, tr(L"Esa carpeta no tiene destiny2.exe. Elige la carpeta del juego.", L"That folder does not contain destiny2.exe. Choose the game folder."),
                             L"Project Solstice", MB_OK | MB_ICONWARNING);
             }
         }

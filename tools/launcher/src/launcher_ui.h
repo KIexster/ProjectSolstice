@@ -21,6 +21,7 @@ struct Assets final {
     ImFont* strong{};
     ImTextureID logo{};
     ImTextureID avatar{};
+    bool capture{};
 };
 
 /** Applies the Project Solstice colours (Sunrise's gold-on-navy theme) at the given DPI scale. */
@@ -46,12 +47,16 @@ struct Actions final {
     std::string modToggle;
     bool modEnable{};
     bool hideModWarning{};
+    bool restoreModWarning{};
     std::string modRemove;
     bool modInstallZip{};
     bool modInstallFolder{};
     bool openMods{};
     bool refreshMods{};
 };
+
+/** Setup defers saving the choice until installation succeeds. */
+void interface_language_combo(float width, bool persist);
 
 /** A combo box listing the game's languages; returns the picked index or -1. */
 [[nodiscard]] int language_combo(const char* id, const std::string& token, float width);
@@ -77,7 +82,7 @@ void error_text(const char* text);
 /** The y where the status line above the foot buttons starts. */
 [[nodiscard]] float foot_y(float buttonHeight, float scale);
 
-/** Opens a page: 0 Play, 1 Expansions, 2 Installation, 3 Mods (for --tab). */
+/** Opens a page: 0 Play, 1 Expansions, 2 Installation, 3 Mods, 4 Settings, 5 News (for --tab). */
 void set_page(int page);
 
 /** Draws the whole launcher window for one frame. */

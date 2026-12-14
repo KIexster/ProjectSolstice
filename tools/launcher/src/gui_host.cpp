@@ -309,6 +309,7 @@ int run(HINSTANCE instance, int show, const Options& options, const std::functio
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     ui::Assets assets{};
+    assets.capture = !options.screenshot.empty();
     assets.body = add_font(L"segoeui.ttf", kBodySize * scale);
     assets.title = add_font(L"segoeuib.ttf", kTitleSize * scale);
     assets.button = add_font(L"segoeuib.ttf", kButtonSize * scale);
