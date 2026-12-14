@@ -108,7 +108,7 @@ Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale
     if (ui::begin_card("contents", 184.0F * scale, scale)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10.0F * scale, 5.0F * scale});
         ui::card_title(tr("SE INSTALARÁ", "INSTALLATION"));
-        ImGui::Text(tr("Project Solstice %s y su launcher", "Project Solstice %s and its launcher"), state.packageRelease.c_str());
+        ImGui::TextUnformatted("Solstice " SETUP_SOLSTICE_VERSION "  ·  Launcher " SETUP_LAUNCHER_VERSION);
         if (state.phase == setup::Phase::done) {
             ImGui::TextDisabled(tr("Instalado correctamente en esta carpeta.", "Installed successfully in this folder."));
         } else if (state.installedRelease.empty()) {

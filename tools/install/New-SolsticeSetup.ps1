@@ -13,7 +13,8 @@ Also writes <setup>.sha256, which the launcher's updates require. Nothing is upl
 param(
     [Parameter(Mandatory)] [ValidatePattern('^[0-9]+(\.[0-9]+){1,3}$')] [string] $Release,
     [string] $BuildRoot = 'F:\Compilaciones\ProjectSolstice',
-    [string] $MSBuild = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe'
+    [string] $MSBuild = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe',
+    [string] $DllPath
 )
 
 Set-StrictMode -Version Latest
@@ -30,15 +31,19 @@ $launcherBin = Join-Path $BuildRoot 'launcher\bin'
 Invoke-Build 'SolsticeLauncher.vcxproj' $launcherBin (Join-Path $BuildRoot 'launcher\obj\SolsticeLauncher')
 Invoke-Build 'SolsticeCheck.vcxproj' $launcherBin (Join-Path $BuildRoot 'launcher\obj\SolsticeCheck')
 
+if (-not $DllPath) { $DllPath = Join-Path $BuildRoot 'build\x64\Release\steam_api64.dll' }
 $releases = Join-Path $BuildRoot 'releases'
-& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -LauncherDirectory $launcherBin -OutputDirectory $releases | Out-Null
+& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -DllPath $DllPath -LauncherDirectory $launcherBin -OutputDirectory $releases | Out-Null
 $zip = Join-Path $releases "ProjectSolstice-$Release.zip"
 if (-not (Test-Path -LiteralPath $zip)) { throw "Release ZIP missing: $zip" }
 
+$package = Get-Content -Raw -LiteralPath (Join-Path $releases "ProjectSolstice-$Release\release.json") | ConvertFrom-Json
 $generated = Join-Path $BuildRoot 'setup\generated'
 [IO.Directory]::CreateDirectory($generated) | Out-Null
 Set-Content -LiteralPath (Join-Path $generated 'setup_release.h') -Encoding ascii -Value @(
-    '#pragma once', "#define SOLSTICE_SETUP_RELEASE `"$Release`"")
+    '#pragma once', "#define SOLSTICE_SETUP_RELEASE `"$Release`"",
+    "#define SETUP_SOLSTICE_VERSION `"$($package.solsticeVersion)`"",
+    "#define SETUP_LAUNCHER_VERSION `"$($package.launcherVersion)`"")
 Set-Content -LiteralPath (Join-Path $generated 'setup_release.rc2') -Encoding ascii -Value @(
     "IDR_SETUP_RELEASE RCDATA `"$($zip.Replace('\', '\\'))`"")
 

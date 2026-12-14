@@ -47,6 +47,8 @@ struct Snapshot final {
     bool gameRunning{};
     /** Release recorded in <game>\.solstice\release.json, empty when Project Solstice is not installed. */
     std::string installedRelease;
+    /** Runtime identity from the receipt. Older installations only have the package number. */
+    std::string solsticeVersion;
     CheckPhase phase{CheckPhase::idle};
     Failure failure{Failure::none};
     OwnershipReport report;

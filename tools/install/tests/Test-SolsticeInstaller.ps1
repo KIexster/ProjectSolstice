@@ -14,7 +14,8 @@ param(
     [Parameter(Mandatory)] [string] $GameExe,
     [Parameter(Mandatory)] [string] $PreviousDll,
     [string] $DllPath = 'F:\Compilaciones\ProjectSolstice\build\x64\Release\steam_api64.dll',
-    [string] $WorkDirectory = 'F:\Compilaciones\ProjectSolstice\installer-test'
+    [string] $WorkDirectory = 'F:\Compilaciones\ProjectSolstice\installer-test',
+    [string] $LauncherDirectory = 'F:\Compilaciones\ProjectSolstice\launcher\bin'
 )
 $ErrorActionPreference = 'Stop'
 $failures = 0
@@ -34,7 +35,7 @@ $binDll = Join-Path $game 'bin\x64\steam_api64.dll'
 $rootDll = Join-Path $game 'steam_api64.dll'
 $prevBin = Hash $binDll; $prevRoot = Hash $rootDll; $solstice = Hash $DllPath
 
-& (Join-Path $PSScriptRoot '..\New-SolsticeRelease.ps1') -Release 0.0.1 -DllPath $DllPath -OutputDirectory (Join-Path $WorkDirectory 'rel') | Out-Null
+& (Join-Path $PSScriptRoot '..\New-SolsticeRelease.ps1') -Release 0.0.1 -DllPath $DllPath -LauncherDirectory $LauncherDirectory -OutputDirectory (Join-Path $WorkDirectory 'rel') | Out-Null
 $extract = Join-Path $WorkDirectory 'extract'
 Expand-Archive -LiteralPath (Join-Path $WorkDirectory 'rel\ProjectSolstice-0.0.1.zip') -DestinationPath $extract
 $installer = Join-Path $extract 'Install-Solstice.ps1'
@@ -51,6 +52,12 @@ Check 'install keeps bin\x64\Sunrise' ((Get-Content -LiteralPath (Join-Path $gam
 Check 'install writes the receipt' (Test-Path -LiteralPath (Join-Path $game '.solstice\release.json'))
 $launcher = Join-Path $game '.solstice\launcher\SolsticeLauncher.exe'
 Check 'install places the launcher' (Test-Path -LiteralPath $launcher)
+$receipt = Get-Content -Raw -LiteralPath (Join-Path $game '.solstice\release.json') | ConvertFrom-Json
+Check 'package release stays numeric' ($receipt.release -eq '0.0.1')
+Check 'launcher version matches executable' ($receipt.launcherVersion -match '^\d+\.\d+\.\d+$' -and
+    $receipt.launcherVersion -eq (Get-Item $launcher).VersionInfo.ProductVersion)
+Check 'Solstice version matches the DLL including Git revision' ($receipt.solsticeVersion -cmatch '^\d+\.\d+\.\d+-[0-9a-f]{7,40}$' -and
+    $receipt.solsticeVersion -ceq (Get-Item $binDll).VersionInfo.ProductVersion)
 $r = Run @('-Restore');     Check 'restore returns the previous files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
 $r = Run @();               $r = Run @('-Update'); Check 'update over an installation' ($r.Code -eq 0 -and (Hash $binDll) -eq $solstice)
 $r = Run @('-Uninstall');   Check 'uninstall returns the original files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)

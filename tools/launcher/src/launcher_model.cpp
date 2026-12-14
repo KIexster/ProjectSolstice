@@ -48,7 +48,7 @@ namespace {
 }
 
 /** The "release" field of the installer's receipt; the receipt is the installer's own JSON, so a pattern suffices. */
-[[nodiscard]] std::string installed_release(const std::filesystem::path& gameRoot) {
+[[nodiscard]] std::string installed_release(const std::filesystem::path& gameRoot, std::string* runtime = nullptr) {
     std::ifstream file(gameRoot / L".solstice" / L"release.json", std::ios::binary);
     if (!file) {
         return {};
@@ -58,7 +58,15 @@ namespace {
     static const std::regex kRelease(R"re("release"\s*:\s*"([0-9]+(\.[0-9]+){1,3})")re");
     std::smatch match;
     const std::string content = text.str();
-    return std::regex_search(content, match, kRelease) ? match[1].str() : std::string{};
+    if (!std::regex_search(content, match, kRelease)) {
+        return {};
+    }
+    const std::string release = match[1].str();
+    if (runtime) {
+        static const std::regex kRuntime(R"re("solsticeVersion"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+-[a-f0-9]{7,40})")re");
+        *runtime = std::regex_search(content, match, kRuntime) ? match[1].str() : release;
+    }
+    return release;
 }
 
 /** The fixed results shown for --simulate. */
@@ -583,13 +591,15 @@ void Model::refresh_game() {
     }
     std::error_code error;
     const bool found = !root.empty() && std::filesystem::exists(root / L"destiny2.exe", error);
-    std::string release = found ? installed_release(root) : std::string{};
+    std::string runtime;
+    std::string release = found ? installed_release(root, &runtime) : std::string{};
     const bool running = game_running();
     std::string language = found ? read_game_language(root) : std::string("english");
     const std::scoped_lock lock(m_lock);
     m_state.language = std::move(language);
     m_state.gameFound = found;
     m_state.installedRelease = std::move(release);
+    m_state.solsticeVersion = std::move(runtime);
     m_state.gameRunning = running;
 }
 

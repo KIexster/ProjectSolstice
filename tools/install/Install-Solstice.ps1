@@ -359,6 +359,7 @@ function Invoke-SolsticeInstall {
         }
         Write-Json (Join-SafePath $stage '.solstice/release.json') ([ordered]@{
             schema = 1; product = 'Project Solstice'; release = $release.release
+            solsticeVersion = $release.solsticeVersion; launcherVersion = $release.launcherVersion
             installedUtc = [DateTime]::UtcNow.ToString('o'); backup = $transaction; files = $release.files
         })
         $operations = @($script:Targets | ForEach-Object {

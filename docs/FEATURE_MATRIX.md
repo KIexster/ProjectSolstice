@@ -1,5 +1,9 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Versiones independientes · En desarrollo
+
+Launcher 1.0.0 y Solstice 0.2.8 con revisión de Git. El paquete de distribución sigue teniendo su propia versión numérica. Ver [procedimiento de compilación](../tools/launcher/README.md#component-versions).
+
 ## Revisión de 0.2.8 · 14-12-2026
 
 | Flujo | Evidencia disponible | Validación pendiente |

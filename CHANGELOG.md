@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Launcher 1.0.0 y Solstice 0.2.8 tienen versiones independientes. La DLL incluye la revisión corta de Git. Inicio, Ajustes y el instalador muestran ambas versiones. El actualizador conserva la numeración del paquete.
+
 - [Auditoría técnica de 0.2.8](docs/AUDIT_0_2_8.md) y [roadmap de 0.2.9 y 0.3.0](docs/ROADMAP_0_2_9_0_3_0.md) con pruebas de Nueva Luz, Guerra Roja, instalación y mods. Sin cambios de ejecución.
 - Guerra Roja y Nueva Luz: un final confirmado ya no se pierde si llega después de volver a órbita o junto a otro final (cola de confirmaciones). Si no se puede guardar el progreso, se reintenta cada segundo y no se lanza nada hasta guardarlo. Corrige A2 y la parte de guardado de A3 de la [auditoría](docs/AUDIT_0_2_8.md).
 
