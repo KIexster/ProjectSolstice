@@ -52,9 +52,21 @@ update at once and passes the arguments, such as `--test`, to the setup).
 
 The game language is `steam.language` in `bin\x64\Sunrise\settings.json`, which Sunrise answers to the game's
 GetCurrentGameLanguage. The setup offers it (first guess: the existing setting, else the Windows locale) and writes it
-after installing; the launcher changes it on the Play and Installation tabs while the game is closed.
+after installing; the launcher changes it on the Home and Installation pages while the game is closed.
+
+## Navigation
+
+The launcher uses a 1120 × 680 layout scaled to the desktop work area. An animated blue and gold dot pattern frames the Solstice emblem. The sidebar opens Home, Expansions,
+Mods and Installation. The account menu and game folder picker stay available across pages.
+The sidebar and account menu use the signed-in Steam avatar when available, otherwise the initial.
+Avatar pixels stay in memory and refresh with the Steam check.
+The profile menu opens Steam for sign-in, account switching or sign-out. Complete the action in Steam,
+then select Verify in Solstice to reload the account and expansion ownership before playing. The Home action
+offers folder selection, a Steam retry or expansion details when those steps are needed before Play.
 
 ## Mods
+
+The search box filters the selected category by name, author or mod ID. Press Escape while editing to clear it.
 
 The Mods tab manages `bin\x64\Sunrise\mods`. Sunrise loads every folder there with a `mod.json` whose name does not
 start with a dot, so the launcher disables a mod by moving it to `mods\.disabled` and removes one by moving it to

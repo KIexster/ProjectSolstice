@@ -16,6 +16,7 @@ namespace solstice::launcher {
 /** Where the ownership check stands. */
 enum class CheckPhase : std::uint8_t {
     idle,
+    awaitingSteam,
     running,
     done,
     failed,
@@ -81,6 +82,8 @@ public:
 
     /** Starts a fresh ownership check unless one is running. */
     void start_check();
+    /** Forget local account data while the user manages the session in Steam. */
+    void await_steam_session();
     /** Re-reads the installed release and whether the game is running. */
     void refresh_game();
     [[nodiscard]] Snapshot snapshot() const;

@@ -20,6 +20,7 @@ struct Assets final {
     /** Semibold face for row headings. */
     ImFont* strong{};
     ImTextureID logo{};
+    ImTextureID avatar{};
 };
 
 /** Applies the Project Solstice colours (Sunrise's gold-on-navy theme) at the given DPI scale. */
@@ -29,6 +30,8 @@ void apply_theme(float scale);
 struct Actions final {
     bool play{};
     bool retry{};
+    bool steamLogin{};
+    bool steamLogout{};
     bool chooseFolder{};
     bool minimize{};
     bool close{};

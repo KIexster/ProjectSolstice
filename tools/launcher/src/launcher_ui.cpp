@@ -16,7 +16,7 @@ namespace {
 
 // Sunrise's theme (Sunrise/src/core/ui/theme/sunrise_ui_theme.cpp), so the launcher matches the in-game overlay.
 constexpr ImVec4 kText{0.96F, 0.94F, 0.89F, 1.0F};
-constexpr ImVec4 kMutedText{0.56F, 0.56F, 0.64F, 1.0F};
+constexpr ImVec4 kMutedText{0.68F, 0.72F, 0.79F, 1.0F};
 constexpr ImVec4 kWindow{0.035F, 0.040F, 0.075F, 1.0F};
 constexpr ImVec4 kPanel{0.052F, 0.058F, 0.100F, 1.0F};
 constexpr ImVec4 kControl{0.090F, 0.098F, 0.160F, 1.0F};
@@ -98,7 +98,7 @@ namespace {
 /** Why Play is disabled, in one line; empty when it is enabled. */
 [[nodiscard]] std::string blocked_reason(const Snapshot& state) {
     if (!state.gameFound) {
-        return "No se encontró Destiny 2: pulsa Elegir carpeta y selecciona la que tiene destiny2.exe.";
+        return "Selecciona la carpeta que contiene destiny2.exe.";
     }
     if (state.gameRunning) {
         return "Destiny 2 ya está abierto.";
@@ -106,11 +106,14 @@ namespace {
     if (state.phase == CheckPhase::running || state.phase == CheckPhase::idle) {
         return "Comprobando tu cuenta con Steam…";
     }
+    if (state.phase == CheckPhase::awaitingSteam) {
+        return "Cuando hayas iniciado sesión en Steam, pulsa Verificar.";
+    }
     if (state.phase == CheckPhase::failed) {
         return "No se pudo comprobar tu cuenta: abre Steam y pulsa Reintentar.";
     }
     if (!state.report.meets_requirements()) {
-        return "Te faltan expansiones: cómpralas en Steam y pulsa Reintentar.";
+        return "Revisa las expansiones necesarias para jugar.";
     }
     if (state.installedRelease.empty()) {
         return "Project Solstice no está instalado en esta carpeta.";
@@ -235,17 +238,17 @@ float foot_y(float buttonHeight, float scale) { return ImGui::GetWindowHeight() 
 
 namespace {
 
-// The launcher page: a frameless window with its own title bar, tabs, an account menu, a hero title over an animated
-// halftone field (navy with a warm gold sun), status tags and a footer bar with Play.
-
+// Launcher navigation and project status.
 enum class Tab { play, expansions, install, mods };
+ImGuiTextFilter g_search;
 int g_modFilter = 0; // 0 all, 1 weapons, 2 maps, 3 other
 std::string g_confirmRemove;
 Tab g_tab = Tab::play;
 
-constexpr float kMargin = 16.0F;
+
+constexpr float kRail = 204.0F;
 constexpr float kTitleBar = 40.0F;
-constexpr float kTabRow = 48.0F;
+
 
 [[nodiscard]] ImVec4 with_alpha(ImVec4 value, float alpha) {
     value.w = alpha;
@@ -278,48 +281,49 @@ void tracked_text(ImDrawList* list, ImFont* font, float size, ImVec2 at, ImU32 t
     return width - tracking;
 }
 
-/** The moving halftone field behind everything: dots grow where the navy clouds and the gold sun are brightest. */
-void draw_halftone(ImDrawList* list, ImVec2 origin, ImVec2 size, float scale, float time) {
-    const float step = 6.0F * scale;
-    struct Blob {
-        float x, y, radius, strength;
-        bool warm;
-    };
-    const Blob blobs[] = {
-        {0.80F + 0.05F * std::sin(time * 0.11F), 0.08F + 0.06F * std::cos(time * 0.09F), 0.40F, 0.80F, false},
-        {0.16F + 0.06F * std::cos(time * 0.07F), 0.98F + 0.04F * std::sin(time * 0.13F), 0.36F, 0.70F, false},
-        {0.58F + 0.08F * std::sin(time * 0.05F), 0.55F + 0.05F * std::sin(time * 0.08F), 0.30F, 0.40F, false},
-        {0.64F + 0.05F * std::sin(time * 0.06F), 0.38F + 0.04F * std::cos(time * 0.10F), 0.22F, 0.95F, true},
-    };
-    const ImVec4 cool{0.13F, 0.20F, 0.62F, 1.0F};
-    const ImVec4 warm{0.89F, 0.66F, 0.30F, 1.0F};
-    for (float y = origin.y + step * 0.5F; y < origin.y + size.y; y += step) {
-        const float v = (y - origin.y) / size.y;
-        // Every other row is offset half a cell: the classic halftone screen.
-        const float shift = std::fmod((y - origin.y) / step, 2.0F) < 1.0F ? 0.0F : step * 0.5F;
-        for (float x = origin.x + step * 0.5F + shift; x < origin.x + size.x; x += step) {
-            const float u = (x - origin.x) / size.x;
-            float coolLevel = 0.0F;
-            float warmLevel = 0.0F;
-            for (const Blob& blob : blobs) {
-                const float dx = (u - blob.x) * 1.6F;
-                const float dy = v - blob.y;
-                const float level = blob.strength * std::exp(-(dx * dx + dy * dy) / (blob.radius * blob.radius));
-                (blob.warm ? warmLevel : coolLevel) += level;
-            }
-            // A slow ripple keeps the field alive between the blobs.
-            const float ripple = 0.08F * std::sin(u * 9.0F + time * 0.4F) * std::cos(v * 7.0F - time * 0.3F);
-            const float level = std::clamp(coolLevel + warmLevel + ripple, 0.0F, 1.0F);
-            const float half = std::sqrt(level) * step * 0.36F;
-            if (level < 0.12F) {
+void draw_backdrop(ImVec2 panel, ImVec2 end, float scale) {
+    auto* list = ImGui::GetBackgroundDrawList();
+    list->AddRectFilled(panel, end, IM_COL32(5, 8, 16, 255));
+    list->PushClipRect(panel, end);
+    const float time = static_cast<float>(ImGui::GetTime());
+    const float drift = 34 * std::sin(time * 0.24F);
+    const float width = (end.x - panel.x) / scale;
+    const float height = (end.y - panel.y) / scale;
+    // Stagger the two layers of dots. Keep the centre clear for the title and mark.
+    for (int row = 0; row * 6 < height; ++row) {
+        const float y = row * 6.0F;
+        const float wave = 46 * std::sin(y * 0.014F + time * 0.19F);
+        for (int col = 0; col * 6 < width; ++col) {
+            const float x = col * 6.0F;
+            const float u = x + wave;
+            const float v = y + 40 * std::sin(x * 0.011F - time * 0.22F);
+            const auto glow = [u, v](float cx, float cy, float rx, float ry) {
+                const float dx = (u - cx) / rx;
+                const float dy = (v - cy) / ry;
+                const float intensity = std::max(0.0F, 1 - dx * dx - dy * dy);
+                return intensity * intensity;
+            };
+            const float gold = glow(100 + drift, -40, 470, 280) + glow(width, 475 + drift, 375, 310);
+            const float blue = glow(width - 95, 45 + drift, 480, 390) + glow(120, 530 - drift, 430, 250);
+            const float power = gold + blue;
+            if (power < 0.035F) {
                 continue;
             }
-            const float mix = std::clamp(warmLevel / std::max(coolLevel + warmLevel, 0.001F) * 2.4F - 0.7F, 0.0F, 1.0F);
-            const ImVec4 tint{cool.x + (warm.x - cool.x) * mix, cool.y + (warm.y - cool.y) * mix,
-                              cool.z + (warm.z - cool.z) * mix, 0.16F + 0.62F * level};
-            list->AddRectFilled({x - half, y - half}, {x + half, y + half}, colour(tint));
+            const float dx = (x - width * 0.742F) / 267;
+            const float dy = (y - 273) / 266;
+            const float fade = std::clamp(dx * dx + dy * dy - 0.22F, 0.0F, 1.0F);
+            const auto tint = IM_COL32(157 * gold + 29 * blue, 116 * gold + 52 * blue,
+                                       58 * gold + 96 * blue, 164 * fade);
+            const ImVec2 p{panel.x + x * scale, panel.y + y * scale};
+            const float dot = (1.6F + 2.4F * power) * scale;
+            list->AddRectFilled(p, {p.x + dot, p.y + dot}, tint);
+            if (power > 0.34F) {
+                const float offset = 3 * scale;
+                list->AddRectFilled({p.x + offset, p.y + offset}, {p.x + offset + dot, p.y + offset + dot}, tint);
+            }
         }
     }
+    list->PopClipRect();
 }
 
 /** A small icon drawn from lines, so no icon font is needed. */
@@ -396,6 +400,19 @@ bool flat_button(const char* id, ImVec2 at, ImVec2 size, bool selected, float ro
     return pressed;
 }
 
+void corners(ImDrawList* list, ImVec2 at, ImVec2 end, ImU32 edge, float scale) {
+    const float arm = 7.0F * scale;
+    const float line = 1.5F * scale;
+    list->AddLine(at, {at.x + arm, at.y}, edge, line);
+    list->AddLine(at, {at.x, at.y + arm}, edge, line);
+    list->AddLine({end.x, at.y}, {end.x - arm, at.y}, edge, line);
+    list->AddLine({end.x, at.y}, {end.x, at.y + arm}, edge, line);
+    list->AddLine({at.x, end.y}, {at.x + arm, end.y}, edge, line);
+    list->AddLine({at.x, end.y}, {at.x, end.y - arm}, edge, line);
+    list->AddLine(end, {end.x - arm, end.y}, edge, line);
+    list->AddLine(end, {end.x, end.y - arm}, edge, line);
+}
+
 /** A dark button framed by four gold corner brackets. */
 bool bracket_button(const char* label, ImVec2 at, const Assets& assets, float scale, bool enabled = true) {
     ImFont* font = assets.caption;
@@ -412,16 +429,7 @@ bool bracket_button(const char* label, ImVec2 at, const Assets& assets, float sc
     const ImVec2 end{at.x + box.x, at.y + box.y};
     list->AddRectFilled(at, end, colour(hovered ? kControlHovered : with_alpha(kControl, 0.9F)));
     const ImU32 edge = colour(enabled ? kAccent : kMutedText);
-    const float arm = 7.0F * scale;
-    const float line = 1.5F * scale;
-    list->AddLine(at, {at.x + arm, at.y}, edge, line);
-    list->AddLine(at, {at.x, at.y + arm}, edge, line);
-    list->AddLine({end.x, at.y}, {end.x - arm, at.y}, edge, line);
-    list->AddLine({end.x, at.y}, {end.x, at.y + arm}, edge, line);
-    list->AddLine({at.x, end.y}, {at.x + arm, end.y}, edge, line);
-    list->AddLine({at.x, end.y}, {at.x, end.y - arm}, edge, line);
-    list->AddLine(end, {end.x - arm, end.y}, edge, line);
-    list->AddLine(end, {end.x, end.y - arm}, edge, line);
+    corners(list, at, end, edge, scale);
     tracked_text(list, font, size, {at.x + (box.x - text.x) * 0.5F, at.y + (box.y - size) * 0.5F},
                  colour(enabled ? kAccentHovered : kMutedText), label, tracking);
     return pressed;
@@ -430,6 +438,7 @@ bool bracket_button(const char* label, ImVec2 at, const Assets& assets, float sc
 [[nodiscard]] float bracket_width(const char* label, const Assets& assets, float scale) {
     return tracked_width(assets.caption, assets.caption->LegacySize, label, 1.2F * scale) + 30.0F * scale;
 }
+
 
 /** A rounded tag with a coloured dot. */
 float tag(ImDrawList* list, ImVec2 at, const char* text, ImVec4 dot, const Assets& assets, float scale) {
@@ -456,6 +465,12 @@ constexpr ImVec4 kWarn{0.95F, 0.72F, 0.30F, 1.0F};
 }
 
 void avatar(ImDrawList* list, ImVec2 centre, float radius, const std::string& name, const Assets& assets) {
+    if (assets.avatar != ImTextureID{}) {
+        list->AddImageRounded(ImTextureRef(assets.avatar), {centre.x - radius, centre.y - radius},
+                              {centre.x + radius, centre.y + radius}, {0, 0}, {1, 1}, IM_COL32_WHITE, radius);
+        list->AddCircle(centre, radius, colour(kAccentHovered), 0, 1.0F);
+        return;
+    }
     list->AddCircleFilled(centre, radius, colour(kAccent));
     list->AddCircle(centre, radius, colour(kAccentHovered), 0, 1.0F);
     const std::string letter = initial_of(name);
@@ -489,7 +504,7 @@ bool info_row(const char* id, const char* heading, const std::string& detail, Im
     return pressed;
 }
 
-/** The account menu that opens from the pill at the top right. */
+/** The account menu that opens from the sidebar profile. */
 void account_menu(const Snapshot& state, const Assets& assets, float scale, Actions& actions) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.0F * scale, 14.0F * scale});
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 8.0F * scale);
@@ -502,10 +517,10 @@ void account_menu(const Snapshot& state, const Assets& assets, float scale, Acti
         const ImVec2 at = ImGui::GetCursorScreenPos();
         avatar(list, {at.x + 20.0F * scale, at.y + 20.0F * scale}, 20.0F * scale, name, assets);
         list->AddText(assets.strong, assets.strong->LegacySize, {at.x + 52.0F * scale, at.y + 2.0F * scale}, colour(kText), name.c_str());
-        const std::string sub = known ? "SteamID …" + state.report.steamIdTail : std::string("Abre Steam y reintenta");
+        const std::string sub = known ? "SteamID …" + state.report.steamIdTail : std::string("Abre Steam y verifica tu cuenta");
         list->AddText(assets.body, assets.body->LegacySize * 0.82F, {at.x + 52.0F * scale, at.y + 24.0F * scale},
                       colour(kMutedText), sub.c_str());
-        ImGui::Dummy({240.0F * scale, 48.0F * scale});
+        ImGui::Dummy({286.0F * scale, 48.0F * scale});
         ImGui::Separator();
         std::size_t owned = 0;
         for (const bool met : state.report.requirements) {
@@ -521,8 +536,23 @@ void account_menu(const Snapshot& state, const Assets& assets, float scale, Acti
         if (ImGui::Selectable("Cambiar carpeta del juego", false, 0, {0.0F, 24.0F * scale})) {
             actions.chooseFolder = true;
         }
+        ImGui::Separator();
         ImGui::BeginDisabled(state.phase == CheckPhase::running);
-        if (ImGui::Selectable("Volver a comprobar con Steam", false, 0, {0.0F, 24.0F * scale})) {
+        ImGui::BeginDisabled(state.gameRunning);
+        if (ImGui::Selectable(known ? "Cambiar de cuenta en Steam…" : "Iniciar sesión en Steam…",
+                              false, 0, {0.0F, 24.0F * scale})) {
+            actions.steamLogin = true;
+        }
+        ImGui::BeginDisabled(!known);
+        if (ImGui::Selectable("Cerrar sesión en Steam…", false, 0, {0.0F, 24.0F * scale})) {
+            actions.steamLogout = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (state.gameRunning) {
+            ImGui::TextDisabled("Cierra el juego para cambiar de cuenta.");
+        }
+        if (ImGui::Selectable("Verificar cuenta de Steam", false, 0, {0.0F, 24.0F * scale})) {
             actions.retry = true;
         }
         ImGui::EndDisabled();
@@ -532,18 +562,8 @@ void account_menu(const Snapshot& state, const Assets& assets, float scale, Acti
     ImGui::PopStyleVar(3);
 }
 
-void draw_title_bar(const Assets& assets, float scale, ImVec2 origin, float width, Actions& actions) {
+void draw_title_bar(float scale, ImVec2 origin, float width, Actions& actions) {
     ImDrawList* list = ImGui::GetWindowDrawList();
-    const float logo = 20.0F * scale;
-    if (assets.logo != ImTextureID{}) {
-        list->AddImage(ImTextureRef(assets.logo), {origin.x + kMargin * scale, origin.y + 10.0F * scale},
-                       {origin.x + kMargin * scale + logo, origin.y + 10.0F * scale + logo});
-    }
-    const float textX = origin.x + kMargin * scale + logo + 8.0F * scale;
-    list->AddText(assets.strong, assets.strong->LegacySize * 0.9F, {textX, origin.y + 11.0F * scale}, colour(kText), "Solstice");
-    const float nameWidth = assets.strong->CalcTextSizeA(assets.strong->LegacySize * 0.9F, FLT_MAX, 0.0F, "Solstice").x;
-    list->AddText(assets.body, assets.body->LegacySize * 0.78F, {textX + nameWidth + 8.0F * scale, origin.y + 13.5F * scale},
-                  colour(kMutedText), "launcher");
     const ImVec2 button{44.0F * scale, kTitleBar * scale};
     const float closeX = origin.x + width - button.x;
     if (flat_button("##close", {closeX, origin.y}, button, false, 0.0F, {0.70F, 0.20F, 0.18F, 1.0F})) {
@@ -563,153 +583,126 @@ void draw_title_bar(const Assets& assets, float scale, ImVec2 origin, float widt
     }
 }
 
-void draw_tabs(const Snapshot& state, const Assets& assets, float scale, ImVec2 origin, float width, Actions& actions) {
-    ImDrawList* list = ImGui::GetWindowDrawList();
-    struct TabInfo {
-        Tab tab;
-        Icon icon;
-        const char* label;
-        const char* id;
-    };
-    const TabInfo tabs[] = {{Tab::play, Icon::play, "Jugar", "##tab-play"},
-                            {Tab::expansions, Icon::box, "Expansiones", "##tab-exp"},
-                            {Tab::install, Icon::list, "Instalación", "##tab-install"},
-                            {Tab::mods, Icon::grid, "Mods", "##tab-mods"}};
-    const float height = 36.0F * scale;
-    const float pad = 4.0F * scale;
-    float x = origin.x + kMargin * scale + pad;
-    const float y = origin.y + 4.0F * scale;
-    float groupWidth = pad;
-    for (const TabInfo& info : tabs) {
-        groupWidth += assets.body->CalcTextSizeA(assets.body->LegacySize, FLT_MAX, 0.0F, info.label).x + 46.0F * scale + pad;
+void sidebar(const Snapshot& state, const Assets& assets, float scale, ImVec2 origin, float height, Actions& actions) {
+    auto* list = ImGui::GetWindowDrawList();
+    const float width = kRail * scale;
+    const float x = origin.x;
+    const float bottom = origin.y + height;
+    list->AddRectFilled(origin, {x + width, bottom}, IM_COL32(9, 15, 23, 255));
+    list->AddLine({x + width, origin.y}, {x + width, bottom}, IM_COL32(235, 209, 149, 42));
+    if (assets.logo != ImTextureID{}) {
+        list->AddImage(ImTextureRef(assets.logo), {x + 64 * scale, origin.y + 44 * scale},
+                       {x + 140 * scale, origin.y + 120 * scale});
     }
-    list->AddRectFilled({x - pad, y - pad}, {x - pad + groupWidth, y + height + pad}, colour(with_alpha(kPanel, 0.85F)), 8.0F * scale);
-    list->AddRect({x - pad, y - pad}, {x - pad + groupWidth, y + height + pad}, colour(kBorder), 8.0F * scale, 0, 1.0F * scale);
-    for (const TabInfo& info : tabs) {
-        const float labelWidth = assets.body->CalcTextSizeA(assets.body->LegacySize, FLT_MAX, 0.0F, info.label).x;
-        const ImVec2 size{labelWidth + 46.0F * scale, height};
-        const bool selected = g_tab == info.tab;
-        if (flat_button(info.id, {x, y}, size, selected, 6.0F * scale)) {
-            g_tab = info.tab;
+    const float wordmark = tracked_width(assets.strong, 14 * scale, "SOLSTICE", 5 * scale);
+    tracked_text(list, assets.strong, 14 * scale, {x + (width - wordmark) * 0.5F, origin.y + 132 * scale},
+                 colour(kText), "SOLSTICE", 5 * scale);
+    struct Link { Tab tab; Icon icon; const char* title; };
+    constexpr Link links[] = {{Tab::play, Icon::play, "Inicio"}, {Tab::expansions, Icon::box, "Expansiones"},
+                              {Tab::mods, Icon::grid, "Mods"}, {Tab::install, Icon::list, "Instalación"}};
+    float y = origin.y + 207 * scale;
+    for (const auto& link : links) {
+        if (flat_button(link.title, {x + 12 * scale, y}, {width - 24 * scale, 48 * scale}, false, 3 * scale)) {
+            g_tab = link.tab;
+            g_confirmRemove.clear();
         }
-        const ImU32 tint = colour(selected ? kText : kMutedText);
-        draw_icon(list, info.icon, {x + 18.0F * scale, y + height * 0.5F}, 12.0F * scale, selected ? colour(kAccent) : tint, scale);
-        list->AddText(assets.body, assets.body->LegacySize, {x + 32.0F * scale, y + (height - assets.body->LegacySize) * 0.5F},
-                      tint, info.label);
-        x += size.x + pad;
+        const bool selected = g_tab == link.tab;
+        const bool hover = ImGui::IsItemHovered();
+        if (hover) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        if (selected) {
+            const ImVec2 a{x + 12 * scale, y};
+            const ImVec2 b{x + width - 12 * scale, y + 48 * scale};
+            list->AddRectFilled(a, b, IM_COL32(226, 184, 107, 29));
+            corners(list, a, b, colour(kAccent), scale);
+        }
+        const auto tint = colour(selected ? kAccentHovered : hover ? kText : ImVec4{0.72F, 0.76F, 0.81F, 1});
+        draw_icon(list, link.icon, {x + 37 * scale, y + 24 * scale}, 15 * scale, tint, scale);
+        list->AddText(assets.strong, 17 * scale, {x + 59 * scale, y + 15 * scale}, tint, link.title);
+        if (link.tab == Tab::install && state.updatePhase == UpdatePhase::available) {
+            list->AddCircleFilled({x + width - 26 * scale, y + 24 * scale}, 4 * scale, colour(kAccent));
+        }
+        y += 55 * scale;
     }
-
-    // The account pill and the folder button on the right.
-    const bool known = state.phase == CheckPhase::done;
-    const std::string name = known ? state.report.personaName : std::string("Steam");
-    const float nameWidth = assets.body->CalcTextSizeA(assets.body->LegacySize, FLT_MAX, 0.0F, name.c_str()).x;
-    const ImVec2 pill{nameWidth + 74.0F * scale, height + pad * 2.0F};
-    const ImVec2 pillAt{origin.x + width - kMargin * scale - pill.x, y - pad};
-    list->AddRectFilled(pillAt, {pillAt.x + pill.x, pillAt.y + pill.y}, colour(with_alpha(kPanel, 0.85F)), 8.0F * scale);
-    list->AddRect(pillAt, {pillAt.x + pill.x, pillAt.y + pill.y}, colour(kBorder), 8.0F * scale, 0, 1.0F * scale);
-    if (flat_button("##account", pillAt, pill, false, 8.0F * scale)) {
-        ImGui::OpenPopup("account");
-    }
-    if (known) {
-        avatar(list, {pillAt.x + 22.0F * scale, pillAt.y + pill.y * 0.5F}, 13.0F * scale, name, assets);
-    } else {
-        draw_icon(list, Icon::user, {pillAt.x + 22.0F * scale, pillAt.y + pill.y * 0.5F}, 16.0F * scale, colour(kMutedText), scale);
-    }
-    list->AddText(assets.body, assets.body->LegacySize, {pillAt.x + 42.0F * scale, pillAt.y + (pill.y - assets.body->LegacySize) * 0.5F},
-                  colour(kText), name.c_str());
-    draw_icon(list, Icon::chevron, {pillAt.x + pill.x - 18.0F * scale, pillAt.y + pill.y * 0.5F}, 12.0F * scale, colour(kMutedText), scale);
-    ImGui::SetNextWindowPos({pillAt.x + pill.x, pillAt.y + pill.y + 6.0F * scale}, ImGuiCond_Always, {1.0F, 0.0F});
-    account_menu(state, assets, scale, actions);
-
-    const ImVec2 square{pill.y, pill.y};
-    const ImVec2 folderAt{pillAt.x - square.x - 8.0F * scale, pillAt.y};
-    list->AddRectFilled(folderAt, {folderAt.x + square.x, folderAt.y + square.y}, colour(with_alpha(kPanel, 0.85F)), 8.0F * scale);
-    list->AddRect(folderAt, {folderAt.x + square.x, folderAt.y + square.y}, colour(kBorder), 8.0F * scale, 0, 1.0F * scale);
-    if (flat_button("##folder", folderAt, square, false, 8.0F * scale)) {
+    const float left = x + 20 * scale;
+    if (flat_button("##folder", {x + 12 * scale, bottom - 140 * scale}, {width - 24 * scale, 40 * scale}, false, 3 * scale)) {
         actions.chooseFolder = true;
     }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Cambiar la carpeta del juego");
+    draw_icon(list, Icon::folder, {x + 35 * scale, bottom - 120 * scale}, 15 * scale, colour(kMutedText), scale);
+    list->AddText(assets.body, 15 * scale, {x + 52 * scale, bottom - 128 * scale}, colour(kMutedText), "Elegir carpeta");
+    list->AddLine({left, bottom - 89 * scale}, {x + width - 20 * scale, bottom - 89 * scale}, colour(kBorder));
+    const bool known = state.phase == CheckPhase::done;
+    const std::string name = known ? state.report.personaName : "Steam";
+    if (flat_button("##account", {x + 10 * scale, bottom - 77 * scale}, {width - 20 * scale, 64 * scale}, false, 4 * scale)) {
+        ImGui::OpenPopup("account");
     }
-    draw_icon(list, Icon::folder, {folderAt.x + square.x * 0.5F, folderAt.y + square.y * 0.5F}, 16.0F * scale, colour(kMutedText), scale);
+    avatar(list, {x + 38 * scale, bottom - 45 * scale}, 17 * scale, name, assets);
+    list->PushClipRect({left, bottom - 76 * scale}, {x + width - 36 * scale, bottom}, true);
+    list->AddText(assets.strong, 16 * scale, {x + 65 * scale, bottom - 64 * scale}, colour(kText), name.c_str());
+    list->AddText(assets.body, 13 * scale, {x + 65 * scale, bottom - 42 * scale}, colour(known ? kGood : kMutedText),
+                  known ? "Conectado" : "Ver cuenta");
+    list->PopClipRect();
+    draw_icon(list, Icon::chevron, {x + width - 24 * scale, bottom - 45 * scale}, 11 * scale, colour(kMutedText), scale);
+    ImGui::SetNextWindowPos({left, bottom - 80 * scale}, ImGuiCond_Always, {0, 1});
+    account_menu(state, assets, scale, actions);
 }
 
 void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 at, ImVec2 size, Actions& actions) {
-    ImDrawList* list = ImGui::GetWindowDrawList();
-    const bool known = state.phase == CheckPhase::done;
-    if (known) {
-        const char* welcome = "Bienvenido de nuevo,";
-        const float smallSize = assets.body->LegacySize * 0.86F;
-        const float welcomeWidth = assets.body->CalcTextSizeA(smallSize, FLT_MAX, 0.0F, welcome).x;
-        list->AddText(assets.body, smallSize, {at.x + size.x - 24.0F * scale - welcomeWidth, at.y + 20.0F * scale}, colour(kMutedText), welcome);
-        const float nameWidth = assets.strong->CalcTextSizeA(assets.strong->LegacySize, FLT_MAX, 0.0F, state.report.personaName.c_str()).x;
-        list->AddText(assets.strong, assets.strong->LegacySize, {at.x + size.x - 24.0F * scale - nameWidth, at.y + 40.0F * scale},
-                      colour(kText), state.report.personaName.c_str());
+    auto* list = ImGui::GetWindowDrawList();
+    if (assets.logo != ImTextureID{}) {
+        const ImVec2 centre{std::round(at.x + size.x * 0.742F), std::round(at.y + 273 * scale)};
+        for (int i = 1; i <= 32; ++i) {
+            list->AddCircleFilled(centre, (52 + i * 6.0F) * scale, IM_COL32(232, 140, 63, 2), 96);
+        }
+        const float half = 172 * scale;
+        list->AddImage(ImTextureRef(assets.logo), {centre.x - half, centre.y - half},
+                       {centre.x + half, centre.y + half});
     }
+    const float left = at.x + 52 * scale;
+    const float top = at.y + 190 * scale;
+    tracked_text(list, assets.strong, 17 * scale, {left + 4 * scale, top}, colour(kAccentHovered), "PROJECT", 8 * scale);
+    tracked_text(list, assets.strong, 64 * scale, {left, top + 29 * scale}, colour(kText), "SOLSTICE", 11 * scale);
+    const float line = top + 126 * scale;
+    list->AddLine({left + 4 * scale, line}, {left + 59 * scale, line}, colour(kAccent), 2 * scale);
+    tracked_text(list, assets.body, 14 * scale, {left + 74 * scale, line - 8 * scale}, colour(kText),
+                 "BEYOND THE FIRST LIGHT", 2 * scale);
 
-    // The hero: a gold caption, the wide light title with a thin sun line, and the status tags.
-    const float left = at.x + 32.0F * scale;
-    const float captionY = at.y + 96.0F * scale;
-    tracked_text(list, assets.caption, assets.caption->LegacySize, {left + 2.0F * scale, captionY}, colour(kAccent),
-                 "PROJECT  ·  DESTINY 2  ·  BUILD 86657", 2.2F * scale);
-    const float titleSize = assets.display->LegacySize;
-    const float titleY = captionY + 18.0F * scale;
-    tracked_text(list, assets.display, titleSize, {left - 4.0F * scale, titleY}, colour(kText), "SOLSTICE", 22.0F * scale);
-    const float titleWidth = tracked_width(assets.display, titleSize, "SOLSTICE", 22.0F * scale);
-    const float lineY = titleY + titleSize * 1.02F;
-    list->AddRectFilledMultiColor({left, lineY}, {left + titleWidth * 0.55F, lineY + 2.0F * scale}, colour(kAccent),
-                                  colour(with_alpha(kAccent, 0.0F)), colour(with_alpha(kAccent, 0.0F)), colour(kAccent));
-
-    float x = left;
-    const float tagY = lineY + 22.0F * scale;
-    const float gap = 8.0F * scale;
-    if (state.phase == CheckPhase::done) {
-        x += tag(list, {x, tagY}, ("Steam: " + state.report.personaName).c_str(), kGood, assets, scale) + gap;
-        const bool met = state.report.meets_requirements();
-        x += tag(list, {x, tagY}, met ? "Forsaken y Shadowkeep" : "Faltan expansiones", met ? kGood : kBad, assets, scale) + gap;
-    } else if (state.phase == CheckPhase::failed) {
-        x += tag(list, {x, tagY}, "Steam sin comprobar", kBad, assets, scale) + gap;
-    } else {
-        x += tag(list, {x, tagY}, "Comprobando con Steam…", kAccent, assets, scale) + gap;
-    }
-    const std::string release = state.installedRelease.empty() ? std::string("Solstice no instalado") : "Solstice " + state.installedRelease;
-    x += tag(list, {x, tagY}, release.c_str(), state.installedRelease.empty() ? kWarn : kGood, assets, scale) + gap;
+    const float tagY = line + 42 * scale;
+    const auto release = state.installedRelease.empty() ? std::string("Sin instalar") : "Solstice " + state.installedRelease;
+    const float next = left + tag(list, {left, tagY}, release.c_str(), state.installedRelease.empty() ? kWarn : kGood, assets, scale);
     if (state.updatePhase == UpdatePhase::available) {
-        const std::string text = "Actualización " + state.latestRelease + " disponible";
-        const ImVec2 tagAt{x, tagY};
-        const float tagWidth = tag(list, tagAt, text.c_str(), kAccent, assets, scale);
-        ImGui::SetCursorScreenPos(tagAt);
-        if (ImGui::InvisibleButton("##update-tag", {tagWidth, 28.0F * scale})) {
+        const ImVec2 pos{next + 10 * scale, tagY};
+        const float w = tag(list, pos, "Actualización disponible", kAccent, assets, scale);
+        ImGui::SetCursorScreenPos(pos);
+        if (ImGui::InvisibleButton("##update-tag", {w, 28 * scale})) {
             g_tab = Tab::install;
         }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        }
-        x += tagWidth + gap;
-    }
-    if (state.gameRunning) {
-        tag(list, {x, tagY}, "Destiny 2 abierto", kWarn, assets, scale);
-    } else if (!state.gameFound) {
-        tag(list, {x, tagY}, "Juego no encontrado", kBad, assets, scale);
+    } else {
+        const bool met = state.phase == CheckPhase::done && state.report.meets_requirements();
+        const char* status = met ? "Expansiones verificadas" : state.phase == CheckPhase::done ? "Faltan expansiones"
+                           : state.phase == CheckPhase::failed || state.phase == CheckPhase::awaitingSteam ? "Steam sin verificar" : "Comprobando Steam…";
+        tag(list, {next + 10 * scale, tagY}, status, met ? kGood : kWarn, assets, scale);
     }
 
     // The footer bar: status, progress and Play.
-    const float barHeight = 92.0F * scale;
-    const ImVec2 bar{at.x + 16.0F * scale, at.y + size.y - barHeight - 16.0F * scale};
+    const float barHeight = 106.0F * scale;
+    const ImVec2 bar{at.x + 16.0F * scale, at.y + size.y - barHeight - 42.0F * scale};
     const ImVec2 barEnd{at.x + size.x - 16.0F * scale, bar.y + barHeight};
-    list->AddRectFilled(bar, barEnd, colour(with_alpha(kWindow, 0.88F)), 6.0F * scale);
-    list->AddRect(bar, barEnd, colour(kBorder), 6.0F * scale, 0, 1.0F * scale);
+    list->AddRectFilled(bar, barEnd, colour(with_alpha(kWindow, 0.93F)));
+    list->AddRect(bar, barEnd, colour(kBorder));
+    corners(list, bar, barEnd, colour(with_alpha(kAccent, 0.6F)), scale);
     const std::string reason = blocked_reason(state);
     const bool playable = Model::can_play(state);
-    const char* heading = playable ? "Listo para jugar"
+    const char* heading = !state.gameFound ? "Localiza Destiny 2" : playable ? "Listo para jugar"
                           : state.phase == CheckPhase::running || state.phase == CheckPhase::idle ? "Comprobando"
                                                                                                    : "No disponible";
     list->AddText(assets.strong, assets.strong->LegacySize, {bar.x + 20.0F * scale, bar.y + 16.0F * scale}, colour(kText), heading);
     const std::string detail = !state.launchError.empty() ? state.launchError
-                               : playable ? "Project Solstice " + state.installedRelease + " en " + state.gameRoot.filename().string()
+                               : playable ? "Project Solstice " + state.installedRelease + "  ·  Destiny 2"
                                           : reason;
     list->AddText(assets.body, assets.body->LegacySize * 0.86F, {bar.x + 20.0F * scale, bar.y + 40.0F * scale},
-                  colour(state.launchError.empty() ? kMutedText : kBad), detail.c_str());
+                  colour(state.launchError.empty() ? kMutedText : kBad), detail.c_str(), nullptr, 400 * scale);
     const ImVec2 button{170.0F * scale, 50.0F * scale};
     const ImVec2 buttonAt{barEnd.x - 20.0F * scale - button.x, bar.y + (barHeight - button.y) * 0.5F};
     const float comboWidth = 190.0F * scale;
@@ -723,7 +716,7 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
     }
     ImGui::EndDisabled();
     const float trackEnd = comboX - 28.0F * scale;
-    const float trackY = bar.y + 68.0F * scale;
+    const float trackY = bar.y + 86.0F * scale;
     list->AddRectFilled({bar.x + 20.0F * scale, trackY}, {trackEnd, trackY + 3.0F * scale}, colour(kControl), 2.0F * scale);
     const float trackWidth = trackEnd - bar.x - 20.0F * scale;
     if (state.phase == CheckPhase::running || state.phase == CheckPhase::idle) {
@@ -743,20 +736,41 @@ void draw_play(const Snapshot& state, const Assets& assets, float scale, ImVec2 
                             colour(playable ? kAccent : kWarn), 2.0F * scale);
     }
     ImGui::SetCursorScreenPos(buttonAt);
-    ImGui::BeginDisabled(!playable);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0F * scale);
-    if (gold_button("##play", assets, button)) {
-        actions.play = true;
+    const bool choose = !state.gameFound && !state.gameRunning;
+    const bool pending = state.phase == CheckPhase::awaitingSteam;
+    const bool retry = !choose && !state.gameRunning && (pending || state.phase == CheckPhase::failed);
+    const bool expansions = !choose && !state.gameRunning && state.phase == CheckPhase::done && !state.report.meets_requirements();
+    const bool install = !choose && !state.gameRunning && !retry && !expansions && state.installedRelease.empty();
+    const bool enabled = playable || choose || retry || expansions || install;
+    const char* label = choose ? "CARPETA" : retry ? (pending ? "VERIFICAR" : "REINTENTAR") : expansions ? "VER DLC"
+                        : install ? "INSTALACIÓN" : "JUGAR";
+    ImGui::BeginDisabled(!enabled);
+    if (ImGui::InvisibleButton("##play", button)) {
+        if (choose) {
+            actions.chooseFolder = true;
+        } else if (retry) {
+            actions.retry = true;
+        } else if (expansions || install) {
+            g_tab = expansions ? Tab::expansions : Tab::install;
+        } else {
+            actions.play = playable;
+        }
     }
-    ImGui::PopStyleVar();
     ImGui::EndDisabled();
-    const ImU32 ink = colour(playable ? kInkOnGold : with_alpha(kInkOnGold, 0.6F));
-    const float labelWidth = tracked_width(assets.button, assets.button->LegacySize, "JUGAR", 2.0F * scale);
-    const float groupWidth = 22.0F * scale + labelWidth;
-    const float startX = buttonAt.x + (button.x - groupWidth) * 0.5F;
-    draw_icon(list, Icon::play, {startX + 5.0F * scale, buttonAt.y + button.y * 0.5F}, 12.0F * scale, ink, scale);
+    const bool hovered = enabled && ImGui::IsItemHovered();
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    const ImVec2 buttonEnd{buttonAt.x + button.x, buttonAt.y + button.y};
+    list->AddRectFilled(buttonAt, buttonEnd, colour(hovered ? kAccent : with_alpha(kAccent, enabled ? 0.16F : 0.05F)));
+    const ImU32 ink = colour(!enabled ? kMutedText : hovered ? kInkOnGold : kAccentHovered);
+    corners(list, buttonAt, buttonEnd, colour(enabled ? kAccentHovered : kMutedText), scale);
+    const float labelWidth = tracked_width(assets.button, assets.button->LegacySize, label, 1.4F * scale);
+    const float startX = buttonAt.x + (button.x - 22 * scale - labelWidth) * 0.5F;
+    const Icon icon = choose ? Icon::folder : retry ? Icon::refresh : expansions ? Icon::box : install ? Icon::list : Icon::play;
+    draw_icon(list, icon, {startX + 5 * scale, buttonAt.y + button.y * 0.5F}, 12 * scale, ink, scale);
     tracked_text(list, assets.button, assets.button->LegacySize,
-                 {startX + 22.0F * scale, buttonAt.y + (button.y - assets.button->LegacySize) * 0.5F}, ink, "JUGAR", 2.0F * scale);
+                 {startX + 22 * scale, buttonAt.y + (button.y - assets.button->LegacySize) * 0.5F}, ink, label, 1.4F * scale);
 }
 
 void section_heading(const char* text, const Assets& assets, float scale) {
@@ -769,11 +783,12 @@ void draw_expansions(const Snapshot& state, const Assets& assets, float scale, f
     const bool known = state.phase == CheckPhase::done;
     section_heading("CUENTA DE STEAM", assets, scale);
     const std::string account = known ? state.report.personaName + "  ·  SteamID …" + state.report.steamIdTail
+                                : state.phase == CheckPhase::awaitingSteam ? std::string("Inicia sesión en Steam y verifica tu cuenta.")
                                 : state.phase == CheckPhase::failed ? std::string(describe(state.failure))
                                                                     : std::string("Comprobando con Steam…");
     if (info_row("account", known ? "Sesión iniciada en Steam" : "Sin comprobar", account,
                  known ? kGood : state.phase == CheckPhase::failed ? kBad : kAccent,
-                 state.phase == CheckPhase::running ? nullptr : "REINTENTAR", assets, scale, width)) {
+                 state.phase == CheckPhase::running ? nullptr : state.phase == CheckPhase::awaitingSteam ? "VERIFICAR" : "REINTENTAR", assets, scale, width)) {
         actions.retry = true;
     }
     ImGui::Dummy({0.0F, 6.0F * scale});
@@ -853,6 +868,7 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         ImGui::PushID(index);
         if (flat_button("##filter", {x, at.y}, size, selected, size.y * 0.5F)) {
             g_modFilter = index;
+            g_confirmRemove.clear();
         }
         ImGui::PopID();
         list->AddRect({x, at.y}, {x + size.x, at.y + size.y}, colour(selected ? kAccent : kBorder), size.y * 0.5F, 0, 1.0F * scale);
@@ -900,6 +916,9 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         if (g_modFilter != 0 && g_modFilter != group) {
             continue;
         }
+        if (g_search.IsActive() && !g_search.PassFilter((mod.name + " " + mod.authors + " " + mod.id).c_str())) {
+            continue;
+        }
         any = true;
         const ImVec2 row = ImGui::GetCursorScreenPos();
         const float height = 66.0F * scale;
@@ -907,6 +926,7 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         list->AddRect(row, {row.x + width, row.y + height}, colour(mod.enabled ? with_alpha(kAccent, 0.45F) : kBorder), 4.0F * scale, 0,
                       1.0F * scale);
         list->AddCircleFilled({row.x + 18.0F * scale, row.y + 22.0F * scale}, 3.5F * scale, colour(mod.enabled ? kGood : kMutedText));
+        list->PushClipRect(row, {row.x + width - 192.0F * scale, row.y + height}, true);
         list->AddText(assets.strong, assets.strong->LegacySize, {row.x + 32.0F * scale, row.y + 10.0F * scale}, colour(kText),
                       mod.name.c_str());
         float tagX = row.x + 32.0F * scale
@@ -962,7 +982,7 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
         } else if (mod.enabled && !missing.empty()) {
             detail = "Sunrise no lo cargará: falta activar " + missing + ".";
         }
-        list->PushClipRect(row, {row.x + width - 170.0F * scale, row.y + height}, true);
+
         list->AddText(assets.body, assets.body->LegacySize * 0.84F, {row.x + 32.0F * scale, row.y + 38.0F * scale},
                       colour(broken ? kBad : kMutedText), detail.c_str());
         list->PopClipRect();
@@ -1060,7 +1080,7 @@ void draw_mods(const Snapshot& state, const Assets& assets, float scale, float w
     if (!any) {
         ImGui::Dummy({0.0F, 10.0F * scale});
         ImGui::TextDisabled(state.mods.empty() ? "No hay mods instalados. Pulsa INSTALAR ZIP para añadir uno."
-                                               : "No hay mods en esta categoría.");
+                                               : g_search.IsActive() ? "No hay coincidencias con estos filtros." : "No hay mods en esta categoría.");
     }
 }
 
@@ -1175,8 +1195,10 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 origin = viewport->WorkPos;
     const ImVec2 size = viewport->WorkSize;
-    draw_halftone(ImGui::GetBackgroundDrawList(), origin, size, scale, static_cast<float>(ImGui::GetTime()));
-
+    const ImVec2 panel{origin.x + kRail * scale, origin.y};
+    const ImVec2 end{origin.x + size.x, origin.y + size.y};
+    const ImVec2 panelSize{end.x - panel.x, size.y};
+    draw_backdrop(panel, end, scale);
     ImGui::SetNextWindowPos(origin);
     ImGui::SetNextWindowSize(size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0F, 0.0F});
@@ -1187,48 +1209,33 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     ImGui::PushFont(assets.body, 0.0F);
     ImDrawList* list = ImGui::GetWindowDrawList();
 
-    draw_title_bar(assets, scale, origin, size.x, actions);
-    draw_tabs(state, assets, scale, {origin.x, origin.y + kTitleBar * scale}, size.x, actions);
-
-    // The content panel: translucent, so the halftone shows faintly through it.
-    const ImVec2 panel{origin.x + kMargin * scale, origin.y + (kTitleBar + kTabRow + 8.0F) * scale};
-    const ImVec2 panelEnd{origin.x + size.x - kMargin * scale, origin.y + size.y - 34.0F * scale};
-    list->AddRectFilled(panel, panelEnd, colour(with_alpha(kPanel, 0.62F)), 8.0F * scale);
-    list->AddRect(panel, panelEnd, colour(kBorder), 8.0F * scale, 0, 1.0F * scale);
-    const ImVec2 panelSize{panelEnd.x - panel.x, panelEnd.y - panel.y};
-    if (g_tab == Tab::play) {
-        // The sun of the brand: a soft gold glow over the panel, behind the title, drifting with the gold dots.
-        const float time = static_cast<float>(ImGui::GetTime());
-        const ImVec2 sun{origin.x + size.x * (0.64F + 0.05F * std::sin(time * 0.06F)),
-                         origin.y + size.y * (0.38F + 0.04F * std::cos(time * 0.10F))};
-        constexpr int kSegments = 72;
-        const float radius = 260.0F * scale;
-        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
-        list->PushClipRect(panel, panelEnd, true);
-        list->PrimReserve(kSegments * 3, kSegments + 2);
-        const auto hub = static_cast<ImDrawIdx>(list->_VtxCurrentIdx);
-        list->PrimWriteVtx(sun, white, colour({0.89F, 0.66F, 0.30F, 0.16F}));
-        for (int segment = 0; segment <= kSegments; ++segment) {
-            const float angle = 6.28318530718F * static_cast<float>(segment) / static_cast<float>(kSegments);
-            list->PrimWriteVtx({sun.x + std::cos(angle) * radius * 1.3F, sun.y + std::sin(angle) * radius}, white,
-                               colour({0.89F, 0.66F, 0.30F, 0.0F}));
-        }
-        for (int segment = 0; segment < kSegments; ++segment) {
-            list->PrimWriteIdx(hub);
-            list->PrimWriteIdx(static_cast<ImDrawIdx>(hub + 1 + segment));
-            list->PrimWriteIdx(static_cast<ImDrawIdx>(hub + 2 + segment));
-        }
-        list->PopClipRect();
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4{0.69F, 0.73F, 0.79F, 1.0F});
+    sidebar(state, assets, scale, origin, size.y, actions);
+    if (g_tab != Tab::play) {
+        list->AddRectFilled(panel, end, IM_COL32(6, 10, 19, 186));
     }
+    draw_title_bar(scale, origin, size.x, actions);
     if (g_tab == Tab::play) {
         draw_play(state, assets, scale, panel, panelSize, actions);
     } else {
         const float inset = 28.0F * scale;
-        ImGui::SetCursorScreenPos({panel.x + inset, panel.y + 22.0F * scale});
+        const char* heading = g_tab == Tab::mods ? "Mods" : g_tab == Tab::install ? "Instalación" : "Expansiones";
+        list->AddText(assets.display, 40 * scale, {panel.x + inset, panel.y + 44 * scale}, colour(kText), heading);
+        list->AddLine({panel.x + inset, panel.y + 98 * scale}, {end.x - inset, panel.y + 98 * scale}, colour(kBorder));
+        if (g_tab == Tab::mods) {
+            ImGui::SetCursorScreenPos({end.x - inset - 320 * scale, panel.y + 46 * scale});
+            ImGui::SetNextItemWidth(320 * scale);
+            if (ImGui::InputTextWithHint("##mod-search", "Buscar por nombre, autor o ID", g_search.InputBuf,
+                                         sizeof(g_search.InputBuf), ImGuiInputTextFlags_EscapeClearsAll)) {
+                g_search.Build();
+                g_confirmRemove.clear();
+            }
+        }
+        ImGui::SetCursorScreenPos({panel.x + inset, panel.y + 118 * scale});
         ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4{0.0F, 0.0F, 0.0F, 0.0F});
         ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, with_alpha(kAccent, 0.55F));
         ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0F * scale);
-        ImGui::BeginChild("page", {panelSize.x - inset * 1.4F, panelSize.y - 36.0F * scale}, ImGuiChildFlags_None,
+        ImGui::BeginChild(heading, {panelSize.x - inset * 1.4F, panelSize.y - 160.0F * scale}, ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoBackground);
         const float rowWidth = ImGui::GetContentRegionAvail().x - 14.0F * scale;
         if (g_tab == Tab::expansions) {
@@ -1246,9 +1253,10 @@ Actions draw(const Snapshot& state, const Assets& assets, float scale) {
     const char* footer = "Project Solstice  ·  no afiliado con Bungie ni con Valve";
     const float footerSize = assets.body->LegacySize * 0.78F;
     const float footerWidth = assets.body->CalcTextSizeA(footerSize, FLT_MAX, 0.0F, footer).x;
-    list->AddText(assets.body, footerSize, {origin.x + (size.x - footerWidth) * 0.5F, origin.y + size.y - 24.0F * scale},
+    list->AddText(assets.body, footerSize, {panel.x + (panelSize.x - footerWidth) * 0.5F, origin.y + size.y - 24.0F * scale},
                   colour(kMutedText), footer);
 
+    ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::End();
     return actions;

@@ -42,6 +42,39 @@ template <typename Function> [[nodiscard]] bool resolve(HMODULE module, const ch
     return out != nullptr;
 }
 
+/** Optional Steamworks features must never affect the ownership result. */
+std::shared_ptr<const SteamAvatar> read_avatar(HMODULE module, FindInterface find,
+                                               std::intptr_t friends, std::uint64_t id) {
+    int (*medium)(std::intptr_t, std::uint64_t){};
+    bool (*size)(std::intptr_t, int, std::uint32_t*, std::uint32_t*){};
+    bool (*pixels)(std::intptr_t, int, std::uint8_t*, int){};
+    if (!resolve(module, "SteamAPI_ISteamFriends_GetMediumFriendAvatar", medium)
+        || !resolve(module, "SteamAPI_ISteamUtils_GetImageSize", size)
+        || !resolve(module, "SteamAPI_ISteamUtils_GetImageRGBA", pixels)) {
+        return {};
+    }
+    // SteamUtils is a global interface. The older bundled DLL uses version 009.
+    void* (*getUtils)(){};
+    const auto utils = reinterpret_cast<std::intptr_t>(
+        resolve(module, "SteamAPI_SteamUtils_v010", getUtils) ? getUtils() : find(0, "SteamUtils009"));
+    if (!utils) {
+        return {};
+    }
+    const int image = medium(friends, id);
+    std::uint32_t w{}, h{};
+    if (image <= 0 || !size(utils, image, &w, &h) || !w || w != h || w > 256) {
+        return {};
+    }
+    auto result = std::make_shared<SteamAvatar>();
+    result->width = w;
+    result->height = h;
+    result->rgba.resize(w * h * 4U);
+    if (!pixels(utils, image, result->rgba.data(), static_cast<int>(result->rgba.size()))) {
+        return {};
+    }
+    return result;
+}
+
 /** Runs SteamAPI_Shutdown and frees the DLL when the check leaves, whatever the path. */
 class Session final {
 public:
@@ -210,7 +243,8 @@ Failure check_ownership(const std::filesystem::path& steamApi,
     }
     const char* name = personaName(friends);
     report.personaName = name != nullptr ? name : "";
-    const std::string id = std::to_string(steamId(steamUser));
+    const auto accountId = steamId(steamUser);
+    const std::string id = std::to_string(accountId);
     report.steamIdTail = id.size() > 4U ? id.substr(id.size() - 4U) : id;
     report.ownsBaseGame = subscribed(apps);
     report.familyShared = familyShared(apps);
@@ -236,6 +270,7 @@ Failure check_ownership(const std::filesystem::path& steamApi,
     for (const std::uint32_t probe : probes) {
         report.probes.emplace_back(probe, ownsApp(apps, probe));
     }
+    report.avatar = read_avatar(module, find, friends, accountId);
     return Failure::none;
 }
 

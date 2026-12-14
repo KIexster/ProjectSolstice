@@ -2,6 +2,10 @@
 
 ## 0.1.0-dev — en curso
 
+- El menú de cuenta permite abrir Steam para iniciar sesión, cambiar de cuenta o cerrar sesión y volver a verificar las expansiones.
+- El launcher muestra la foto de Steam en la barra lateral y en el menú de cuenta. Si no está disponible, conserva la inicial.
+- Launcher con emblema de Solstice y fondo animado de puntos azules y dorados, navegación lateral, barra inferior de juego, acción contextual en Inicio y búsqueda de mods por nombre, autor o ID.
+
 - Creador nativo y Nueva Luz. Una cuenta nueva empieza vacía. Al crear un personaje se conserva
   su apariencia, se selecciona y se programa el inicio de Nueva Luz desde órbita. La finalización
   confirmada habilita el viaje a la Torre. Los personajes anteriores no inician la introducción.
