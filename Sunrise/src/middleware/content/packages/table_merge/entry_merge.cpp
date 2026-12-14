@@ -332,6 +332,7 @@ void write_size_word(std::span<const std::byte> stock, std::vector<std::byte>& o
 [[nodiscard]] Status merge_table(const EntryInputs& entry,
                                  std::span<const Entry* const> specs,
                                  std::span<const std::vector<std::byte>> copies,
+                                 const Shifts& shifts,
                                  std::vector<std::byte>& output,
                                  std::vector<Conflict>& conflicts) {
     std::vector<std::byte> stock;
@@ -356,7 +357,14 @@ void write_size_word(std::span<const std::byte> stock, std::vector<std::byte>& o
     };
     const std::size_t first = conflicts.size();
     const Status status =
-        internal::merge_ops(frame, copies, entry.inputs, entry.entryIndex, bytes, conflicts);
+        internal::merge_ops(frame,
+                            copies,
+                            entry.inputs,
+                            entry.entryIndex,
+                            internal::tag_of(entry.packageId, entry.entryIndex),
+                            shifts,
+                            bytes,
+                            conflicts);
     for (std::size_t index = first; index < conflicts.size(); ++index) {
         conflicts[index].packageId = entry.packageId;
         conflicts[index].entryIndex = entry.entryIndex;
@@ -373,6 +381,7 @@ void write_size_word(std::span<const std::byte> stock, std::vector<std::byte>& o
  */
 [[nodiscard]] Status merge_entry(const EntryInputs& entry,
                                  std::span<const std::vector<std::byte>> copies,
+                                 const Shifts& shifts,
                                  std::vector<std::byte>& output,
                                  std::vector<Conflict>& conflicts) {
     std::vector<const Entry*> specs;
@@ -388,7 +397,7 @@ void write_size_word(std::span<const std::byte> stock, std::vector<std::byte>& o
     }
     switch (specs[0]->header.kind) {
     case EntryKind::table:
-        return merge_table(entry, specs, copies, output, conflicts);
+        return merge_table(entry, specs, copies, shifts, output, conflicts);
     case EntryKind::manifest:
         output = copies[0];
         for (std::size_t index = 1; index < copies.size(); ++index) {
@@ -460,7 +469,7 @@ private:
         }
         std::vector<std::byte> output;
         std::vector<Conflict> conflicts;
-        const Status status = merge_entry(entry, copies, output, conflicts);
+        const Status status = merge_entry(entry, copies, shifts_, output, conflicts);
         if (status == Status::ok) {
             outcome_.conflicts.insert(outcome_.conflicts.end(), conflicts.begin(), conflicts.end());
             replace_if_changed(entry, std::move(output), entry.inputs.back().bytes);

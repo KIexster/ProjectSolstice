@@ -7,6 +7,7 @@
 #include "../../client/runtime/host/game_host_classification.h"
 #include "../../core/filesystem/path.h"
 #include "../../core/logging/log.h"
+#include "../../middleware/content/packages/table_merge/table_merge.h"
 #include "../compatibility/client_identity.h"
 #include "../core/module_registry.h"
 #include "../version.h"
@@ -186,9 +187,11 @@ bool start_features(void*) noexcept {
     const config::Features& f = g_config.features;
     log::writef(log::Channel::core, log::Level::info,
                 "ev=solstice stage=features third_person_camera=%d loadout_studio=%d "
-                "movement_without_cheats=%d",
+                "movement_without_cheats=%d sorted_index_merge=%d",
                 f.thirdPersonCamera ? 1 : 0, f.loadoutStudio ? 1 : 0,
-                f.movementWithoutCheats ? 1 : 0);
+                f.movementWithoutCheats ? 1 : 0, f.sortedIndexMerge ? 1 : 0);
+    sunrise::middleware::content::packages::table_merge::set_sorted_index_enabled(
+        f.sortedIndexMerge);
     return true;
 }
 

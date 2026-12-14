@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../merge/internal.h"
@@ -75,8 +77,37 @@ public:
         return at != rows_.end() && same(*at, key) ? at->rows : 0;
     }
 
+    /** Sets one mod's fold of a target. Throws std::bad_alloc. */
+    void set_fold(std::size_t mod,
+                  std::uint32_t tag,
+                  std::uint32_t descriptor,
+                  std::vector<std::uint32_t> rows) {
+        folds_[{mod, tag, descriptor}] = std::move(rows);
+    }
+
+    /** @return The merged row of each row one mod added to a folded target, or null. */
+    [[nodiscard]] const std::vector<std::uint32_t>*
+    fold(std::size_t mod, std::uint32_t tag, std::uint32_t descriptor) const noexcept {
+        const auto found = folds_.find({mod, tag, descriptor});
+        return found == folds_.end() ? nullptr : &found->second;
+    }
+
+    /** Sets a folded target's merged row count. Throws std::bad_alloc. */
+    void set_fold_count(std::uint32_t tag, std::uint32_t descriptor, std::uint32_t count) {
+        foldCounts_[{tag, descriptor}] = count;
+    }
+
+    /** @return A folded target's merged row count, or null when it does not fold. */
+    [[nodiscard]] const std::uint32_t*
+    fold_count(std::uint32_t tag, std::uint32_t descriptor) const noexcept {
+        const auto found = foldCounts_.find({tag, descriptor});
+        return found == foldCounts_.end() ? nullptr : &found->second;
+    }
+
     void clear() noexcept {
         rows_.clear();
+        folds_.clear();
+        foldCounts_.clear();
     }
 
 private:
@@ -101,6 +132,11 @@ private:
     }
 
     std::vector<Row> rows_;
+    /** Per mod and folded target: the merged row of each row the mod added, in order. */
+    std::map<std::tuple<std::size_t, std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>>
+        folds_;
+    /** Per folded target: the merged row count. */
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> foldCounts_;
 };
 
 /** Merges the stock-region bytes the row engine does not own; gets its array and structure spans.
@@ -115,6 +151,8 @@ using SpanMerge = std::function<Status(std::span<const Span> spans)>;
  * @param shiftedCopies Each input's bytes with its sites shifted.
  * @param inputs The entry's inputs, in load order.
  * @param entryIndex Entry being merged.
+ * @param entryTag Tag of the entry being merged.
+ * @param shifts Planned folds of the entry's top-level ops.
  * @param bytes Byte merge, run after the ops are read and before any row is written.
  * @param conflicts Receives row bytes two mods changed differently.
  * @return ok, the byte merge's failure, or why the rows cannot merge.
@@ -123,6 +161,8 @@ using SpanMerge = std::function<Status(std::span<const Span> spans)>;
                                std::span<const std::vector<std::byte>> shiftedCopies,
                                std::span<const Input> inputs,
                                std::uint32_t entryIndex,
+                               std::uint32_t entryTag,
+                               const Shifts& shifts,
                                const SpanMerge& bytes,
                                std::vector<Conflict>& conflicts);
 

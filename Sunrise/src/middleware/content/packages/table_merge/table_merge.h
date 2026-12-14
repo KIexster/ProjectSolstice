@@ -102,6 +102,13 @@ struct Outcome final {
  */
 [[nodiscard]] Outcome merge(std::span<const EntryInputs> entries) noexcept;
 
+/**
+ * Project Solstice: accepts sidecar ops of kind sortedIndex, which standalone mods use for tables
+ * that keep a hash-sorted index of their rows. Off, such sidecars are ignored as before.
+ */
+void set_sorted_index_enabled(bool enabled) noexcept;
+[[nodiscard]] bool sorted_index_enabled() noexcept;
+
 /** @return The status as one lowercase log token. */
 [[nodiscard]] const char* status_name(Status status) noexcept;
 

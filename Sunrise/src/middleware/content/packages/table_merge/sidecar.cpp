@@ -1,6 +1,7 @@
 #include "sidecar.h"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 #include "internal.h"
@@ -10,6 +11,8 @@ namespace {
 
 using internal::Cursor;
 
+std::atomic<bool> g_sortedIndexEnabled{true};
+
 /** Pointer reach of a shape that holds no row pointer. */
 constexpr std::int64_t kNoPointer = -1;
 /** Bytes of a u32 key, the only key width. */
@@ -17,7 +20,7 @@ constexpr std::uint8_t kKeyWidth = 4;
 /** A site holds a u8, u16 or u32 row number. */
 constexpr std::uint8_t kByteSite = 1, kShortSite = 2, kWordSite = 4;
 /** Every OpRecord flag bit version 2 defines. */
-constexpr std::uint8_t kOpFlags = kUniqueKey | kOrdered;
+constexpr std::uint8_t kOpFlags = kUniqueKey | kOrdered | kFold;
 
 /**
  * Reads one shape; element refs must point at later shapes, so shapes form no cycle.
@@ -31,12 +34,28 @@ read_shape(Cursor& cursor, std::uint32_t index, std::uint32_t shapeCount, Shape&
         return Status::format;
     }
     output.stride = header.stride;
-    output.fields.resize(header.fieldCount);
+    output.fields.clear();
+    output.counters.clear();
+    output.fields.reserve(header.fieldCount);
     std::uint64_t end = 0;
-    for (ShapeField& field : output.fields) {
-        if (!cursor.take(field) || field.reserved != 0
-            || (field.kind != FieldKind::ownedArray && field.kind != FieldKind::rowPointer
-                && field.kind != FieldKind::objectPointer)) {
+    for (std::uint32_t read = 0; read < header.fieldCount; ++read) {
+        ShapeField field{};
+        if (!cursor.take(field) || field.reserved != 0) {
+            return Status::format;
+        }
+        if (static_cast<std::uint8_t>(field.kind) == kCounterFieldKind) {
+            const std::uint64_t counterEnd = std::uint64_t{field.rowOffset} + kCounterSize;
+            if (!g_sortedIndexEnabled.load(std::memory_order_relaxed)
+                || field.ref != kNoElementShape || field.rowOffset < end
+                || counterEnd > header.stride) {
+                return Status::format;
+            }
+            end = counterEnd;
+            output.counters.push_back(field.rowOffset);
+            continue;
+        }
+        if (field.kind != FieldKind::ownedArray && field.kind != FieldKind::rowPointer
+            && field.kind != FieldKind::objectPointer) {
             return Status::format;
         }
         // An object pointer names no shape and no op.
@@ -52,6 +71,7 @@ read_shape(Cursor& cursor, std::uint32_t index, std::uint32_t shapeCount, Shape&
             && (field.ref <= index || field.ref >= shapeCount)) {
             return Status::format;
         }
+        output.fields.push_back(field);
     }
     return Status::ok;
 }
@@ -75,18 +95,48 @@ read_shape(Cursor& cursor, std::uint32_t index, std::uint32_t shapeCount, Shape&
 }
 
 /** @return True when one op obeys its layout rules; earlier ops are already checked. */
+[[nodiscard]] bool sorted_index_valid(const OpRecord& op,
+                                      std::size_t index,
+                                      std::span<const OpRecord> earlier,
+                                      const std::vector<Shape>& shapes,
+                                      const EntryHeader& entry) noexcept {
+    if (!g_sortedIndexEnabled.load(std::memory_order_relaxed) || op.shape >= shapes.size()
+        || op.parentRow >= index) {
+        return false;
+    }
+    const Shape& shape = shapes[op.shape];
+    const OpRecord& keyed = earlier[op.parentRow];
+    // Row numbers of 2 or 4 bytes, no flags, a top-level array keyed by an earlier append op.
+    return op.flags == 0 && op.keyWidth == kKeyWidth && op.reserved == 0
+           && (shape.stride == 2 || shape.stride == 4) && shape.fields.empty()
+           && op.parentOp == kTopLevelOp && keyed.parentOp == kTopLevelOp
+           && keyed.kind == OpKind::append && op.stockCount == keyed.stockCount
+           && op.modCount == keyed.modCount && keyed.shape < shapes.size()
+           && std::uint64_t{op.keyOffset} + op.keyWidth <= shapes[keyed.shape].stride
+           && std::uint64_t{op.descriptorOffset} + kDescriptorSize <= entry.builtSize;
+}
+
 [[nodiscard]] bool op_valid(const OpRecord& op,
                             std::size_t index,
                             std::span<const OpRecord> earlier,
                             const std::vector<Shape>& shapes,
                             const EntryHeader& entry) noexcept {
+    if (op.kind == OpKind::sortedIndex) {
+        return sorted_index_valid(op, index, earlier, shapes, entry);
+    }
     if ((op.kind != OpKind::append && op.kind != OpKind::sortedMap) || (op.flags & ~kOpFlags) != 0
         || (op.keyWidth != 0 && op.keyWidth != kKeyWidth) || op.reserved != 0
         || op.shape >= shapes.size() || op.modCount < op.stockCount || op.modCount > op.limit) {
         return false;
     }
+    // A fold op is an append op; without a key it is a top-level op of a pair group.
+    if ((op.flags & kFold) != 0
+        && (!g_sortedIndexEnabled.load(std::memory_order_relaxed) || op.kind != OpKind::append
+            || (op.keyWidth == 0 && (op.parentOp != kTopLevelOp || op.pairGroup == 0)))) {
+        return false;
+    }
     const std::uint32_t stride = shapes[op.shape].stride;
-    const bool keyed = op.flags != 0 || op.kind == OpKind::sortedMap;
+    const bool keyed = (op.flags & (kUniqueKey | kOrdered)) != 0 || op.kind == OpKind::sortedMap;
     if ((keyed && op.keyWidth == 0)
         || (op.keyWidth != 0 && std::uint64_t{op.keyOffset} + op.keyWidth > stride)) {
         return false;
@@ -298,6 +348,14 @@ Status parse(std::vector<std::byte> file,
     } catch (...) {
         return Status::capacity;
     }
+}
+
+void set_sorted_index_enabled(bool enabled) noexcept {
+    g_sortedIndexEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool sorted_index_enabled() noexcept {
+    return g_sortedIndexEnabled.load(std::memory_order_relaxed);
 }
 
 } // namespace sunrise::middleware::content::packages::table_merge

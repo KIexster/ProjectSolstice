@@ -2,6 +2,17 @@
 
 ## 0.1.0-dev — en curso
 
+- El launcher impide quitar un mod o una familia si otro mod activo necesita alguno de sus componentes.
+
+- Launcher: aviso configurable sobre el error chicken antes de desactivar o quitar mods.
+- Fusión de mods independientes (`sortedIndexMerge`, activado por defecto): Sunrise sabe rehacer un índice ordenado
+  por clave (op 3 de los `.merge`) a partir de las filas de la tabla que ordena, y sumar campos contador (tipo de campo
+  4: cada mod aporta su cambio respecto al original). Con esto, armas exportadas por separado con la copia de Sundial
+  del proyecto (`solstice/standalone-families`) cargan juntas sin el mod principal de Parhelion. Comprobado en el
+  juego: Haven, Furias III y Mahamayuri independientes, juntos, con su nombre, colecciones y ajustes; la prueba de
+  combinaciones de Sundial pasa en las 7 combinaciones. Con el interruptor apagado, esos `.merge` se ignoran como
+  antes.
+
 - Solstice Core: registro de módulos, `solstice.json` (esquema 1) y comprobación central del cliente 86657.
 - Feature flags para las funciones de Dawn: `thirdPersonCamera`, `loadoutStudio`, `movementWithoutCheats`.
 - Marca "PROJECT SOLSTICE" en el HUD, el menú y los créditos y en las texturas del título (`tools/branding/make_title_textures.py`, generadas sobre la base de Dawn 1.7.3).
@@ -21,6 +32,7 @@
 - Title music: The project's own theme (composed for Project Solstice, embedded as `IDR_TITLE_THEME`) plays from the BUNGIE logo through the title screen and fades out when the title screen is left; the stock boot music (Wwise event 13B5F5DD) is dropped. A `title_theme.mp3` in `bin\x64\Sunrise` replaces it. Pending in-game check.
 - Launcher, phase 1: `tools/launcher` console check of the Destiny 2 content the signed-in Steam account owns, through the game's own Valve-signed `steam_api64.dll` (no credentials handled). Checked on one account: 32 DLC listed, a known unowned app reported as not owned.
 - Launcher, phase 2: `SolsticeLauncher.exe` window (Steam account, Forsaken and Shadowkeep, installed release, Play). It finds the game folder by itself (its own folder, the Steam libraries, common folders) or lets the player choose it, and remembers only that path.
+- Sundial families (0.2.5): mods made with Sundial (main mod `dev.kylethmpsn.parhelion` plus its `parhelion-*` importer mods) are turned on, off and removed as one unit, because the main mod holds every item and activity definition and Sundial checks the whole installed set against `parhelion-install.json` before its next build. The member cards say so and their switches follow Parhelion. Checked: `mods_test.cpp` (24 checks) and an update to 0.2.5 that left the mods byte-for-byte as installed.
 - Mods page (0.2.4): a Mods tab in the launcher lists the mods in `bin\x64\Sunrise\mods` with filters for weapons, maps and other, and turns each on or off. Sunrise skips folders that start with a dot, so a disabled mod is kept in `mods\.disabled` and a removed one in `mods\.removed`; nothing is deleted. Turning a mod on also turns on what it needs, turning it off also turns off what needs it, and a mod that Sunrise would refuse for a missing dependency is shown in red. Mods install from a .zip or a folder holding `mod.json`, through a dot-prefixed staging folder. Changes are refused while Destiny 2 is open. Checked: `tools/launcher/tests/mods_test.cpp` (21 checks) on a copy of the installed mods, and an update to 0.2.4 that kept them.
 - Updates and language (0.2.3): the launcher checks the public GitHub releases, downloads the newer setup, checks it against the published `.sha256` and runs it (`--install --relaunch`), which closes the launcher, installs with backups and reopens it. A download that does not match is deleted and nothing runs. The installer and the launcher choose the game language (Sunrise's `steam.language` in `bin\x64\Sunrise\settings.json`, 13 languages); when the file does not exist yet, Sunrise's default settings are written first. Checked: a local 0.2.2 → 0.2.3 update end to end (language set), a tampered checksum refused, the real GitHub check reading 0.2.2.
 - Launcher look (0.2.1): frameless window with its own title bar, Play / Expansions / Installation tabs, an account menu, a wide SOLSTICE title over an animated navy halftone with a gold sun, status tags and a Play bar.

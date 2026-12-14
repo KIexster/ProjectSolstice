@@ -16,17 +16,17 @@ int wmain(int, wchar_t** argv) {
     check(get(all, "dev.kylethmpsn.parhelion-rising_furias")->category == mods::Category::weapon, "Furias III is a weapon");
     check(get(all, "dev.kylethmpsn.parhelion-rising_mahamayuri")->category == mods::Category::weapon, "Mahamayuri is a weapon");
     std::vector<std::string> changed;
-    check(mods::set_enabled(root, "dev.kylethmpsn.parhelion-rising_furias", false, changed).empty(), "disable Furias III");
+    check(get(all, "dev.kylethmpsn.parhelion")->familyMain && get(all, "dev.kylethmpsn.parhelion-rising_furias")->family == "dev.kylethmpsn.parhelion", "Sundial family recognised");
+    check(mods::set_enabled(root, "dev.kylethmpsn.parhelion", false, changed).empty(), "disable Parhelion");
     all = mods::scan(root);
-    check(!get(all, "dev.kylethmpsn.parhelion-rising_furias")->enabled, "Furias III is off");
-    check(!get(all, "dev.kylethmpsn.parhelion")->enabled && changed.size() == 1, "Parhelion, which needs it, went off too");
-    check(get(all, "dev.kylethmpsn.parhelion-rising_haven")->enabled, "Haven stays on");
+    check(changed.size() == 3 && !get(all, "dev.kylethmpsn.parhelion-rising_furias")->enabled && !get(all, "dev.kylethmpsn.parhelion-rising_haven")->enabled
+          && !get(all, "dev.kylethmpsn.parhelion-rising_mahamayuri")->enabled, "the whole family went off together");
     check(std::filesystem::exists(root / L"bin/x64/Sunrise/mods/.disabled/dev.kylethmpsn.parhelion-rising_furias/mod.json"), "kept in .disabled (Sunrise skips dot folders)");
-    check(mods::set_enabled(root, "dev.kylethmpsn.parhelion", true, changed).empty(), "enable Parhelion");
+    check(mods::set_enabled(root, "dev.kylethmpsn.parhelion-rising_furias", true, changed).empty(), "enable through a member");
     all = mods::scan(root);
-    check(get(all, "dev.kylethmpsn.parhelion")->enabled && get(all, "dev.kylethmpsn.parhelion-rising_furias")->enabled, "Furias III came back with it");
-    check(!mods::remove(root, "dev.kylethmpsn.parhelion-rising_haven").empty(), "remove refused while Parhelion needs Haven");
-    std::string name;
+    check(get(all, "dev.kylethmpsn.parhelion")->enabled && get(all, "dev.kylethmpsn.parhelion-rising_haven")->enabled
+          && get(all, "dev.kylethmpsn.parhelion-rising_mahamayuri")->enabled, "the whole family came back");
+    check(!mods::remove(root, "dev.kylethmpsn.parhelion-rising_haven").empty(), "a member cannot be removed alone");    std::string name;
     check(mods::install(root, zip, name).empty() && name == "Test Weapon", "install from zip");
     all = mods::scan(root);
     check(get(all, "test.weapon") && get(all, "test.weapon")->enabled && get(all, "test.weapon")->category == mods::Category::weapon, "zip mod listed as weapon, on");
@@ -39,6 +39,13 @@ int wmain(int, wchar_t** argv) {
     check(!mods::install(root, root / L"bin/x64/Sunrise/settings.json", name).empty(), "non-zip refused");
     bool staging = false; for (auto& e : std::filesystem::directory_iterator(root / L"bin/x64/Sunrise/mods")) staging |= e.path().filename().wstring().rfind(L".installing", 0) == 0;
     check(!staging, "no staging folder left");
+    check(mods::remove(root, "dev.kylethmpsn.parhelion").empty(), "remove Parhelion with its family");
+    all = mods::scan(root);
+    check(all.empty(), "no mod left in the list");
+    std::filesystem::path family;
+    for (auto& e : std::filesystem::directory_iterator(root / L"bin/x64/Sunrise/mods/.removed")) if (e.path().filename().wstring().find(L"-familia") != std::wstring::npos) family = e.path();
+    std::size_t members = 0; if (!family.empty()) for (auto& e : std::filesystem::directory_iterator(family)) members += std::filesystem::exists(e.path() / L"parhelion-install.json");
+    check(members == 4, "all four kept together in .removed, receipts included");
     std::printf("%d failure(s)\n", failures);
     return failures;
 }

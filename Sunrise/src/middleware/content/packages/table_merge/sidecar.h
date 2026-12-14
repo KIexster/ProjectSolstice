@@ -34,6 +34,12 @@ inline constexpr std::size_t kRowPointerSize = 8;
 inline constexpr std::uint8_t kUniqueKey = 0x01;
 /** OpRecord::flags bit: merged keys must stay strictly ascending. */
 inline constexpr std::uint8_t kOrdered = 0x02;
+/**
+ * OpRecord::flags bit: a row a later mod adds folds into the row an earlier mod added with the
+ * same key or, without a key, into the row its pair group's keyed op folds. A folded row's owned
+ * lists join the kept row's.
+ */
+inline constexpr std::uint8_t kFold = 0x04;
 /** SiteRecord::flags bit: the site value is signed. */
 inline constexpr std::uint8_t kSignedSite = 0x01;
 /** Bytes of the package header digest a sidecar is bound to. */
@@ -59,6 +65,15 @@ enum class FieldKind : std::uint8_t {
     objectPointer = 3,
 };
 
+/**
+ * Project Solstice: wire kind of a u32 counter field. It is no pointer: the shape keeps it in
+ * `counters`, and the merge adds up each mod's change from stock. Accepted only while the sorted
+ * index switch is on.
+ */
+inline constexpr std::uint8_t kCounterFieldKind = 4;
+/** Bytes a counter covers. */
+inline constexpr std::size_t kCounterSize = 4;
+
 /** @return The bytes one shape field covers in its row. */
 [[nodiscard]] constexpr std::size_t field_size(FieldKind kind) noexcept {
     return kind == FieldKind::ownedArray ? kDescriptorSize : kRowPointerSize;
@@ -68,6 +83,12 @@ enum class FieldKind : std::uint8_t {
 enum class OpKind : std::uint8_t {
     append = 1,
     sortedMap = 2,
+    /**
+     * Project Solstice: row numbers of an earlier top-level append op of the entry, sorted by that
+     * op's u32 key. The merge rebuilds them whole. `parentRow` names the keyed op and `keyOffset`
+     * is the key's offset in its rows. Accepted only while enabled (set_sorted_index_enabled).
+     */
+    sortedIndex = 3,
 };
 
 /** Sidecar file header. */
@@ -189,6 +210,8 @@ static_assert(std::is_trivially_copyable_v<FileHeader> && std::is_trivially_copy
 struct Shape final {
     std::uint32_t stride{};
     std::vector<ShapeField> fields;
+    /** Row offsets of u32 counters. */
+    std::vector<std::uint32_t> counters;
 };
 
 /** One stock range a mod changed. `old` points into the owning sidecar's file bytes. */

@@ -99,6 +99,9 @@ ParseResult parse(std::string_view text, Config& output) noexcept {
                 if (feature == "movementWithoutCheats") {
                     return boolean(feature, parsed.features.movementWithoutCheats);
                 }
+                if (feature == "sortedIndexMerge") {
+                    return boolean(feature, parsed.features.sortedIndexMerge);
+                }
                 return skip();
             });
         }
@@ -132,7 +135,8 @@ std::string serialize(const Config& config) {
     out.append("  \"features\": {\n");
     append_bool(out, "    ", "thirdPersonCamera", config.features.thirdPersonCamera, false);
     append_bool(out, "    ", "loadoutStudio", config.features.loadoutStudio, false);
-    append_bool(out, "    ", "movementWithoutCheats", config.features.movementWithoutCheats, true);
+    append_bool(out, "    ", "movementWithoutCheats", config.features.movementWithoutCheats, false);
+    append_bool(out, "    ", "sortedIndexMerge", config.features.sortedIndexMerge, true);
     out.append("  }\n");
     out.append("}\n");
     return out;

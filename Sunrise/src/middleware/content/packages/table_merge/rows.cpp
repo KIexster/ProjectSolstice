@@ -34,6 +34,8 @@ constexpr std::uint64_t kEntryLimit = (std::numeric_limits<std::uint32_t>::max)(
 /** Row skip marks: the byte merge leaves both alone; a nested descriptor is rebuilt. */
 constexpr std::uint8_t kPointerByte = 1;
 constexpr std::uint8_t kNestedByte = 2;
+/** A counter byte: the merge adds up each input's change instead of picking one. */
+constexpr std::uint8_t kCounterByte = 3;
 
 /** Bytes two inputs both changed, keyed by (earlier input, later input). */
 using Tally = std::map<std::pair<std::size_t, std::size_t>, std::uint32_t>;
@@ -102,6 +104,12 @@ struct Op final {
     std::vector<std::uint8_t> pointerBytes;
     /** Sorted map only: the merged rows in key order. */
     std::vector<std::byte> mapRows;
+    /** Sorted index only: the merged id of the keyed op. */
+    std::uint32_t keyed{kNoOp};
+    /** Fold only, per input: the merged row of each row it added. */
+    std::vector<std::vector<std::uint32_t>> fold;
+    /** Fold only: {input, its row, merged row} of each row that folded into an earlier one. */
+    std::vector<std::tuple<std::size_t, std::uint64_t, std::uint64_t>> folded;
 };
 
 /** One pointer field: where it was read and its target mapped into the output. */
@@ -176,8 +184,11 @@ public:
     Engine(Bytes stock,
            std::span<const Input> inputs,
            std::uint32_t entryIndex,
+           std::uint32_t entryTag,
+           const Shifts& shifts,
            std::span<const std::vector<std::byte>> copies) noexcept
-        : stock_(stock), inputs_(inputs), entryIndex_(entryIndex), copies_(copies) {}
+        : stock_(stock), inputs_(inputs), entryIndex_(entryIndex), entryTag_(entryTag),
+          shifts_(shifts), copies_(copies) {}
 
     [[nodiscard]] Status
     merge(Frame& frame, const SpanMerge& byteMerge, std::vector<Conflict>& conflicts);
@@ -190,6 +201,8 @@ private:
     Status agree(const Op& op, const OpRecord& record, const Shape& shape) const;
     Status resolve(std::uint32_t id, std::size_t source, View& output) const;
     Status count_rows();
+    Status fold_rows(Op& op);
+    Status join_folded(std::uint32_t id);
     Status map_rows(const Op& op, std::size_t source, std::map<std::uint32_t, MapSlot>& slots);
     Status place();
     Status index_regions();
@@ -202,6 +215,7 @@ private:
     void write_pointer(std::size_t at, FieldKind kind, const Pointer& pointer) const;
     void write_descriptor(std::size_t at, const Op& op) const;
     Status write_op(std::uint32_t id);
+    Status write_sorted_index(std::uint32_t id);
     Status write_stock_row(std::uint32_t id, std::uint64_t row);
     Status pick_pointer(const Op& op, std::uint64_t row, std::size_t index, Pointer& pick);
     Status merge_pointers(const Op& op, std::uint64_t row, std::size_t at);
@@ -238,9 +252,22 @@ private:
         return merged_[input][field.ref];
     }
 
+    /** @return The merged row of `source`'s row `index` of `op`. */
+    static std::uint64_t merged_row(const Op& op, std::size_t source, std::uint64_t index) noexcept {
+        if (index < op.record.stockCount) {
+            return index;
+        }
+        if ((op.record.flags & kFold) != 0 && source != kStock) {
+            return op.fold[source][static_cast<std::size_t>(index - op.record.stockCount)];
+        }
+        return index + op.before[source];
+    }
+
     Bytes stock_;
     std::span<const Input> inputs_;
     std::uint32_t entryIndex_{};
+    std::uint32_t entryTag_{};
+    const Shifts& shifts_;
     std::span<const std::vector<std::byte>> copies_;
     std::vector<Op> ops_;
     /** Per input: the ops it declares. */
@@ -312,9 +339,20 @@ Status Engine::unify(std::size_t input, std::uint32_t local) {
     }
     const auto key =
         std::make_tuple(parent, parent == kNoOp ? 0U : record.parentRow, record.descriptorOffset);
+    // A sorted index's keyed op comes before it, so its merged id is already known.
+    std::uint32_t keyed = kNoOp;
+    if (record.kind == OpKind::sortedIndex) {
+        if (record.parentRow >= local || merged_[input][record.parentRow] == kNoOp) {
+            return Status::unsupported;
+        }
+        keyed = merged_[input][record.parentRow];
+    }
     const auto [found, created] = ids_.try_emplace(key, static_cast<std::uint32_t>(ops_.size()));
-    const Status status =
+    Status status =
         created ? admit(record, shape, parent) : agree(ops_[found->second], record, shape);
+    if (status == Status::ok && !created && ops_[found->second].keyed != keyed) {
+        status = Status::mismatch;
+    }
     if (status != Status::ok) {
         return status;
     }
@@ -324,6 +362,9 @@ Status Engine::unify(std::size_t input, std::uint32_t local) {
             std::fill_n(
                 pointerBytes.begin() + field.rowOffset, field_size(field.kind), kPointerByte);
         }
+        for (const std::uint32_t counter : shape.counters) {
+            std::fill_n(pointerBytes.begin() + counter, kCounterSize, kCounterByte);
+        }
         const std::size_t count = inputs_.size();
         ops_.push_back({.parent = parent,
                         .record = record,
@@ -332,7 +373,9 @@ Status Engine::unify(std::size_t input, std::uint32_t local) {
                         .local = std::vector<std::uint32_t>(count, kNoOp),
                         .views = std::vector<View>(count),
                         .before = std::vector<std::uint64_t>(count),
-                        .pointerBytes = std::move(pointerBytes)});
+                        .pointerBytes = std::move(pointerBytes),
+                        .keyed = keyed,
+                        .fold = std::vector<std::vector<std::uint32_t>>(count)});
     }
     ops_[found->second].local[input] = local;
     merged_[input][local] = found->second;
@@ -343,6 +386,11 @@ Status Engine::unify(std::size_t input, std::uint32_t local) {
 Status Engine::admit(const OpRecord& record, const Shape& shape, std::uint32_t parent) {
     // Sorted map rows move by key, so they may hold no pointers.
     if (record.kind == OpKind::sortedMap && !shape.fields.empty()) {
+        return Status::unsupported;
+    }
+    // A sorted index is rebuilt whole from its keyed op's rows.
+    if (record.kind == OpKind::sortedIndex
+        && (!shape.fields.empty() || parent != kNoOp || (shape.stride != 2 && shape.stride != 4))) {
         return Status::unsupported;
     }
     if (parent == kNoOp) {
@@ -366,7 +414,7 @@ Status Engine::agree(const Op& op, const OpRecord& record, const Shape& shape) c
     if (record.kind != first.kind || record.flags != first.flags
         || record.keyWidth != first.keyWidth || record.keyOffset != first.keyOffset
         || record.stockCount != first.stockCount || record.limit != first.limit
-        || shape.stride != reference.stride
+        || shape.stride != reference.stride || shape.counters != reference.counters
         || !std::equal(shape.fields.begin(),
                        shape.fields.end(),
                        reference.fields.begin(),
@@ -401,8 +449,20 @@ Status Engine::resolve(std::uint32_t id, std::size_t source, View& output) const
 
 /** Counts every merged op, builds each sorted map's union, and checks the limit. */
 Status Engine::count_rows() {
-    for (Op& op : ops_) {
-        if (op.record.kind == OpKind::sortedMap) {
+    for (std::uint32_t id = 0; id < ops_.size(); ++id) {
+        Op& op = ops_[id];
+        if (op.record.kind == OpKind::sortedIndex) {
+            // The keyed op is counted first, as it comes earlier.
+            if (op.keyed >= id) {
+                return Status::unsupported;
+            }
+            op.count = ops_[op.keyed].count;
+            const std::uint64_t widthLimit =
+                op.stride == 2 ? std::uint64_t{0x1'0000} : std::uint64_t{1} << 32U;
+            if (op.count > widthLimit) {
+                return Status::limit;
+            }
+        } else if (op.record.kind == OpKind::sortedMap) {
             std::map<std::uint32_t, MapSlot> slots;
             Status status = map_rows(op, kStock, slots);
             for (std::size_t input = 0; status == Status::ok && input < inputs_.size(); ++input) {
@@ -414,6 +474,11 @@ Status Engine::count_rows() {
             op.count = slots.size();
             for (const auto& slot : slots) {
                 op.mapRows.insert(op.mapRows.end(), slot.second.row.begin(), slot.second.row.end());
+            }
+        } else if ((op.record.flags & kFold) != 0) {
+            const Status status = fold_rows(op);
+            if (status != Status::ok) {
+                return status;
             }
         } else {
             std::uint64_t added = 0;
@@ -427,6 +492,69 @@ Status Engine::count_rows() {
             return Status::limit;
         }
     }
+    return Status::ok;
+}
+
+/**
+ * Gives each row a fold op's inputs add its merged row. A top-level op takes the planned fold,
+ * which the sites already follow; a nested op folds rows by key here, after the shifts. `before`
+ * holds the new rows earlier inputs made.
+ * @return ok, or unsupported when an input's rows have no fold.
+ */
+Status Engine::fold_rows(Op& op) {
+    const std::uint64_t stock = op.record.stockCount;
+    std::map<std::uint32_t, std::uint32_t> keys;
+    std::uint64_t next = stock;
+    for (std::size_t input = 0; input < inputs_.size(); ++input) {
+        const View& from = op.views[input];
+        const auto added = static_cast<std::size_t>(from.count - stock);
+        std::vector<std::uint32_t> map;
+        if (added != 0 && op.parent == kNoOp) {
+            const std::vector<std::uint32_t>* planned =
+                shifts_.fold(inputs_[input].mod, entryTag_, op.record.descriptorOffset);
+            if (planned == nullptr) {
+                return Status::unsupported;
+            }
+            map = *planned;
+        } else if (added != 0 && op.record.keyWidth != 0) {
+            std::map<std::uint32_t, std::uint32_t> fresh;
+            auto made = static_cast<std::uint32_t>(next);
+            for (std::uint64_t row = stock; row < from.count; ++row) {
+                const std::size_t at = from.data + static_cast<std::size_t>(row) * op.stride
+                                       + op.record.keyOffset;
+                if (at + sizeof(std::uint32_t) > copies_[input].size()) {
+                    return Status::format;
+                }
+                const auto key = load<std::uint32_t>(Bytes(copies_[input]), at);
+                const auto known = keys.find(key);
+                if (known != keys.end()) {
+                    map.push_back(known->second);
+                } else {
+                    map.push_back(made);
+                    fresh.try_emplace(key, made);
+                    ++made;
+                }
+            }
+            keys.insert(fresh.begin(), fresh.end());
+        } else if (added != 0) {
+            return Status::unsupported;
+        }
+        // Each row names a merged row: an earlier input's, or the next new one in order.
+        if (map.size() != added) {
+            return Status::unsupported;
+        }
+        std::uint64_t made = next;
+        for (const std::uint32_t merged : map) {
+            if (merged < stock || merged > made) {
+                return Status::unsupported;
+            }
+            made += merged == made ? 1 : 0;
+        }
+        op.before[input] = next - stock;
+        op.fold[input] = std::move(map);
+        next = made;
+    }
+    op.count = next;
     return Status::ok;
 }
 
@@ -555,7 +683,7 @@ Status Engine::map(std::size_t source, std::size_t at, std::size_t& mapped, Loca
     where.inRow = true;
     where.offset = (at - from.data) % op.stride;
     // Added rows follow the stock rows and every earlier input's added rows.
-    const std::uint64_t row = index < op.record.stockCount ? index : index + op.before[hit->source];
+    const std::uint64_t row = merged_row(op, hit->source, index);
     mapped = op.header + Header::kSize + static_cast<std::size_t>(row) * op.stride + where.offset;
     return Status::ok;
 }
@@ -640,6 +768,9 @@ Status Engine::write_op(std::uint32_t id) {
         std::copy(op.mapRows.begin(), op.mapRows.end(), at + Header::kSize);
         return Status::ok;
     }
+    if (op.record.kind == OpKind::sortedIndex) {
+        return write_sorted_index(id);
+    }
     Status status = Status::ok;
     for (std::uint64_t row = 0; status == Status::ok && row < op.record.stockCount; ++row) {
         status = write_stock_row(id, row);
@@ -647,7 +778,35 @@ Status Engine::write_op(std::uint32_t id) {
     for (std::size_t input = 0; status == Status::ok && input < inputs_.size(); ++input) {
         status = write_added_rows(id, input);
     }
+    status = status == Status::ok ? join_folded(id) : status;
     return status == Status::ok ? check_keys(op) : status;
+}
+
+/** Writes the keyed op's merged row numbers in key order; equal keys keep row order. */
+Status Engine::write_sorted_index(std::uint32_t id) {
+    const Op& op = ops_[id];
+    const Op& keyed = ops_[op.keyed];
+    std::vector<std::byte>& output = *frame_->output;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> order;
+    order.reserve(keyed.count);
+    for (std::uint64_t row = 0; row < keyed.count; ++row) {
+        const std::size_t at =
+            keyed.header + Header::kSize + row * keyed.stride + op.record.keyOffset;
+        std::uint32_t key{};
+        std::memcpy(&key, output.data() + at, sizeof(key));
+        order.emplace_back(key, static_cast<std::uint32_t>(row));
+    }
+    std::sort(order.begin(), order.end());
+    const std::size_t start = op.header + Header::kSize;
+    for (std::size_t position = 0; position < order.size(); ++position) {
+        const std::uint32_t row = order[position].second;
+        if (op.stride == 2) {
+            store(output, start + position * 2, static_cast<std::uint16_t>(row));
+        } else {
+            store(output, start + position * 4, row);
+        }
+    }
+    return Status::ok;
 }
 
 /** Merges stock row `row` of op `id` across the inputs and writes it. */
@@ -676,6 +835,19 @@ Status Engine::write_stock_row(std::uint32_t id, std::uint64_t row) {
         }
         changed_[input] = 1;
         three_way(row_, writers_, stockRow, viewRow, rowSkip_, input, tally_);
+    }
+    // Counters add up every input's change from stock.
+    for (const std::uint32_t counter : shape_of(op, op.owner).counters) {
+        std::int32_t base{};
+        std::memcpy(&base, stockRow.data() + counter, sizeof(base));
+        std::uint32_t sum = static_cast<std::uint32_t>(base);
+        for (std::size_t input = 0; input < inputs_.size(); ++input) {
+            const std::size_t from = op.views[input].data + row * op.stride + counter;
+            std::int32_t value{};
+            std::memcpy(&value, copies_[input].data() + from, sizeof(value));
+            sum += static_cast<std::uint32_t>(value) - static_cast<std::uint32_t>(base);
+        }
+        std::memcpy(row_.data() + counter, &sum, sizeof(sum));
     }
     const std::size_t at = op.header + Header::kSize + row * op.stride;
     std::memcpy(frame_->output->data() + at, row_.data(), op.stride);
@@ -738,12 +910,22 @@ Status Engine::merge_pointers(const Op& op, std::uint64_t row, std::size_t at) {
 
 /** Appends one input's added rows after the rows of every earlier input. */
 Status Engine::write_added_rows(std::uint32_t id, std::size_t input) {
-    const Op& op = ops_[id];
+    Op& op = ops_[id];
     const View& from = op.views[input];
+    const bool fold = (op.record.flags & kFold) != 0;
     // Added rows mean the input declares the op, so it has a shape.
     for (std::uint64_t row = op.record.stockCount; row < from.count; ++row) {
         const std::size_t source = from.data + row * op.stride;
-        const std::size_t at = op.header + Header::kSize + (row + op.before[input]) * op.stride;
+        std::uint64_t merged = row + op.before[input];
+        if (fold) {
+            merged = merged_row(op, input, row);
+            // A row an earlier input already wrote joins its lists into that row.
+            if (merged < op.record.stockCount + op.before[input]) {
+                op.folded.emplace_back(input, row, merged);
+                continue;
+            }
+        }
+        const std::size_t at = op.header + Header::kSize + merged * op.stride;
         std::memcpy(frame_->output->data() + at, copies_[input].data() + source, op.stride);
         for (const ShapeField& field : shape_of(op, input).fields) {
             Pointer pointer{};
@@ -754,6 +936,106 @@ Status Engine::write_added_rows(std::uint32_t id, std::size_t input) {
             if (status != Status::ok) {
                 return status;
             }
+        }
+    }
+    return Status::ok;
+}
+
+/**
+ * Joins each folded row's owned lists into the merged row it folded into. An element joins when
+ * no element there starts with its first word. Elements with pointers cannot move, so a list of
+ * them joins only when it adds nothing.
+ * @return ok, or why a list cannot join.
+ */
+Status Engine::join_folded(std::uint32_t id) {
+    std::vector<std::byte>& output = *frame_->output;
+    const auto folded = std::move(ops_[id].folded);
+    ops_[id].folded.clear();
+    for (const auto& [input, row, merged] : folded) {
+        const Op& op = ops_[id];
+        const std::size_t source = op.views[input].data + static_cast<std::size_t>(row) * op.stride;
+        const std::size_t target =
+            op.header + Header::kSize + static_cast<std::size_t>(merged) * op.stride;
+        const Bytes copy(copies_[input]);
+        for (const ShapeField& field : shape_of(op, input).fields) {
+            if (field.kind != FieldKind::ownedArray) {
+                continue;
+            }
+            tables::Array theirs{};
+            if (!tables::find_optional_array_at(copy, source + field.rowOffset, theirs)) {
+                return Status::pointer;
+            }
+            if (theirs.count == 0) {
+                continue;
+            }
+            const Shape* element = inputs_[input].sidecar->shape(field.ref);
+            if (element == nullptr || element->stride == 0) {
+                return Status::unsupported;
+            }
+            const std::size_t size = element->stride;
+            const std::size_t width = (std::min)(size, sizeof(std::uint32_t));
+            tables::Array ours{};
+            if (!tables::find_optional_array_at(Bytes(output), target + field.rowOffset, ours)) {
+                return Status::pointer;
+            }
+            if (!fits(copy, theirs.dataOffset, theirs.count * size)
+                || !fits(Bytes(output), ours.dataOffset, ours.count * size)) {
+                return Status::format;
+            }
+            std::set<std::vector<std::byte>> seen;
+            for (std::size_t index = 0; index < ours.count; ++index) {
+                const auto begin = output.begin()
+                                   + static_cast<std::ptrdiff_t>(ours.dataOffset + index * size);
+                seen.emplace(begin, begin + static_cast<std::ptrdiff_t>(width));
+            }
+            std::vector<std::byte> joined;
+            for (std::size_t index = 0; index < theirs.count; ++index) {
+                const auto begin =
+                    copy.begin() + static_cast<std::ptrdiff_t>(theirs.dataOffset + index * size);
+                if (seen.emplace(begin, begin + static_cast<std::ptrdiff_t>(width)).second) {
+                    joined.insert(joined.end(), begin, begin + static_cast<std::ptrdiff_t>(size));
+                }
+            }
+            if (joined.empty()) {
+                continue;
+            }
+            if (!element->fields.empty()) {
+                return Status::unsupported;
+            }
+            // The joined list goes to the output end: our elements, then theirs.
+            const bool fromOurs = ours.count != 0;
+            const std::size_t prefixHeader =
+                (fromOurs ? ours.dataOffset : theirs.dataOffset) - Header::kSize;
+            const Bytes prefixBytes = fromOurs ? Bytes(output) : copy;
+            const std::vector<std::byte> prefix(
+                prefixBytes.begin()
+                    + static_cast<std::ptrdiff_t>(prefixHeader - Header::kMarkerBack),
+                prefixBytes.begin() + static_cast<std::ptrdiff_t>(prefixHeader + Header::kSize));
+            const std::vector<std::byte> ourBytes(
+                output.begin() + static_cast<std::ptrdiff_t>(ours.dataOffset),
+                output.begin() + static_cast<std::ptrdiff_t>(ours.dataOffset + ours.count * size));
+            const std::uint64_t count = ours.count + joined.size() / size;
+            const std::uint64_t header = align(output.size() + Header::kMarkerBack, kRowAlignment);
+            const std::uint64_t end = header + Header::kSize + count * size;
+            if (end > kEntryLimit) {
+                return Status::capacity;
+            }
+            output.resize(static_cast<std::size_t>(end));
+            const auto at = static_cast<std::size_t>(header);
+            std::copy(prefix.begin(), prefix.end(),
+                      output.begin() + static_cast<std::ptrdiff_t>(at - Header::kMarkerBack));
+            store(output, at + Header::kCount, count);
+            std::copy(ourBytes.begin(), ourBytes.end(),
+                      output.begin() + static_cast<std::ptrdiff_t>(at + Header::kSize));
+            std::copy(joined.begin(), joined.end(),
+                      output.begin()
+                          + static_cast<std::ptrdiff_t>(at + Header::kSize + ourBytes.size()));
+            const std::size_t descriptor = target + field.rowOffset;
+            store(output, descriptor + Descriptor::kCount, count);
+            store(output,
+                  descriptor + Descriptor::kRelative,
+                  static_cast<std::int64_t>(at)
+                      - static_cast<std::int64_t>(descriptor + Descriptor::kRelative));
         }
     }
     return Status::ok;
@@ -906,9 +1188,11 @@ Status merge_ops(Frame& frame,
                  std::span<const std::vector<std::byte>> shiftedCopies,
                  std::span<const Input> inputs,
                  std::uint32_t entryIndex,
+                 std::uint32_t entryTag,
+                 const Shifts& shifts,
                  const SpanMerge& bytes,
                  std::vector<Conflict>& conflicts) {
-    Engine engine(frame.stock, inputs, entryIndex, shiftedCopies);
+    Engine engine(frame.stock, inputs, entryIndex, entryTag, shifts, shiftedCopies);
     return engine.merge(frame, bytes, conflicts);
 }
 

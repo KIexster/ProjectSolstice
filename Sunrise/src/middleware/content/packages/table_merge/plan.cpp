@@ -6,6 +6,7 @@
 #include <tuple>
 #include <utility>
 
+#include "../tables/definition_index_table.h"
 #include "internal.h"
 
 namespace sunrise::middleware::content::packages::table_merge::internal {
@@ -76,6 +77,10 @@ public:
         if (status != Status::ok) {
             return status;
         }
+        const Status folded = fold(failedTable);
+        if (folded != Status::ok) {
+            return folded;
+        }
         for (const auto& [target, stockCount] : stockCounts_) {
             const Status shifted = shift(target, stockCount);
             if (shifted != Status::ok) {
@@ -88,6 +93,12 @@ public:
 
 private:
     Status collect(std::uint32_t& failedTable);
+    Status fold(std::uint32_t& failedTable);
+    Status fold_keyed(const EntryInputs& entry,
+                      std::uint32_t descriptor,
+                      std::map<std::size_t, std::vector<std::uint32_t>>& maps,
+                      std::uint32_t& count) const;
+    [[nodiscard]] const OpRecord* any_top_op(std::uint32_t tag, std::uint32_t descriptor) const;
     Status shift(const TargetKey& target, std::uint32_t stockCount);
     Status check_pairs(std::uint32_t& failedTable) const;
 
@@ -125,6 +136,156 @@ Status Planner::collect(std::uint32_t& failedTable) {
 }
 
 /**
+ * Numbers the rows of every fold op. A keyed op folds a row into the first row an earlier mod
+ * added with its key; an op without a key folds as its pair group's keyed op does.
+ */
+Status Planner::fold(std::uint32_t& failedTable) {
+    std::map<std::uint32_t, std::map<std::size_t, std::vector<std::uint32_t>>> groups;
+    std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> followers;
+    for (const EntryInputs& entry : entries_) {
+        const std::uint32_t tag = tag_of(entry.packageId, entry.entryIndex);
+        std::set<std::uint32_t> descriptors;
+        for (const Input& input : entry.inputs) {
+            const Entry* spec = entry_of(input, entry.entryIndex);
+            if (spec == nullptr) {
+                continue;
+            }
+            for (const OpRecord& op : spec->ops) {
+                if (op.parentOp == kTopLevelOp && op.kind == OpKind::append
+                    && (op.flags & kFold) != 0) {
+                    descriptors.insert(op.descriptorOffset);
+                }
+            }
+        }
+        for (const std::uint32_t descriptor : descriptors) {
+            // Every declaring mod folds the same way.
+            int keyed = -1;
+            std::uint32_t group = 0;
+            for (const Input& input : entry.inputs) {
+                const OpRecord* op = top_op(input, entry.entryIndex, descriptor);
+                if (op == nullptr) {
+                    continue;
+                }
+                const int hasKey = op->keyWidth != 0 ? 1 : 0;
+                if ((op->flags & kFold) == 0 || (keyed != -1 && keyed != hasKey)) {
+                    failedTable = tag;
+                    return Status::mismatch;
+                }
+                keyed = hasKey;
+                group = op->pairGroup;
+            }
+            if (keyed == 0) {
+                followers.emplace_back(tag, descriptor, group);
+                continue;
+            }
+            std::map<std::size_t, std::vector<std::uint32_t>> maps;
+            std::uint32_t count = 0;
+            const Status status = fold_keyed(entry, descriptor, maps, count);
+            if (status != Status::ok) {
+                failedTable = tag;
+                return status;
+            }
+            for (const auto& [mod, map] : maps) {
+                shifts_.set_fold(mod, tag, descriptor, map);
+            }
+            shifts_.set_fold_count(tag, descriptor, count);
+            // One keyed fold leads each pair group.
+            if (group != 0 && !groups.try_emplace(group, std::move(maps)).second) {
+                failedTable = tag;
+                return Status::unsupported;
+            }
+        }
+    }
+    for (const auto& [tag, descriptor, group] : followers) {
+        const auto found = groups.find(group);
+        const OpRecord* op = any_top_op(tag, descriptor);
+        if (found == groups.end() || op == nullptr) {
+            failedTable = tag;
+            return Status::unsupported;
+        }
+        std::uint32_t count = op->stockCount;
+        for (const auto& [mod, map] : found->second) {
+            shifts_.set_fold(mod, tag, descriptor, map);
+            for (const std::uint32_t row : map) {
+                count = (std::max)(count, row + 1);
+            }
+        }
+        shifts_.set_fold_count(tag, descriptor, count);
+    }
+    return Status::ok;
+}
+
+/** Folds one keyed op by its u32 key. @param count Receives the merged row count. */
+Status Planner::fold_keyed(const EntryInputs& entry,
+                           std::uint32_t descriptor,
+                           std::map<std::size_t, std::vector<std::uint32_t>>& maps,
+                           std::uint32_t& count) const {
+    std::map<std::uint32_t, std::uint32_t> keys;
+    bool started = false;
+    for (const Input& input : entry.inputs) {
+        const OpRecord* op = top_op(input, entry.entryIndex, descriptor);
+        if (op == nullptr) {
+            continue;
+        }
+        const Shape* shape = input.sidecar->shape(op->shape);
+        tables::Array array{};
+        if (shape == nullptr
+            || !tables::find_optional_array_at(input.bytes, op->descriptorOffset, array)
+            || array.count != op->modCount) {
+            return Status::format;
+        }
+        if (!started) {
+            count = op->stockCount;
+            started = true;
+        }
+        std::map<std::uint32_t, std::uint32_t> fresh;
+        std::vector<std::uint32_t> map;
+        map.reserve(op->modCount - op->stockCount);
+        for (std::uint32_t row = op->stockCount; row < op->modCount; ++row) {
+            const std::uint64_t at =
+                array.dataOffset + std::uint64_t{row} * shape->stride + op->keyOffset;
+            if (at + sizeof(std::uint32_t) > input.bytes.size()) {
+                return Status::format;
+            }
+            const auto key = load<std::uint32_t>(input.bytes, static_cast<std::size_t>(at));
+            const auto known = keys.find(key);
+            if (known != keys.end()) {
+                map.push_back(known->second);
+            } else {
+                map.push_back(count);
+                fresh.try_emplace(key, count);
+                ++count;
+            }
+        }
+        keys.insert(fresh.begin(), fresh.end());
+        maps[input.mod] = std::move(map);
+    }
+    return Status::ok;
+}
+
+/** @return The top-level append op at `descriptor` of the entry `tag`, from any input, or null. */
+const OpRecord* Planner::any_top_op(std::uint32_t tag, std::uint32_t descriptor) const {
+    if (tag < reader::layout::kTagBase) {
+        return nullptr;
+    }
+    const std::uint32_t package = reader::layout::package_of(tag);
+    if (package > (std::numeric_limits<std::uint16_t>::max)()) {
+        return nullptr;
+    }
+    const auto found =
+        byEntry_.find({static_cast<std::uint16_t>(package), reader::layout::entry_of_tag(tag)});
+    if (found == byEntry_.end()) {
+        return nullptr;
+    }
+    for (const Input& input : found->second->inputs) {
+        if (const OpRecord* op = top_op(input, found->second->entryIndex, descriptor)) {
+            return op;
+        }
+    }
+    return nullptr;
+}
+
+/**
  * Gives every contributor to one target the rows that earlier contributors added.
  * @return ok, mismatch when counts disagree, or limit when the merged count is too large.
  */
@@ -156,8 +317,10 @@ Status Planner::shift(const TargetKey& target, std::uint32_t stockCount) {
     std::uint64_t added = 0;
     const OpRecord* declared = nullptr;
     std::map<std::size_t, std::uint32_t> carried;
+    // A folded target's rows keep the numbers its fold gives them.
+    const std::uint32_t* folded = shifts_.fold_count(tag, target.second);
     for (const Input& input : found->second->inputs) {
-        if (added != 0) {
+        if (added != 0 && folded == nullptr) {
             shifts_.set(input.mod, tag, target.second, static_cast<std::uint32_t>(added));
         }
         const OpRecord* op = top_op(input, found->second->entryIndex, target.second);
@@ -171,6 +334,9 @@ Status Planner::shift(const TargetKey& target, std::uint32_t stockCount) {
         }
         added += op->modCount - op->stockCount;
         carried[input.mod] = op->modCount;
+    }
+    if (folded != nullptr) {
+        added = *folded - stockCount;
     }
     if (declared != nullptr && stockCount + added > declared->limit) {
         return Status::limit;
@@ -274,6 +440,41 @@ Status shift_sites(const Input& input,
         return Status::ok;
     }
     for (const SiteRecord& site : entry->sites) {
+        // A folded target names each added row's merged row.
+        const std::vector<std::uint32_t>* map = nullptr;
+        std::uint32_t stock = 0;
+        if ((site.target & kOpLocalTarget) != 0) {
+            const OpRecord& op = entry->ops[site.target & kOpLocalMask];
+            if (op.parentOp == kTopLevelOp) {
+                map = shifts.fold(input.mod,
+                                  tag_of(input.sidecar->header().packageId, entryIndex),
+                                  op.descriptorOffset);
+                stock = op.stockCount;
+            }
+        } else {
+            const TargetRecord& target = input.sidecar->targets()[site.target];
+            map = shifts.fold(input.mod, target.tableTag, target.descriptorOffset);
+            stock = target.stockCount;
+        }
+        if (map != nullptr) {
+            if (std::uint64_t{site.offset} + site.width > copy.size()) {
+                return Status::format;
+            }
+            const std::int64_t value = read_site(copy, site);
+            if (value < stock) {
+                continue;
+            }
+            const auto index = static_cast<std::uint64_t>(value - stock);
+            if (index >= map->size()) {
+                return Status::sites;
+            }
+            const std::uint32_t merged = (*map)[index];
+            if (merged > site_range(site).second) {
+                return Status::limit;
+            }
+            std::memcpy(copy.data() + site.offset, &merged, site.width);
+            continue;
+        }
         std::uint32_t rows = 0;
         if ((site.target & kOpLocalTarget) != 0) {
             const std::size_t op = site.target & kOpLocalMask;

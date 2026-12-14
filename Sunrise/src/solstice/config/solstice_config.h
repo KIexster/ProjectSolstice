@@ -27,6 +27,11 @@ struct Features {
     bool loadoutStudio{true};
     /** Dawn's rule: teleport, noclip and fly work without `client.cheats`. False restores Sunrise's rule. */
     bool movementWithoutCheats{true};
+    /**
+     * Solstice's table merge for standalone mods: rebuilds hash-sorted row indexes (sidecar op
+     * kind 3) so several weapon mods can share one item table. False ignores such sidecars.
+     */
+    bool sortedIndexMerge{true};
 
     friend bool operator==(const Features&, const Features&) = default;
 };
