@@ -46,6 +46,8 @@ struct Actions final {
     bool checkUpdates{};
     bool update{};
     bool toggleStartupCheck{};
+    bool changePreferences{};
+    update::Preferences preferences;
     update::Choice component{update::Choice::automatic};
     /** Mods page: the mod to switch, and to which state. */
     std::string modToggle;

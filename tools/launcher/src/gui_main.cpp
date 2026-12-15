@@ -124,6 +124,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             MessageBoxW(frame.window, tr(L"No se pudo guardar la preferencia.", L"Could not save this preference."),
                         L"Project Solstice", MB_OK | MB_ICONWARNING);
         }
+        if (actions.changePreferences) {
+            if (!model.change_preferences(actions.preferences)) {
+                MessageBoxW(frame.window, tr(L"No se pudo guardar el ajuste de actualizaciones.", L"Could not save update settings."),
+                            L"Project Solstice", MB_OK | MB_ICONWARNING);
+            } else if (state.updates.nightly != actions.preferences.nightly && state.checkAtStartup
+                       && simulation == launcher::Simulation::none) {
+                model.start_update_check(feed);
+            }
+        }
         if (actions.checkCampaigns) {
             model.check_campaigns();
         }
@@ -138,6 +147,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         }
         if (actions.update || (autoUpdate && state.updatePhase == launcher::UpdatePhase::available)) {
             model.start_update(actions.component);
+        } else if (!actions.changePreferences && !actions.checkUpdates && state.updates.autoDownload && !state.prefetched
+                   && state.gameFound && state.updatePhase == launcher::UpdatePhase::available) {
+            model.start_update(launcher::update::Choice::automatic, true);
         }
         if (state.updatePhase == launcher::UpdatePhase::starting) {
             PostMessageW(frame.window, WM_CLOSE, 0, 0);

@@ -1390,9 +1390,29 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
         ImGui::SetCursorScreenPos(after);
     }
     section_heading(tr("ACTUALIZACIONES", "UPDATES"), assets, scale);
+    const bool editable = state.updatePhase != UpdatePhase::checking && state.updatePhase != UpdatePhase::downloading
+                          && state.updatePhase != UpdatePhase::starting;
+    actions.preferences = state.updates;
+    const auto channelPos = ImGui::GetCursorScreenPos();
+    info_row("update-channel", tr("Canal de actualizaciones", "Update channel"),
+             state.updates.nightly ? tr("Experimental. Puede contener errores.", "Experimental builds may contain bugs.")
+                                   : tr("Versiones estables publicadas.", "Published stable releases."),
+             state.updates.nightly ? kWarn : kGood, nullptr, assets, scale, width);
+    const auto afterChannel = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos({channelPos.x + width - 222 * scale, channelPos.y + 13 * scale});
+    ImGui::SetNextItemWidth(210 * scale);
+    ImGui::BeginDisabled(!editable);
+    int pickedChannel = state.updates.nightly ? 1 : 0;
+    const char* channels[] = {"Stable", "Nightly"};
+    if (ImGui::Combo("##channel", &pickedChannel, channels, 2)) {
+        actions.preferences.nightly = pickedChannel == 1;
+        actions.changePreferences = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SetCursorScreenPos(afterChannel);
     const auto startup = ImGui::GetCursorScreenPos();
     info_row("startup", tr("Buscar actualizaciones al iniciar", "Check for updates on startup"),
-             tr("Consulta GitHub al abrir el launcher. Tú decides cuándo descargar.", "Check GitHub when the launcher opens. You decide when to download."),
+             tr("Consulta GitHub al abrir el launcher. También puedes buscar en Versiones.", "Check GitHub when launching. Manual checks remain available in Builds."),
              state.checkAtStartup ? kGood : kMutedText, nullptr, assets, scale, width);
     const auto afterStartup = ImGui::GetCursorScreenPos();
     if (toggle_switch("##check-startup", {startup.x + width - 58 * scale, startup.y + 18 * scale},
@@ -1400,6 +1420,22 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
         actions.toggleStartupCheck = true;
     }
     ImGui::SetCursorScreenPos(afterStartup);
+    const auto preference = [&](const char* id, const char* title, const char* hint, bool& enabled) {
+        const auto pos = ImGui::GetCursorScreenPos();
+        info_row(id, title, hint, enabled ? kGood : kMutedText, nullptr, assets, scale, width);
+        const auto next = ImGui::GetCursorScreenPos();
+        if (toggle_switch(id, {pos.x + width - 58 * scale, pos.y + 18 * scale}, enabled, editable, scale)) {
+            enabled = !enabled;
+            actions.changePreferences = true;
+        }
+        ImGui::SetCursorScreenPos(next);
+    };
+    preference("##auto-download", tr("Descargar automáticamente", "Download automatically"),
+               tr("Prepara la actualización. Tú confirmas la instalación.", "Download in advance. You approve installation."),
+               actions.preferences.autoDownload);
+    preference("##keep-previous", tr("Conservar versión anterior", "Keep previous version"),
+               tr("Copia adicional de programas y partidas en .solstice/channel-backups.",
+                  "Extra program and save backup in .solstice/channel-backups."), actions.preferences.keepPrevious);
     section_heading("MODS", assets, scale);
     const ImVec2 warning = ImGui::GetCursorScreenPos();
     info_row("mod-warning", tr("Confirmar cambios de mods", "Confirm mod changes"),
@@ -1460,8 +1496,11 @@ void draw_campaigns(const Snapshot& state, const Assets& assets, float scale, fl
 }
 
 void draw_install(const Snapshot& state, const Assets& assets, float scale, float width, Actions& actions) {
-    section_heading("PROJECT SOLSTICE", assets, scale);
+    const auto installedLabel = std::string(state.installed.nightly ? "NIGHTLY" : "STABLE")
+                              + (state.installedRelease.empty() ? "" : "  ·  " + state.installedRelease);
+    section_heading(installedLabel.c_str(), assets, scale);
     const bool ready = state.updatePhase == UpdatePhase::available;
+    const bool changing = state.installed.nightly != state.updates.nightly;
     const auto componentRow = [&](const char* id, const char* name, const std::string& installed,
                                   const update::Component& part, update::Choice choice) {
         std::string summary = installed.empty() ? tr("No instalado", "Not installed") : installed;
@@ -1512,7 +1551,13 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
     case UpdatePhase::available:
         if (state.recommended == update::Choice::full) {
             detail = tr("Instalador completo disponible · ", "Full installer available · ") + latest.version;
-            button = tr("INSTALAR TODO", "INSTALL ALL");
+            if (changing) {
+                detail = state.updates.nightly
+                    ? tr("Nightly experimental. Se copiarán tus partidas antes del cambio.", "Experimental Nightly. Saves will be backed up first.")
+                    : tr("Se restaurarán los programas estables y se copiarán tus partidas.", "Stable programs will replace Nightly. Saves will be backed up.");
+            }
+            button = changing ? (state.updates.nightly ? tr("USAR NIGHTLY", "USE NIGHTLY") : tr("VOLVER A STABLE", "RETURN TO STABLE"))
+                              : tr("INSTALAR TODO", "INSTALL ALL");
         } else {
             detail = tr("Selecciona el componente que quieres actualizar.", "Select the component to update.");
             button = tr("BUSCAR", "CHECK");
@@ -1533,7 +1578,14 @@ void draw_install(const Snapshot& state, const Assets& assets, float scale, floa
         button = tr("REINTENTAR", "RETRY");
         break;
     }
-    if (info_row("update", "Project Solstice", detail, dot, button, assets, scale, width)) {
+    std::string updateTitle = state.updates.nightly ? "Nightly" : "Stable";
+    if (!latest.version.empty()) {
+        updateTitle += "  ·  " + latest.version;
+    }
+    if (ready && state.prefetched) {
+        updateTitle += tr("  ·  Descarga verificada", "  ·  Download verified");
+    }
+    if (info_row("update", updateTitle.c_str(), detail, dot, button, assets, scale, width)) {
         if (ready && state.recommended == update::Choice::full) {
             actions.update = true;
         } else {

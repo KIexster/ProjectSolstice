@@ -261,7 +261,7 @@ void Model::refresh() {
     std::error_code error;
     const bool found = !root.empty() && std::filesystem::exists(root / L"destiny2.exe", error);
     std::string version = found ? game_file_version(root) : std::string();
-    std::string installed = found ? read_installed_release(root) : std::string();
+    std::string installed = found ? read_installed_release(root, SETUP_NIGHTLY != 0) : std::string();
     const bool running = destiny_running();
     std::error_code settingsError;
     const bool hasSettings = found && std::filesystem::exists(root / L"bin" / L"x64" / L"Sunrise" / L"settings.json", settingsError);
@@ -475,6 +475,9 @@ void Model::run_install(std::filesystem::path root, bool desktop) {
         if (!m_testMode) {
             if (!save_interface_language(interfaceLanguage.load())) {
                 append(tr("No se pudo guardar el idioma del launcher.", "Could not save the launcher language."));
+            }
+            if (!remember_channel(SETUP_NIGHTLY != 0)) {
+                append(tr("No se pudo guardar el canal.", "Could not save the update channel."));
             }
             remember_game_root(root);
             const bool menu = create_shortcut(known_folder(FOLDERID_Programs) / L"Project Solstice.lnk", launcherExe);

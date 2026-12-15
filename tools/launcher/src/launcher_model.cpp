@@ -61,8 +61,22 @@ namespace {
     if (!std::regex_search(content, match, kRelease)) {
         return {};
     }
-    const std::string release = match[1].str();
+    static const std::regex nightlyRelease(R"re("nightlyRelease"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)")re");
+    std::string release = match[1].str();
+    const bool nightly = std::regex_search(content, match, nightlyRelease);
+    if (nightly) {
+        release = match[1].str();
+    }
     if (runtime) {
+        runtime->nightly = nightly;
+        static const std::regex appId(R"re("launcherSource"\s*:\s*"([0-9a-f]{40})")re");
+        static const std::regex gameId(R"re("runtimeSource"\s*:\s*"([0-9a-f]{40})")re");
+        if (std::regex_search(content, match, appId)) {
+            runtime->launcherSource = match[1].str();
+        }
+        if (std::regex_search(content, match, gameId)) {
+            runtime->runtimeSource = match[1].str();
+        }
         static const std::regex kRuntime(R"re("solsticeVersion"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+-[a-f0-9]{7,40})")re");
         static const std::regex kLauncher(R"re("launcherVersion"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)")re");
         static const std::regex kRuntimeRelease(R"re("runtimeRelease"\s*:\s*"([0-9]+(\.[0-9]+){1,3})")re");
@@ -143,6 +157,13 @@ bool save_interface_language(InterfaceLanguage language) {
     std::filesystem::create_directories(path.parent_path(), error);
     return !error && WritePrivateProfileStringW(L"Interface", L"Language",
         language == InterfaceLanguage::english ? L"en" : L"es", path.c_str());
+}
+
+bool remember_channel(bool nightly) {
+    const auto ini = settings_file(L"launcher.ini");
+    auto value = update::preferences(ini, nightly);
+    value.nightly = nightly;
+    return update::save_preferences(ini, value);
 }
 
 void remember_game_root(const std::filesystem::path& root) {
@@ -277,7 +298,11 @@ std::string game_file_version(const std::filesystem::path& root) {
 
 bool destiny_running() { return game_running(); }
 
-std::string read_installed_release(const std::filesystem::path& root) { return installed_release(root); }
+std::string read_installed_release(const std::filesystem::path& root, bool nightly) {
+    update::Installed current;
+    auto version = installed_release(root, &current);
+    return !version.empty() && current.nightly != nightly ? "0.0.0" : version;
+}
 
 std::filesystem::path pick_folder(void* owner, bool scripts) {
     IFileOpenDialog* dialog = nullptr;
@@ -363,6 +388,7 @@ Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.hideModWarning = !preferences.empty() &&
         GetPrivateProfileIntW(L"Mods", L"HideWarning", 0, preferences.c_str()) == 1;
     refresh_game();
+    m_state.updates = update::preferences(preferences, m_state.installed.nightly);
     check_campaigns();
     refresh_mods();
 }
@@ -547,6 +573,21 @@ void Model::set_language(const std::string& token) {
     }
 }
 
+bool Model::change_preferences(update::Preferences value) {
+    const std::scoped_lock lock(m_lock);
+    if (m_state.updatePhase == UpdatePhase::checking || m_state.updatePhase == UpdatePhase::downloading
+        || m_state.updatePhase == UpdatePhase::starting || !update::save_preferences(settings_file(L"launcher.ini"), value)) {
+        return false;
+    }
+    if (value.nightly != m_state.updates.nightly) {
+        m_state.updatePhase = UpdatePhase::idle;
+        m_state.latest = {};
+        m_state.updateError.clear();
+    }
+    m_state.updates = value;
+    return true;
+}
+
 void Model::start_update_check(std::wstring feed) {
     {
         const std::scoped_lock lock(m_lock);
@@ -558,7 +599,8 @@ void Model::start_update_check(std::wstring feed) {
         m_state.latest = {};
         m_state.recommended = update::Choice::automatic;
         m_state.updateError.clear();
-        m_feed = std::move(feed);
+        m_state.prefetched = false;
+        m_feed = feed == update::kDefaultFeed && m_state.updates.nightly ? update::kNightlyFeed : std::move(feed);
     }
     if (m_updateWorker.joinable()) {
         m_updateWorker.join();
@@ -589,7 +631,9 @@ void Model::start_update_check(std::wstring feed) {
     });
 }
 
-void Model::start_update(update::Choice choice) {
+void Model::start_update(update::Choice choice, bool downloadOnly) {
+    bool preserve = false;
+    bool switching = false;
     update::Release release;
     std::filesystem::path root;
     {
@@ -607,7 +651,9 @@ void Model::start_update(update::Choice choice) {
             || choice == update::Choice::automatic) {
             return;
         }
-        if (m_state.gameRunning) {
+        preserve = m_state.updates.keepPrevious;
+        switching = m_state.installed.nightly != release.nightly;
+        if (!downloadOnly && m_state.gameRunning) {
             m_state.updatePhase = UpdatePhase::failed;
             m_state.updateError = tr("Cierra Destiny 2 para actualizar.", "Close Destiny 2 before updating.");
             return;
@@ -619,9 +665,19 @@ void Model::start_update(update::Choice choice) {
     if (m_updateWorker.joinable()) {
         m_updateWorker.join();
     }
-    m_updateWorker = std::thread([this, release, root, choice, extra = m_setupExtra] {
+    m_updateWorker = std::thread([this, release, root, choice, downloadOnly, preserve, switching, extra = m_setupExtra] {
         std::filesystem::path setup;
         std::string failure = update::download_setup(release, root / L".solstice" / L"update", setup, choice);
+        if (failure.empty() && downloadOnly) {
+            const std::scoped_lock lock(m_lock);
+            m_state.prefetched = true;
+            m_state.updatePhase = UpdatePhase::available;
+            return;
+        }
+        if (failure.empty() && (game_running() || ((switching || preserve) && !update::backup(root, preserve)))) {
+            failure = tr("Cierra el juego y comprueba el espacio para la copia de seguridad.",
+                         "Close the game and check free space for the backup.");
+        }
         if (failure.empty()) {
             // The setup closes this launcher, installs with backups, then opens the new launcher (--relaunch).
             std::wstring command = L"\"" + setup.wstring() + L"\" --game \"" + root.wstring() + L"\" --install --relaunch" + extra;

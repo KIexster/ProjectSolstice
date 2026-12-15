@@ -16,7 +16,8 @@ param(
     [string] $MSBuild = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe',
     [string] $DllPath,
     [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $MinimumLauncher = '1.0.0',
-    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $MinimumSolstice = '0.2.8'
+    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $MinimumSolstice = '0.2.8',
+    [switch] $Nightly
 )
 
 Set-StrictMode -Version Latest
@@ -35,7 +36,7 @@ Invoke-Build 'SolsticeCheck.vcxproj' $launcherBin (Join-Path $BuildRoot 'launche
 
 if (-not $DllPath) { $DllPath = Join-Path $BuildRoot 'build\x64\Release\steam_api64.dll' }
 $releases = Join-Path $BuildRoot 'releases'
-& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -DllPath $DllPath -LauncherDirectory $launcherBin -OutputDirectory $releases | Out-Null
+& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -Nightly:$Nightly -DllPath $DllPath -LauncherDirectory $launcherBin -OutputDirectory $releases | Out-Null
 $zip = Join-Path $releases "ProjectSolstice-$Release.zip"
 if (-not (Test-Path -LiteralPath $zip)) { throw "Release ZIP missing: $zip" }
 
@@ -44,7 +45,7 @@ function New-SetupAsset([string] $Kind, [string] $ZipPath, [string] $Version, [s
     $generated = Join-Path $BuildRoot "setup\$Kind\generated"
     [IO.Directory]::CreateDirectory($generated) | Out-Null
     Set-Content -LiteralPath (Join-Path $generated 'setup_release.h') -Encoding ascii -Value @(
-        '#pragma once', "#define SETUP_COMPONENT `"$Kind`"", "#define SOLSTICE_SETUP_RELEASE `"$Release`"",
+        '#pragma once', "#define SETUP_NIGHTLY $([int]$Nightly.IsPresent)", "#define SETUP_COMPONENT `"$Kind`"", "#define SOLSTICE_SETUP_RELEASE `"$Release`"",
         "#define SETUP_SOLSTICE_VERSION `"$($package.solsticeVersion)`"",
         "#define SETUP_LAUNCHER_VERSION `"$($package.launcherVersion)`"")
     Set-Content -LiteralPath (Join-Path $generated 'setup_release.rc2') -Encoding ascii -Value @(

@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   release:
     name: Release x64
@@ -43,3 +46,47 @@ jobs:
             build/x64/Release/steam_api64.dll
             build/x64/Release/steam_api64.pdb
           if-no-files-found: error
+
+      - name: Package Nightly
+        shell: pwsh
+        run: |
+          $dll = Get-Item 'build/x64/Release/steam_api64.dll'
+          $version = $dll.VersionInfo.ProductVersion.Split('-')[0]
+          $number = "$version.$env:GITHUB_RUN_NUMBER"
+          $root = Join-Path $env:RUNNER_TEMP 'nightly'
+          ./tools/install/New-SolsticeSetup.ps1 -Release $number -Nightly -BuildRoot $root -DllPath $dll.FullName -MSBuild (Get-Command msbuild.exe).Source
+          Copy-Item "$root/releases/ProjectSolstice-$number/release.json" "$root/releases/manifest.json"
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: nightly-packages
+          path: |
+            ${{ runner.temp }}/nightly/releases/*.exe
+            ${{ runner.temp }}/nightly/releases/*.exe.sha256
+            ${{ runner.temp }}/nightly/releases/manifest.json
+          if-no-files-found: error
+          retention-days: 3
+
+  publish-nightly:
+    needs: release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: solstice-nightly
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-packages
+          path: ${{ runner.temp }}/packages
+      - name: Refresh rolling prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/install/Publish-Nightly.ps1 -Directory "$env:RUNNER_TEMP/packages" -Commit $env:GITHUB_SHA

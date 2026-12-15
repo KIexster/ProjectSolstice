@@ -66,6 +66,8 @@ struct Snapshot final {
     update::Installed installed;
     update::Choice recommended{update::Choice::automatic};
     bool checkAtStartup{true};
+    update::Preferences updates;
+    bool prefetched{};
     campaigns::Report campaignContent;
     std::string campaignMessage;
     std::string updateError;
@@ -107,7 +109,8 @@ public:
     /** Asks GitHub (or a test feed) for the newest release, on a worker thread. */
     void start_update_check(std::wstring feed);
     /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */
-    void start_update(update::Choice choice = update::Choice::automatic);
+    void start_update(update::Choice choice = update::Choice::automatic, bool downloadOnly = false);
+    [[nodiscard]] bool change_preferences(update::Preferences value);
     [[nodiscard]] bool set_check_at_startup(bool enabled);
     /** Re-reads the mods folder. */
     void refresh_mods();
@@ -138,6 +141,7 @@ private:
 [[nodiscard]] std::filesystem::path find_game_root();
 
 /** Saves the game folder for the launcher's next start (one line in %LOCALAPPDATA%\ProjectSolstice\launcher.txt). */
+[[nodiscard]] bool remember_channel(bool nightly);
 void remember_game_root(const std::filesystem::path& root);
 
 /** @return destiny2.exe's FileVersion string, such as 86657.20.08.23.1800.d2_rc, or empty when unreadable. */
@@ -147,7 +151,7 @@ void remember_game_root(const std::filesystem::path& root);
 [[nodiscard]] bool destiny_running();
 
 /** @return The release recorded in <root>\.solstice\release.json, or empty when Project Solstice is not installed. */
-[[nodiscard]] std::string read_installed_release(const std::filesystem::path& root);
+[[nodiscard]] std::string read_installed_release(const std::filesystem::path& root, bool nightly = false);
 
 /** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
 [[nodiscard]] std::filesystem::path pick_folder(void* owner, bool scripts = false);
