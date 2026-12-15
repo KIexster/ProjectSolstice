@@ -1,5 +1,7 @@
 #include "solstice_config.h"
 
+#include <cstdio>
+
 #include "../../core/json/reader.h"
 
 namespace solstice::config {
@@ -105,6 +107,20 @@ ParseResult parse(std::string_view text, Config& output) noexcept {
                 return skip();
             });
         }
+        if (key == "characterSelect") {
+            return object(reader, [&](std::string_view field) {
+                if (field == "keyLightYawDegrees") {
+                    float degrees = 0.0F;
+                    if (!reader.floating_point(degrees) || !(degrees >= -180.0F && degrees <= 180.0F)) {
+                        refused = field;
+                        return false;
+                    }
+                    parsed.characterSelect.keyLightYawDegrees = degrees;
+                    return true;
+                }
+                return skip();
+            });
+        }
         return skip();
     });
 
@@ -137,6 +153,11 @@ std::string serialize(const Config& config) {
     append_bool(out, "    ", "loadoutStudio", config.features.loadoutStudio, false);
     append_bool(out, "    ", "movementWithoutCheats", config.features.movementWithoutCheats, false);
     append_bool(out, "    ", "sortedIndexMerge", config.features.sortedIndexMerge, true);
+    out.append("  },\n");
+    out.append("  \"characterSelect\": {\n");
+    char degrees[32];
+    std::snprintf(degrees, sizeof(degrees), "%g", static_cast<double>(config.characterSelect.keyLightYawDegrees));
+    out.append("    \"keyLightYawDegrees\": ").append(degrees).append("\n");
     out.append("  }\n");
     out.append("}\n");
     return out;

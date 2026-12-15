@@ -36,9 +36,22 @@ struct Features {
     friend bool operator==(const Features&, const Features&) = default;
 };
 
+/** Character select. */
+struct CharacterSelect {
+    /**
+     * Turns the scene's warm key light (and its shadows) about the vertical axis, in degrees, counterclockwise seen
+     * from above, to match the light shaft drawn from the top left. 0 leaves the game's light alone. Values outside
+     * -180..180 are refused.
+     */
+    float keyLightYawDegrees{-76.0F};
+
+    friend bool operator==(const CharacterSelect&, const CharacterSelect&) = default;
+};
+
 struct Config {
     std::uint32_t schemaVersion{kSchemaVersion};
     Features features{};
+    CharacterSelect characterSelect{};
     /** Refuse to run on a client other than build 86657 (the error is shown, not a crash). */
     bool enforceClientCheck{true};
 
