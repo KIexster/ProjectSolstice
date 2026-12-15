@@ -55,4 +55,37 @@ int main() {
     r.solstice.bytes = 4;
     assert(!download_setup(r, "downloads", out, Choice::solstice).empty());
     std::puts("PASS isolated downloads, corrupt hash, retry and wrong length");
+
+    assert(!preferences(ini, false).nightly && preferences(ini, true).nightly);
+    assert(save_preferences(ini, {true, true, false}));
+    auto prefs = preferences(ini, false);
+    assert(prefs.nightly && prefs.autoDownload && !prefs.keepPrevious);
+    const std::string source(40, 'a');
+    std::ofstream("preview.json") << R"({"tag_name":"nightly","body":"<!-- solstice-nightly:0.2.9.7:)"
+        << source << ":" << source << R"( -->","assets":[{"browser_download_url":")"
+        << std::string(app).insert(app.find("-1.0.1"), ".7") << R"("},{"browser_download_url":")"
+        << std::string(game).insert(game.find("-0.2.8"), ".7")
+        << R"("},{"browser_download_url":"ProjectSolstice-Setup-0.2.9.7.exe"},)"
+        << R"({"browser_download_url":"ProjectSolstice-Setup-0.2.9.7.exe.sha256"}]})";
+    Release preview;
+    assert(fetch_latest(L"preview.json", preview).empty() && preview.nightly);
+    Installed local{"1.0.1", "0.2.8-abcdef0", "0.2.9.6", true, source, source};
+    assert(plan(r, local, "0.2.9.6") == Choice::full);
+    assert(plan(preview, {}, "0.2.8.1") == Choice::full);
+    assert(plan(preview, local, "0.2.9.6") == Choice::automatic);
+    local.launcherSource.clear();
+    assert(plan(preview, local, "0.2.9.6") == Choice::launcher);
+    local.runtimeSource.clear();
+    assert(plan(preview, local, "0.2.9.6") == Choice::full);
+    local.launcherSource = source;
+    assert(plan(preview, local, "0.2.9.7") == Choice::solstice);
+    assert(plan(preview, local, "0.2.9.8") == Choice::automatic);
+    std::ofstream("broken.json") << R"({"tag_name":"nightly"})";
+    assert(!fetch_latest(L"broken.json", preview).empty());
+    fs::create_directories("bin/x64/Sunrise/data");
+    std::ofstream("bin/x64/Sunrise/data/investment.sqlite3") << "abc";
+    assert(backup(fs::current_path(), false));
+    const auto saved = fs::directory_iterator(".solstice/channel-backups")->path();
+    assert(sha256_hex(saved / "bin/x64/Sunrise/data/investment.sqlite3") == hash);
+    std::puts("PASS Nightly metadata, transitions, independent builds, preferences and save backup");
 }

@@ -127,7 +127,9 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     });
 }
 
-[[nodiscard]] std::string sha256_hex(const std::filesystem::path& file) {
+} // namespace
+
+std::string sha256_hex(const std::filesystem::path& file) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     std::string hex;
@@ -159,6 +161,7 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
     return hex;
 }
 
+namespace {
 [[nodiscard]] std::vector<int> parts_of(const std::string& version) {
     std::vector<int> parts;
     std::stringstream stream(version);
@@ -170,6 +173,56 @@ template <typename Sink> [[nodiscard]] std::string http_get(const std::wstring& 
 }
 
 } // namespace
+
+// Never restore user data implicitly. The installer also keeps its own transactional rollback.
+bool backup(const std::filesystem::path& root, bool binaries) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto dest = root / L".solstice" / L"channel-backups"
+                      / (std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(GetCurrentProcessId()));
+    const auto copy = [&](const wchar_t* relative) {
+        const auto source = root / relative;
+        if (!fs::exists(source, error)) {
+            return !error;
+        }
+        const auto target = dest / relative;
+        fs::create_directories(target.parent_path(), error);
+        if (error || !fs::copy_file(source, target, fs::copy_options::none, error)) {
+            return false;
+        }
+        const auto digest = sha256_hex(source);
+        return !digest.empty() && digest == sha256_hex(target);
+    };
+    return copy(L".solstice/release.json") && copy(L"bin/x64/Sunrise/campaigns.ini")
+           && copy(L"bin/x64/Sunrise/data/investment.sqlite3")
+           && copy(L"bin/x64/Sunrise/data/investment.sqlite3-wal")
+           && copy(L"bin/x64/Sunrise/data/investment.sqlite3-shm")
+           && copy(L"bin/x64/Sunrise/data/investment.sqlite3-journal")
+           && (!binaries || (copy(L"bin/x64/steam_api64.dll") && copy(L".solstice/launcher/SolsticeLauncher.exe")
+                            && copy(L".solstice/launcher/SolsticeCheck.exe")));
+}
+
+Preferences preferences(const std::filesystem::path& ini, bool installedNightly) {
+    if (ini.empty()) {
+        return {installedNightly, false, true};
+    }
+    return {GetPrivateProfileIntW(L"Updates", L"Nightly", installedNightly, ini.c_str()) != 0,
+            GetPrivateProfileIntW(L"Updates", L"AutoDownload", 0, ini.c_str()) != 0,
+            GetPrivateProfileIntW(L"Updates", L"KeepPrevious", 1, ini.c_str()) != 0};
+}
+
+bool save_preferences(const std::filesystem::path& ini, Preferences value) {
+    if (ini.empty()) {
+        return false;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(ini.parent_path(), error);
+    const auto write = [&](const wchar_t* key, bool on) {
+        return WritePrivateProfileStringW(L"Updates", key, on ? L"1" : L"0", ini.c_str()) != 0;
+    };
+    return !error && write(L"KeepPrevious", value.keepPrevious) && write(L"AutoDownload", value.autoDownload)
+           && write(L"Nightly", value.nightly);
+}
 
 bool check_on_startup(const std::filesystem::path& ini) {
     return ini.empty() || GetPrivateProfileIntW(L"Updates", L"CheckAtStartup", 1, ini.c_str()) != 0;
@@ -194,6 +247,9 @@ Choice plan(Release& release, const Installed& installed, const std::string& pac
     auto& app = release.launcher;
     auto& game = release.solstice;
     app.available = game.available = false;
+    if (installed.nightly != release.nightly) {
+        return Choice::full;
+    }
     const bool newer = package.empty() || compare_versions(release.version, package) > 0;
     if (package.empty() || installed.launcher.empty() || installed.solstice.empty()
         || (app.url.empty() && game.url.empty())) {
@@ -205,8 +261,9 @@ Choice plan(Release& release, const Installed& installed, const std::string& pac
     const auto runtime = installed.solstice.substr(0, installed.solstice.find('-'));
     const int appOrder = app.url.empty() ? 0 : compare_versions(app.version, installed.launcher);
     const int gameOrder = game.url.empty() ? 0 : compare_versions(game.version.substr(0, game.version.find('-')), runtime);
-    const bool needApp = appOrder > 0;
-    const bool needGame = !game.url.empty() && gameOrder >= 0 && game.version != installed.solstice
+    const bool needApp = release.nightly ? release.launcherSource != installed.launcherSource : appOrder > 0;
+    const bool needGame = release.nightly ? release.runtimeSource != installed.runtimeSource
+                          : !game.url.empty() && gameOrder >= 0 && game.version != installed.solstice
                           && compare_versions(release.version, installed.runtimeRelease) > 0;
     app.available = needApp && compare_versions(runtime, app.minimumPeer) >= 0;
     game.available = needGame && compare_versions(installed.launcher, game.minimumPeer) >= 0;
@@ -232,10 +289,16 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
     }
     static const std::regex kTag(R"re("tag_name"\s*:\s*"v?([0-9]+(\.[0-9]+){1,3})")re");
     std::smatch match;
-    if (!std::regex_search(json, match, kTag)) {
+    static const std::regex nightlyTag(R"re("tag_name"\s*:\s*"nightly")re");
+    static const std::regex marker(R"(solstice-nightly:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\.[1-9][0-9]{0,8}):([0-9a-f]{40}):([0-9a-f]{40}))");
+    release = {};
+    if (std::regex_search(json, nightlyTag) && feed != kDefaultFeed && std::regex_search(json, match, marker)) {
+        release.nightly = true;
+        release.launcherSource = match[2].str();
+        release.runtimeSource = match[3].str();
+    } else if (feed == kNightlyFeed || !std::regex_search(json, match, kTag)) {
         return tr("La última versión publicada no tiene un número válido.", "The latest release has an invalid version number.");
     }
-    release = {};
     release.version = match[1].str();
     const std::string setupName = "ProjectSolstice-Setup-" + release.version + ".exe";
     static const std::regex kUrl(R"re("browser_download_url"\s*:\s*"([^"]+)")re");
@@ -247,6 +310,9 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
         const std::size_t slash = url.find_last_of("/\\");
         const std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
         if (is_web(feed) && url.rfind("https://", 0) != 0) {
+            continue;
+        }
+        if (feed == kNightlyFeed && url != "https://github.com/KIexster/ProjectSolstice/releases/download/nightly/" + name) {
             continue;
         }
         if (feed == kDefaultFeed && url != "https://github.com/KIexster/ProjectSolstice/releases/download/v"
@@ -273,6 +339,10 @@ std::string fetch_latest(const std::wstring& feed, Release& release) {
         } else if (name == setupName + ".sha256") {
             release.checksumUrl = url;
         }
+    }
+    if (release.nightly && (release.launcher.url.empty() || release.solstice.url.empty()
+                            || release.setupUrl.empty() || release.checksumUrl.empty())) {
+        return tr("Nightly incompleta. Reintenta en unos minutos.", "Incomplete Nightly. Try again in a few minutes.");
     }
     return {};
 }
@@ -301,6 +371,12 @@ std::string download_setup(const Release& release, const std::filesystem::path& 
     std::filesystem::create_directories(folder, error);
     const std::string prefix = choice == Choice::launcher ? "Launcher" : choice == Choice::solstice ? "Solstice" : "Setup";
     setup = folder / ("ProjectSolstice-" + prefix + "-" + release.version + ".exe");
+    // Recheck a prefetched installer before use, even after restarting the launcher.
+    if (std::filesystem::is_regular_file(setup, error)
+        && (!part || std::filesystem::file_size(setup, error) == part->bytes) && sha256_hex(setup) == expected) {
+        return {};
+    }
+    error.clear();
     const std::filesystem::path partial = setup.wstring() + L".part";
     if (std::string failure = get_file(widen(part ? part->url : release.setupUrl), partial); !failure.empty()) {
         std::filesystem::remove(partial, error);

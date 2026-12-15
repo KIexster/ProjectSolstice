@@ -1,5 +1,21 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Canales de actualización
+
+- Stable consulta la última versión estable. Nightly consulta la etiqueta fija `nightly` y usa el número de ejecución de Build como cuarto campo. Cambiar de canal exige el paquete completo.
+- El launcher copia la partida y la configuración de campañas en `.solstice/channel-backups` antes del cambio. El instalador completo Nightly guarda otra copia en `.solstice/release-backups/<transacción>/save-backup`. No restaura partidas automáticamente. Cierra el juego antes de actualizar.
+- Pruebas locales con datos simulados: Stable 0.2.8.1 → Nightly → Stable, metadatos incompletos, selección por componente, preferencias y SHA-256. Pendiente validar partidas reales tras volver de Nightly.
+- Solo la tarea de publicación de main puede escribir. Se verifican los cuatro archivos antes de actualizar el marcador de versión. Una ejecución manual de Build en main permite volver a publicar tras corregir un fallo.
+
+## Campañas · 0.2.9 en desarrollo
+
+| Área | Pruebas locales | Pendiente |
+|---|---|---|
+| Contenido | Diagnóstico por misión, importación parcial de archivos simulados y conservación de personalizados | Carga de los Lua reales en el cliente |
+| Partidas | Esquemas 1 y 2 reconstruidos y reabiertos dos veces. Esquema 3 con apariencia de 36 bytes. Fallos de lectura y guardado | Partidas representativas y comparación visual |
+| Nueva Luz y Guerra Roja | Director simulado, selección ambigua, reintento, llegada a la Torre, encargo simulado y Homecoming → Adieu | Creador, Amanda, catálogo, objetivos y HUD reales |
+| Distribución | Actualización aislada de 0.2.8.1 a la compilación local de 0.2.9 con mod de prueba | Candidato final y publicación |
+
 ## Actualizaciones por componente
 
 | Función | Cobertura |

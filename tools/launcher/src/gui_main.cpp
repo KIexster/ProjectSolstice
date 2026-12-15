@@ -45,7 +45,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             feed = value;
         } else if (option == L"--tab") {
             const std::wstring_view page = value;
-            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : page == L"mods" ? 3 : page == L"settings" ? 4 : page == L"news" ? 5 : 0);
+            launcher::ui::set_page(page == L"expansions" ? 1 : page == L"install" ? 2 : page == L"mods" ? 3 : page == L"settings" ? 4 : page == L"news" ? 5 : page == L"campaigns" ? 6 : 0);
         } else if (option == L"--simulate") {
             const std::wstring_view state = value;
             simulation = state == L"missing" ? launcher::Simulation::missing
@@ -124,11 +124,32 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             MessageBoxW(frame.window, tr(L"No se pudo guardar la preferencia.", L"Could not save this preference."),
                         L"Project Solstice", MB_OK | MB_ICONWARNING);
         }
+        if (actions.changePreferences) {
+            if (!model.change_preferences(actions.preferences)) {
+                MessageBoxW(frame.window, tr(L"No se pudo guardar el ajuste de actualizaciones.", L"Could not save update settings."),
+                            L"Project Solstice", MB_OK | MB_ICONWARNING);
+            } else if (state.updates.nightly != actions.preferences.nightly && state.checkAtStartup
+                       && simulation == launcher::Simulation::none) {
+                model.start_update_check(feed);
+            }
+        }
+        if (actions.checkCampaigns) {
+            model.check_campaigns();
+        }
+        if (actions.importCampaigns) {
+            const auto source = launcher::pick_folder(frame.window, true);
+            if (!source.empty()) {
+                model.check_campaigns(source);
+            }
+        }
         if (actions.checkUpdates) {
             model.start_update_check(feed);
         }
         if (actions.update || (autoUpdate && state.updatePhase == launcher::UpdatePhase::available)) {
             model.start_update(actions.component);
+        } else if (!actions.changePreferences && !actions.checkUpdates && state.updates.autoDownload && !state.prefetched
+                   && state.gameFound && state.updatePhase == launcher::UpdatePhase::available) {
+            model.start_update(launcher::update::Choice::automatic, true);
         }
         if (state.updatePhase == launcher::UpdatePhase::starting) {
             PostMessageW(frame.window, WM_CLOSE, 0, 0);

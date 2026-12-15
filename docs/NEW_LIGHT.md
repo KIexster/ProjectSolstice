@@ -16,6 +16,19 @@ en `bin\x64\Sunrise\scripts`, incluido `mission_launchpad\mission_launchpad.lua`
 `lib`. El guion de referencia todavía carece de algunas escenas, movimientos y entregas de objetos.
 Se conserva el equipo inicial de clase para evitar depender de las entregas pendientes.
 
+## Comprobación previa en Launcher 1.0.1
+
+1. Abrir **Campañas**. Cada fila muestra el primer archivo ausente, vacío o diferente respecto a la [revisión de referencia](https://github.com/stanuwu/SunriseMissions/tree/f360baf2b49f2da0840140c994d28adfa62f50f4). **Copiar enlace** copia la dirección de esa revisión. El instalador de Solstice no distribuye los guiones.
+2. Con el juego cerrado, elegir **Importar** y seleccionar una carpeta local que contenga `lib` y las carpetas de misión. Se comprueban `lib/campaign.lua`, `lib/flow.lua`, `lib/mission_lib.lua` y los archivos principales de `mission_launchpad`, `mission_towerfall` y `mission_journey`. La [lista de hashes](../tools/launcher/src/campaign_content.h) corresponde a los bytes originales. Cambiar finales de línea también cambia el hash.
+3. Solo se copian archivos coincidentes que falten. Un archivo vacío, modificado o personalizado ya instalado se conserva. Para sustituirlo, guardar primero una copia fuera de scripts y retirarlo manualmente antes de importar. **Verificar** vuelve a leer la instalación.
+4. Las tres misiones comparten las bibliotecas. La ausencia de una misión posterior no impide verificar Nueva Luz. El indicador es informativo y no bloquea el juego libre. No comprueba objetivos, escenas o compatibilidad real del catálogo.
+
+## Recuperación en órbita
+
+Con el HUD activo, un aviso explica si falta el guion principal, falla la consulta de progreso o hay un destino ausente o ambiguo. Las consultas fallidas se reintentan hasta tres veces. Mientras el aviso permita reintentar, usar **Ctrl+Mayús+R** con el juego en primer plano o **Esc** para cancelar durante esa visita a órbita. No hace falta abrir Activity Hub.
+
+Si el aviso indica guardado pendiente, esperar sin cerrar el juego. Se reintenta una vez por segundo y se bloquean los lanzamientos automáticos hasta confirmar el cambio. El reintento en memoria no garantiza recuperar el evento si se interrumpe el proceso antes de escribir.
+
 ## Partidas anteriores
 
 Los personajes existentes conservan sus identificadores, sus objetos y su cabecera de apariencia.

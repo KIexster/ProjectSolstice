@@ -6,6 +6,13 @@ Propuesta del 14 de diciembre de 2026 · [Auditoría de partida](AUDIT_0_2_8.md)
 
 **0.3.0** debe permitir aceptar el encargo de Amanda, jugar las 16 misiones por orden desde órbita y retomar la siguiente al volver a entrar. El jugador conserva el control para cancelar o explorar. El alcance es la continuidad de la campaña. Diario nativo, paridad de cinemáticas, cooperativo y nuevas expansiones quedan para hitos separados, salvo que un elemento sea indispensable para avanzar.
 
+## Avance local del primer bloque de 0.2.9
+
+- 29-02. Launcher 1.0.1 verifica seis archivos individuales e importa los ausentes. Falta probar la revisión externa con el cliente.
+- 29-03 a 29-05. Las regresiones de confirmación de la PR #5 siguen pasando. Se añadieron lecturas fallidas, escrituras sin filas afectadas y pruebas sintéticas de partidas anteriores. Siguen pendientes la recuperación tras cierre forzado y las partidas representativas.
+- 29-06. El Director evita elegir la primera coincidencia cuando hay varias rutas posibles. La comprobación final requiere el catálogo de 86657. El HUD ofrece reintento ante fallos recuperables.
+- 29-07. La secuencia hasta Adieu pasó en simulación. No se acreditan misiones jugadas. El siguiente ensayo debe verificar el primer inicio con una cuenta nueva y con una ranura adicional, la entrega real del encargo de Amanda y la transición Homecoming → Adieu.
+
 ## Orden de trabajo
 
 1. Alinear el punto de partida con el contenido de la PR #4 y comprobar el commit de la DLL. Preparar perfiles desechables y una instalación limpia antes de tocar la persistencia.

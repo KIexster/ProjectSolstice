@@ -242,22 +242,26 @@ IntroStage intro_stage(std::uint64_t character) noexcept {
     const std::lock_guard lock(g_mutex);
     Statement query("SELECT stage FROM solstice_intro WHERE character_soid=?");
     IntroStage stage{};
-    if (query.parameters(character) && query.step() == SQLITE_ROW && query.column(0, stage)) {
+    if (!query.parameters(character)) {
+        return IntroStage::unavailable;
+    }
+    const int result = query.step();
+    if (result == SQLITE_ROW && query.column(0, stage)
+        && (stage == IntroStage::newLight || stage == IntroStage::tower)) {
         return stage;
     }
-    return IntroStage::none;
+    return result == SQLITE_DONE ? IntroStage::none : IntroStage::unavailable;
 }
 
 bool advance_intro(std::uint64_t character, IntroStage stage) noexcept {
     const std::lock_guard lock(g_mutex);
-    if (stage == IntroStage::none || intro_stage(character) != stage) {
+    if ((stage != IntroStage::newLight && stage != IntroStage::tower) || intro_stage(character) != stage) {
         return false;
     }
-    if (stage == IntroStage::tower) {
-        return clear_intro(character);
-    }
-    Statement next("UPDATE solstice_intro SET stage=2 WHERE character_soid=?");
-    return next.write(character);
+    Statement next(stage == IntroStage::tower
+                       ? "DELETE FROM solstice_intro WHERE character_soid=? AND stage=2"
+                       : "UPDATE solstice_intro SET stage=2 WHERE character_soid=? AND stage=1");
+    return next.write(character) && sqlite3_changes(g_database) == 1;
 }
 
 /** Saves are synchronous, so shutdown only closes the handle and discards session fields. */

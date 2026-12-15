@@ -331,13 +331,25 @@ function Invoke-SolsticeInstall {
             }
             if (Test-Path -LiteralPath $target -PathType Container) { @(Get-PlainFiles $target) | Out-Null }
         }
+        $nightly = $release.PSObject.Properties['nightly'] -and $release.nightly -eq $true
+        $launcherSource = $runtimeSource = ''
+        if ($nightly) {
+            $launcherSource = $release.launcherSource
+            $runtimeSource = $release.runtimeSource
+            if ($release.release -notmatch '^\d+\.\d+\.\d+\.[1-9]\d{0,8}$' -or
+                $launcherSource -notmatch '^[a-f0-9]{40}$' -or $runtimeSource -notmatch '^[a-f0-9]{40}$') {
+                throw 'Invalid nightly package.'
+            }
+        }
         $receiptPath = Join-SafePath $root '.solstice/release.json'
         if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
             $previous = Read-Object $receiptPath
-            $oldVersion = $null; $newVersion = $null
-            if ($previous.PSObject.Properties['release'] -and
-                [version]::TryParse([string]$previous.release, [ref]$oldVersion) -and
-                [version]::TryParse([string]$release.release, [ref]$newVersion) -and $oldVersion -gt $newVersion) {
+            $wasNightly = $previous.PSObject.Properties['nightlyRelease'] -and !!$previous.nightlyRelease
+            if ($kind -ne 'Setup' -and $nightly -ne $wasNightly) { throw 'Use a full installer to switch channels.' }
+            $prior = if ($wasNightly) { $previous.nightlyRelease } else { $previous.release }
+            $oldVersion = [version]$prior
+            $newVersion = [version]$release.release
+            if ($nightly -eq $wasNightly -and $oldVersion -gt $newVersion) {
                 throw "This release will not downgrade Project Solstice $oldVersion to $newVersion. Use -Restore with its matching backup instead."
             }
         } elseif ($Update -or $kind -ne 'Setup') {
@@ -355,13 +367,21 @@ function Invoke-SolsticeInstall {
             $lastRuntime = if ($previous.PSObject.Properties['runtimeRelease']) { $previous.runtimeRelease } else { $previous.release }
             $oldRuntime = [version]($previous.solsticeVersion.Split('-')[0])
             if ($kind -eq 'Launcher') {
-                if ([version]$launcherVersion -le [version]$previous.launcherVersion -or $oldRuntime -lt [version]$release.minimumPeer) {
+                if ($nightly) {
+                    if ($previous.launcherSource -eq $launcherSource) { throw 'Launcher revision already installed.' }
+                    $runtimeSource = $previous.runtimeSource
+                }
+                if ((!$nightly -and [version]$launcherVersion -le [version]$previous.launcherVersion) -or $oldRuntime -lt [version]$release.minimumPeer) {
                     throw 'Launcher update is not newer or needs a newer runtime.'
                 }
                 $solsticeVersion = $previous.solsticeVersion
                 $runtimeRelease = $lastRuntime
                 $peer = 'bin/x64/steam_api64.dll'
             } else {
+                if ($nightly) {
+                    if ($previous.runtimeSource -eq $runtimeSource) { throw 'Runtime revision already installed.' }
+                    $launcherSource = $previous.launcherSource
+                }
                 if ([version]($solsticeVersion.Split('-')[0]) -lt $oldRuntime -or $solsticeVersion -eq $previous.solsticeVersion -or
                     $newVersion -le [version]$lastRuntime -or [version]$previous.launcherVersion -lt [version]$release.minimumPeer) {
                     throw 'Runtime update is not newer or needs a newer launcher.'
@@ -416,6 +436,16 @@ function Invoke-SolsticeInstall {
         [IO.Directory]::CreateDirectory($transaction) | Out-Null
         $stage = Join-SafePath $transaction 'new'
         [IO.Directory]::CreateDirectory($stage) | Out-Null
+        # Also protect saves on first manual installation of a nightly, without relying on the launcher.
+        if ($nightly -and $kind -eq 'Setup') {
+            foreach ($name in 'campaigns.ini','data/investment.sqlite3','data/investment.sqlite3-wal','data/investment.sqlite3-shm','data/investment.sqlite3-journal') {
+                $file = Join-SafePath $root "bin/x64/Sunrise/$name"
+                Assert-PlainPath $file
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                    Copy-Verified $file (Join-SafePath $transaction "save-backup/$name")
+                }
+            }
+        }
         # Stage and hash everything before touching any installed file.
         foreach ($entry in $release.files) {
             $from = Join-SafePath (Join-Path $PSScriptRoot 'payload') $entry.path
@@ -426,7 +456,10 @@ function Invoke-SolsticeInstall {
         # Runtime-only staging has no launcher or license directory.
         [IO.Directory]::CreateDirectory((Join-SafePath $stage '.solstice')) | Out-Null
         Write-Json (Join-SafePath $stage '.solstice/release.json') ([ordered]@{
-            schema = 1; product = 'Project Solstice'; release = $release.release
+            # Older stable installers compare only "release". Keep experimental builds outside that ordering.
+            schema = 1; product = 'Project Solstice'; release = $(if ($nightly) { '0.0.0' } else { $release.release })
+            nightlyRelease = $(if ($nightly) { $release.release } else { '' })
+            launcherSource = $launcherSource; runtimeSource = $runtimeSource
             solsticeVersion = $solsticeVersion; launcherVersion = $launcherVersion
             runtimeRelease = $runtimeRelease; fullRelease = $fullRelease
             installedUtc = [DateTime]::UtcNow.ToString('o'); backup = $transaction; files = $receiptFiles

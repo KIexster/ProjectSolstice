@@ -8,6 +8,19 @@ namespace solstice::launcher::update {
 /** The GitHub releases the launcher reads: public, so no token is needed or stored. */
 inline constexpr const wchar_t* kDefaultFeed = L"https://api.github.com/repos/KIexster/ProjectSolstice/releases/latest";
 
+inline constexpr const wchar_t* kNightlyFeed = L"https://api.github.com/repos/KIexster/ProjectSolstice/releases/tags/nightly";
+
+[[nodiscard]] bool backup(const std::filesystem::path& root, bool binaries);
+struct Preferences {
+    bool nightly{};
+    bool autoDownload{};
+    bool keepPrevious{true};
+};
+[[nodiscard]] Preferences preferences(const std::filesystem::path& ini, bool installedNightly);
+[[nodiscard]] bool save_preferences(const std::filesystem::path& ini, Preferences value);
+
+[[nodiscard]] std::string sha256_hex(const std::filesystem::path& file);
+
 /** Stored separately from the game settings. A missing preference enables checks. */
 [[nodiscard]] bool check_on_startup(const std::filesystem::path& ini);
 [[nodiscard]] bool save_startup_check(const std::filesystem::path& ini, bool enabled);
@@ -27,10 +40,16 @@ struct Installed final {
     std::string launcher;
     std::string solstice;
     std::string runtimeRelease;
+    bool nightly{};
+    std::string launcherSource;
+    std::string runtimeSource;
 };
 
 /** The newest published release, as far as the launcher needs it. */
 struct Release final {
+    bool nightly{};
+    std::string launcherSource;
+    std::string runtimeSource;
     Component launcher;
     Component solstice;
     std::string version;      ///< "0.2.3", from the tag "v0.2.3".

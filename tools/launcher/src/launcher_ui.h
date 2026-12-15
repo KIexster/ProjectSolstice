@@ -41,9 +41,13 @@ struct Actions final {
     bool openBackups{};
     /** Index in game_languages() the user picked, or -1. */
     int language{-1};
+    bool checkCampaigns{};
+    bool importCampaigns{};
     bool checkUpdates{};
     bool update{};
     bool toggleStartupCheck{};
+    bool changePreferences{};
+    update::Preferences preferences;
     update::Choice component{update::Choice::automatic};
     /** Mods page: the mod to switch, and to which state. */
     std::string modToggle;

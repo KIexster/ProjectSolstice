@@ -15,7 +15,8 @@ param(
     [string] $DllPath = 'F:\Compilaciones\ProjectSolstice\build\x64\Release\steam_api64.dll',
     # SolsticeLauncher.exe and SolsticeCheck.exe, built from tools\launcher.
     [string] $LauncherDirectory = 'F:\Compilaciones\ProjectSolstice\launcher\bin',
-    [string] $OutputDirectory = 'F:\Compilaciones\ProjectSolstice\releases'
+    [string] $OutputDirectory = 'F:\Compilaciones\ProjectSolstice\releases',
+    [switch] $Nightly
 )
 
 Set-StrictMode -Version Latest
@@ -66,7 +67,15 @@ $launcherVersion = (Get-Item -LiteralPath (Join-Path $payload '.solstice\launche
 if ($solsticeVersion -cnotmatch '^\d+\.\d+\.\d+-([a-f0-9]{7,40})$') { throw 'Build a versioned Solstice DLL first.' }
 $commit = $Matches[1]
 if ($launcherVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Build a versioned launcher first.' }
+$launcherSource = $runtimeSource = ''
+if ($Nightly) {
+    if ($Release -notmatch '^\d+\.\d+\.\d+\.[1-9]\d{0,8}$') { throw 'Nightly needs a positive build number.' }
+    $launcherSource = git -C $repo rev-parse HEAD:tools/launcher
+    $runtimeSource = git -C $repo rev-parse HEAD:Sunrise
+    if ($launcherSource -notmatch '^[a-f0-9]{40}$' -or $runtimeSource -notmatch '^[a-f0-9]{40}$') { throw 'Missing source revisions.' }
+}
 $manifest = [ordered]@{
+    nightly = [bool]$Nightly; launcherSource = $launcherSource; runtimeSource = $runtimeSource
     schema = 1; product = 'Project Solstice'; release = $Release; gameBuild = 86657
     solsticeVersion = $solsticeVersion; launcherVersion = $launcherVersion
     runtime = '0.6.0.0'; base = "Solstice $commit"; createdUtc = [DateTime]::UtcNow.ToString('o')

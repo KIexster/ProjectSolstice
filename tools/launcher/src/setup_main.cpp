@@ -72,7 +72,7 @@ struct Actions final {
 
 Actions draw(const setup::Snapshot& state, const ui::Assets& assets, float scale) {
     Actions actions{};
-    const std::string subtitle = tr("Instalador  ·  versión ", "Setup  ·  version ") + state.packageRelease;
+    const std::string subtitle = std::string(SETUP_NIGHTLY ? "Nightly  ·  " : "Stable  ·  ") + state.packageRelease;
     ui::begin_page(subtitle.c_str(), assets, scale);
     const bool busy = state.phase == setup::Phase::installing;
 

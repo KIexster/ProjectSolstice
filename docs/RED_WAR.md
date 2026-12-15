@@ -3,6 +3,10 @@
 Estado experimental. El encadenado tiene pruebas con un catálogo simulado. Queda pendiente probar cada misión
 con el cliente 86657 y los guiones instalados.
 
+## Alcance de la 0.2.9
+
+La pestaña [Campañas](NEW_LIGHT.md#comprobación-previa-en-launcher-101) comprueba Homecoming y Adieu. Para el resto de la ruta se requieren los guiones adicionales correspondientes. La prueba automatizada usa una instancia simulada del encargo. Queda pendiente comprobar la entrega de Amanda y completar los objetivos en el cliente 86657. Los avisos recuperables permiten reintentar desde órbita con Ctrl+Mayús+R.
+
 ## Recorrido previsto
 
 1. En la Torre, aceptar el encargo de la Guerra Roja de Amanda Holliday con el personaje que se va a usar.

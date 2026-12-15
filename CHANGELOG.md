@@ -2,6 +2,17 @@
 
 ## Sin publicar
 
+### Solstice 0.2.9 y Launcher 1.0.1 · Nightly
+
+- Stable sigue siendo el canal predeterminado. El instalador completo de Nightly activa el canal experimental. En Ajustes se puede cambiar de canal, descargar en segundo plano y guardar una copia adicional de los programas. La instalación requiere confirmación.
+- GitHub Actions actualiza una única publicación preliminar `nightly` al pasar las pruebas de main. Cada componente identifica su código por separado. Para volver a Stable desde Nightly se utiliza el instalador completo. La versión estable 1.0.0 del launcher todavía no incluye el selector.
+
+- La pestaña Campañas comprueba los guiones y las bibliotecas de Nueva Luz, Homecoming y Adieu. Importa desde una carpeta local únicamente archivos ausentes con el SHA-256 de referencia. El launcher preserva los archivos personalizados.
+- Nueva Luz distingue una lectura fallida de una introducción completada. El Director espera si está ocupado, rechaza destinos ambiguos y permite reintentar desde órbita con Ctrl+Mayús+R cuando aparece un aviso.
+- Las pruebas cubren migraciones de partidas, fallos de lectura y escritura y la transición simulada desde Nueva Luz hasta Adieu. Queda pendiente la validación jugada.
+
+### Distribución 0.2.8.1
+
 - El launcher busca actualizaciones en GitHub al abrirse. Ajustes permite desactivar la consulta automática y Versiones mantiene la búsqueda manual.
 - Versiones permite actualizar Launcher y Solstice por separado. Cada descarga parcial muestra su tamaño y comprueba su SHA-256. El instalador completo sigue disponible para migración y actualizaciones conjuntas.
 

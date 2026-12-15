@@ -43,7 +43,7 @@ struct Quest {
         }
         for (std::size_t i = 0; i < character.inventory.count; ++i) {
             const auto& item = character.inventory.values[i];
-            if (item.definitionHash == campaign::kQuest && item.quantity > 0) {
+            if (item.definitionHash == campaign::kQuest && item.quantity > 0 && item.instanceSoid) {
                 return {account.primarySoid, character.soid, item.instanceSoid};
             }
         }
@@ -80,6 +80,15 @@ struct Unsaved {
 };
 Unsaved g_unsaved{};
 std::atomic<Countdown> g_hint{};
+std::atomic<Notice> g_notice{};
+unsigned g_readRetries{};
+
+void request_activity(std::uint16_t index) noexcept {
+    g_launching = launch::request(index);
+    if (!g_launching) {
+        g_notice.store(Notice::launchFailed);
+    }
+}
 Countdown g_pending{};
 
 void clear_hint() noexcept {
@@ -127,6 +136,9 @@ void save(std::uint64_t now) noexcept {
             log::writef(log::Channel::client, log::Level::info, "ev=red_war completed=%u", g_unsaved.next);
         }
         g_unsaved = {};
+        if (g_notice.load() == Notice::saveFailed) {
+            g_notice.store(Notice::none);
+        }
         return;
     }
     if (!g_unsaved.reported) {
@@ -179,8 +191,9 @@ void check_completion(std::uint64_t now) noexcept {
         || !core::path::append(path, suffix)) {
         return false;
     }
-    const auto attributes = GetFileAttributesW(path.chars.data());
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    return GetFileAttributesExW(path.chars.data(), GetFileExInfoStandard, &file)
+           && !(file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (file.nFileSizeLow || file.nFileSizeHigh);
 }
 
 } // namespace
@@ -189,9 +202,15 @@ Countdown countdown() noexcept {
     return g_hint.load();
 }
 
-void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
+Notice notice() noexcept {
+    return g_notice.load();
+}
+
+void poll(bool orbit, bool busy, std::uint64_t now, bool cancel, bool retry) noexcept {
     check_completion(now);
     if (!orbit) {
+        g_notice.store(Notice::none);
+        g_readRetries = 0;
         clear_hint();
         g_due = 0;
         g_checked = false;
@@ -199,13 +218,31 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
         return;
     }
     if (g_unsaved.kind != Save::none) {
+        g_notice.store(Notice::saveFailed);
         clear_hint();
         return;
     }
-    if (busy || (cancel && g_pending.seconds)) {
+    if (cancel && (g_pending.seconds || g_notice.load() != Notice::none)) {
         clear_hint();
+        g_notice.store(Notice::none);
         g_checked = true;
         return;
+    }
+    if (busy || g_launching) {
+        // A manual choice during the countdown wins. An occupied Director before
+        // the first orbit check only delays the check until the Director is idle.
+        if (g_pending.seconds) {
+            clear_hint();
+            g_checked = true;
+        }
+        g_due = 0;
+        return;
+    }
+    if (retry && g_notice.load() != Notice::none) {
+        g_notice.store(Notice::none);
+        g_checked = false;
+        g_due = now;
+        g_retries = g_readRetries = 0;
     }
     if (g_checked) {
         return;
@@ -229,14 +266,35 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
         clear_hint();
         g_checked = true;
         const auto rows = state::build_data::activities::entries();
-        if (index < rows.size() && g_progress.matches(rows[index].hash, rows[index].name())
-            && selected_quest() == g_quest && has_script(rows[index].name())) {
-            g_launching = launch::request(index);
+        const auto selected = selected_quest();
+        if (selected.intro == Stage::unavailable) {
+            g_notice.store(Notice::readFailed);
+        } else if (selected == g_quest) {
+            if (index >= rows.size() || !g_progress.matches(rows[index].hash, rows[index].name())) {
+                g_notice.store(Notice::noActivity);
+            } else if (!has_script(rows[index].name())) {
+                g_notice.store(Notice::missingScript);
+            } else {
+                request_activity(index);
+            }
         }
         return;
     }
     g_checked = true;
     const Quest quest = selected_quest();
+    if (quest.intro == Stage::unavailable) {
+        if (!g_readRetries) {
+            log::write(log::Channel::client, log::Level::warn, "ev=new_light result=read_failed");
+        }
+        g_notice.store(Notice::readFailed);
+        if (g_readRetries++ < 3) {
+            g_checked = false;
+            g_due = now + 1000;
+        }
+        return;
+    }
+    g_readRetries = 0;
+    g_notice.store(Notice::none);
     if (g_progress.session && quest == g_quest) {
         // Leaving an unfinished mission must not immediately put the player back in it. Its
         // confirmation may still be on the way, so keep accepting that attempt.
@@ -249,24 +307,36 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
     if (quest.intro != Stage::none) {
         const std::string_view package = quest.intro == Stage::newLight
                                              ? "mission_launchpad" : "city_tower_social_d2";
+        const state::build_data::activities::Definition* match = nullptr;
         for (const auto& row : state::build_data::activities::entries()) {
             if (row.name() != package || state::build_data::activities::plays_movie(row)) {
                 continue;
             }
-            if (quest.intro == Stage::newLight && !has_script(package)) {
-                log::write(log::Channel::client, log::Level::warn, "ev=new_light result=missing_script");
+            if (match) {
+                g_notice.store(Notice::ambiguous);
+                log::writef(log::Channel::client, log::Level::warn,
+                            "ev=new_light ambiguous_activity=%s", package.data());
                 return;
             }
-            if (!(quest == g_quest)) {
-                g_late = {};
-            }
-            g_progress = {};
-            g_quest = quest;
-            g_launching = launch::request(row.index);
+            match = &row;
+        }
+        if (!match) {
+            g_notice.store(Notice::noActivity);
+            log::writef(log::Channel::client, log::Level::warn,
+                        "ev=new_light missing_activity=%s", package.data());
             return;
         }
-        log::writef(log::Channel::client, log::Level::warn,
-                    "ev=new_light missing_activity=%s", package.data());
+        if (quest.intro == Stage::newLight && !has_script(package)) {
+            g_notice.store(Notice::missingScript);
+            log::write(log::Channel::client, log::Level::warn, "ev=new_light result=missing_script");
+            return;
+        }
+        if (!(quest == g_quest)) {
+            g_late = {};
+        }
+        g_progress = {};
+        g_quest = quest;
+        request_activity(match->index);
         return;
     }
     if (!quest.instance || !load(quest)) {
@@ -278,12 +348,13 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
             continue;
         }
         if (!has_script(row.name())) {
+            g_notice.store(Notice::missingScript);
             log::writef(log::Channel::client, log::Level::warn,
                         "ev=red_war missing_script=%s", row.package.data());
             return;
         }
         if (g_retries) {
-            g_launching = launch::request(row.index);
+            request_activity(row.index);
         } else {
             g_pending = {row.index, static_cast<std::uint8_t>(g_progress.next + 1), 4};
             g_hint.store(g_pending);
@@ -292,6 +363,7 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel) noexcept {
         }
         return;
     }
+    g_notice.store(Notice::noActivity);
     log::writef(log::Channel::client, log::Level::warn, "ev=red_war missing_activity=%u",
                 g_progress.next);
 }
@@ -314,6 +386,8 @@ void result(launch::Status status, const state::activity::SessionBinding& bindin
     } else if (status == launch::Status::notReady && g_retries++ < 10) {
         g_checked = false;
         g_due = GetTickCount64() + 1000;
+    } else {
+        g_notice.store(Notice::launchFailed);
     }
 }
 

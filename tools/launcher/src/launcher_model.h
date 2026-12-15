@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "mod_manager.h"
+#include "campaign_content.h"
 #include "update_client.h"
 #include "steam_ownership.h"
 
@@ -65,6 +66,10 @@ struct Snapshot final {
     update::Installed installed;
     update::Choice recommended{update::Choice::automatic};
     bool checkAtStartup{true};
+    update::Preferences updates;
+    bool prefetched{};
+    campaigns::Report campaignContent;
+    std::string campaignMessage;
     std::string updateError;
     /** Mods in bin\x64\Sunrise\mods, enabled and disabled. */
     std::vector<mods::Mod> mods;
@@ -104,10 +109,12 @@ public:
     /** Asks GitHub (or a test feed) for the newest release, on a worker thread. */
     void start_update_check(std::wstring feed);
     /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */
-    void start_update(update::Choice choice = update::Choice::automatic);
+    void start_update(update::Choice choice = update::Choice::automatic, bool downloadOnly = false);
+    [[nodiscard]] bool change_preferences(update::Preferences value);
     [[nodiscard]] bool set_check_at_startup(bool enabled);
     /** Re-reads the mods folder. */
     void refresh_mods();
+    void check_campaigns(const std::filesystem::path& source = {});
     void set_mod_warning_hidden(bool hidden);
     void set_mod_enabled(const std::string& id, bool enabled);
     /** Installs a mod from a .zip or a folder, on a worker thread. */
@@ -134,6 +141,7 @@ private:
 [[nodiscard]] std::filesystem::path find_game_root();
 
 /** Saves the game folder for the launcher's next start (one line in %LOCALAPPDATA%\ProjectSolstice\launcher.txt). */
+[[nodiscard]] bool remember_channel(bool nightly);
 void remember_game_root(const std::filesystem::path& root);
 
 /** @return destiny2.exe's FileVersion string, such as 86657.20.08.23.1800.d2_rc, or empty when unreadable. */
@@ -143,10 +151,10 @@ void remember_game_root(const std::filesystem::path& root);
 [[nodiscard]] bool destiny_running();
 
 /** @return The release recorded in <root>\.solstice\release.json, or empty when Project Solstice is not installed. */
-[[nodiscard]] std::string read_installed_release(const std::filesystem::path& root);
+[[nodiscard]] std::string read_installed_release(const std::filesystem::path& root, bool nightly = false);
 
 /** Opens the Windows folder picker. @return The chosen folder, or an empty path when cancelled. */
-[[nodiscard]] std::filesystem::path pick_folder(void* owner);
+[[nodiscard]] std::filesystem::path pick_folder(void* owner, bool scripts = false);
 
 /** Opens the Windows file picker for a .zip. @return The chosen file, or an empty path when cancelled. */
 [[nodiscard]] std::filesystem::path pick_zip(void* owner);

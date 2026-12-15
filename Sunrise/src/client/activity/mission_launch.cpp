@@ -464,8 +464,19 @@ bool request_manual(std::uint16_t index, const forced::ForcedDestination& destin
 /** Validates the pending request against the catalog and the client, then submits it. */
 void poll(std::int32_t step) noexcept {
     const auto state = snapshot();
-    const bool cancel = red_war::countdown().seconds && (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
-    red_war::poll(step == kSetupOrbitStep, state.busy, GetTickCount64(), cancel);
+    const auto notice = red_war::notice();
+    const bool canRetry = notice != red_war::Notice::none && notice != red_war::Notice::saveFailed;
+    static bool retryHeld = false;
+    DWORD owner = 0;
+    if (canRetry || red_war::countdown().seconds) {
+        GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    }
+    const bool focused = owner == GetCurrentProcessId();
+    const bool cancel = focused && (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+    const bool held = focused && canRetry && (GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                      && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState('R') & 0x8000);
+    red_war::poll(step == kSetupOrbitStep, state.busy, GetTickCount64(), cancel, held && !retryHeld);
+    retryHeld = held;
     if (!state.busy) {
         return;
     }

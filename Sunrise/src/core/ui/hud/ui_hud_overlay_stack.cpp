@@ -254,18 +254,35 @@ bool draw(bool interfaceEnabled) noexcept {
         }
     }
     const auto campaign = client::activity::red_war::countdown();
-    if (campaign.seconds) {
-        const auto& activity = state::build_data::activities::presentation(campaign.index);
+    using Notice = client::activity::red_war::Notice;
+    const auto notice = client::activity::red_war::notice();
+    if (campaign.seconds || notice != Notice::none) {
         ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * 0.5F,
                                  viewport->WorkPos.y + viewport->WorkSize.y - margin},
                                 ImGuiCond_Always, {0.5F, 1.0F});
         ImGui::SetNextWindowBgAlpha(0.85F);
         if (ImGui::Begin("##red_war_countdown", nullptr, kOverlayFlags)) {
-            ImGui::TextColored({0.94F, 0.79F, 0.49F, 1.0F}, "GUERRA ROJA   %02d / 16", campaign.number);
-            if (activity.title[0]) {
-                ImGui::TextUnformatted(activity.title.data());
+            if (notice == Notice::none) {
+                const auto& activity = state::build_data::activities::presentation(campaign.index);
+                ImGui::TextColored({0.94F, 0.79F, 0.49F, 1.0F}, "GUERRA ROJA   %02d / 16", campaign.number);
+                if (activity.title[0]) {
+                    ImGui::TextUnformatted(activity.title.data());
+                }
+                ImGui::Text("Inicio en %d s    [Esc] Cancelar", campaign.seconds);
+            } else if (notice == Notice::saveFailed) {
+                ImGui::TextUnformatted("Guardado pendiente. Reintentando... No cierres el juego.");
+            } else {
+                const char* reason = "No se pudo iniciar la actividad.";
+                switch (notice) {
+                case Notice::readFailed: reason = "No se pudo leer el progreso de Nueva Luz."; break;
+                case Notice::missingScript: reason = "Falta el guion de la misión. Revisa Campañas en el launcher."; break;
+                case Notice::noActivity: reason = "La actividad de campaña no está disponible."; break;
+                case Notice::ambiguous: reason = "Hay más de un destino para esta actividad."; break;
+                default: break;
+                }
+                ImGui::TextUnformatted(reason);
+                ImGui::TextUnformatted("[Ctrl+Mayús+R] Reintentar    [Esc] Cancelar");
             }
-            ImGui::Text("Inicio en %d s    [Esc] Cancelar", campaign.seconds);
         }
         ImGui::End();
         drawn = true;

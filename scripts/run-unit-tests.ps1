@@ -57,3 +57,25 @@ try {
 } finally {
     Pop-Location
 }
+
+# Exercise the content verifier and the real SHA-256 updater separately in disposable folders.
+$launcher = Join-Path $repo 'tools\launcher'
+foreach ($suite in @(
+    @{ Test = 'campaign_content_test'; Source = 'campaign_content' },
+    @{ Test = 'component_updates_test'; Source = 'update_client' }
+)) {
+    $scratch = Join-Path $OutputDirectory ($suite.Test + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $scratch | Out-Null
+    Push-Location $scratch
+    try {
+        $testPath = Join-Path $launcher ("tests\{0}.cpp" -f $suite.Test)
+        $unitPath = Join-Path $launcher ("src\{0}.cpp" -f $suite.Source)
+        $command = 'call "{0}" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /permissive- /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN "{1}" "{2}" /Fe:check.exe /link bcrypt.lib winhttp.lib' -f $vcvars, $testPath, $unitPath
+        cmd /c $command
+        if ($LASTEXITCODE -ne 0) { throw "Build failed for $($suite.Test)." }
+        & .\check.exe
+        if ($LASTEXITCODE -ne 0) { throw "Test failed for $($suite.Test)." }
+    } finally {
+        Pop-Location
+    }
+}
