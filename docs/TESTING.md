@@ -1,5 +1,13 @@
 # Pruebas
 
+## Selección de personaje
+
+Verificar que el logo y el estado de Solstice se ocultan solo durante la selección. Comprobar que los rombos decorativos aparecen junto a las filas ocupadas, sin tapar el menú al seleccionar una tarjeta. Verificar la legibilidad de los textos en español e inglés, la posición de las líneas centrales, el haz cálido a la izquierda y el brillo del suelo. Comprobar que las tarjetas vacías siguen permitiendo crear personajes.
+
+Con `invertSplashScreens` activo, revisar en el registro de Sunrise las transformaciones `rule=crest` de `0x80B46183` (león), `0x80B46184` (serpiente) y `0x80B46186` (ave). Cada recurso debe medir 1 115 264 bytes. Para validar la transformación, comparar los 278 800 valores alfa y los 64 bytes finales de cada recurso con el original. Deben coincidir byte a byte. Un tamaño inesperado debe dejar el recurso intacto.
+
+En SDR de 8 bits con `invertSplashScreens` activo, alternar entre Cazador, Titán y Hechicero. Comprobar que la serpiente, el león y el ave de fondo se ven en gris carbón con bordes suaves, que las tarjetas de la derecha conservan sus colores y que no aparecen manchas blancas al mover el cursor o cambiar de armadura. Revisar en particular las sombras bajo el hombro del Titán y los brillos violeta y ámbar del Hechicero. Entrar en órbita y volver a selección para comprobar la desactivación y reactivación del efecto. Observar varios ciclos de partículas sobre el ave. Comprobar que el brillo no abre huecos circulares y que el haz superior no deja un borde negro en los cascos. Comparar con el encuadre nativo. Verificar que se conservan el tamaño del personaje y la posición del emblema. Comprobar que la luz cálida alcanza el casco, el hombro del lado izquierdo de la imagen y el pecho sin borrar el detalle de la armadura ni teñir las partículas del Hechicero. Comprobar que el cursor se alinea con las tarjetas y la opción de salir. Repetir en 16:9 y 21:9.
+
 ## Pruebas unitarias (automáticas)
 
 ```powershell

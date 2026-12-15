@@ -86,6 +86,14 @@ float g_level{};
 
 } // namespace
 
+bool selecting() noexcept {
+    return g_selecting.load(std::memory_order_acquire);
+}
+
+float level() noexcept {
+    return advance();
+}
+
 bool draw() noexcept {
     const float level = advance();
     if (level <= 0.0F) {

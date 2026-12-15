@@ -65,8 +65,9 @@ void set_enabled(StatusLine line, bool on) noexcept;
  * open or not.
  * @param interfaceEnabled Core UI enabled state. A disabled interface draws no overlay, because
  * the menu that switches them off cannot be opened either.
+ * @param selecting Hide the corner branding, startup hint and status while picking a character.
  * @return True when draw data was built for at least one overlay.
  */
-[[nodiscard]] bool draw(bool interfaceEnabled) noexcept;
+[[nodiscard]] bool draw(bool interfaceEnabled, bool selecting = false) noexcept;
 
 } // namespace sunrise::core::ui::hud

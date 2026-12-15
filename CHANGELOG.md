@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- La selección de personaje en SDR de 8 bits incorpora un fondo oscuro con polvo, luz cálida, grabados geométricos y emblemas gris carbón. Se conserva el encuadre original. La luz superior izquierda realza los tonos medios del casco, el hombro y el pecho. El juego compone los emblemas con su transparencia original. El ajuste de color se aplica a las tres texturas antes de dibujar los personajes y sus partículas. Los rombos dorados son decorativos. La tarjeta de Solstice, el estado y la ayuda inicial se ocultan durante la selección. Las tarjetas de personaje y sus acciones siguen siendo las del juego.
+
 ### Solstice 0.2.9 y Launcher 1.0.1 · Nightly
 
 - Stable sigue siendo el canal predeterminado. El instalador completo de Nightly activa el canal experimental. En Ajustes se puede cambiar de canal, descargar en segundo plano y guardar una copia adicional de los programas. La instalación requiere confirmación.

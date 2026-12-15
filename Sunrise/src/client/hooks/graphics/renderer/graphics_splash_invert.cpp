@@ -42,6 +42,7 @@
  */
 
 #include "graphics_splash_invert.h"
+#include "graphics_select_light.h"
 
 // The settings tree names a field "interface", which the COM headers behind d3d11.h turn into a
 // macro, so the settings header is read before any of them.
@@ -142,7 +143,7 @@ constexpr float kColourScale = 255.0F;
 /** Texture slot the shader reads the frame copy from; slot 0 is Dear ImGui's own. */
 constexpr UINT kFrameSlot = 1;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 3072;
+constexpr std::size_t kShaderSourceCapacity = 12288;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -244,14 +245,131 @@ struct PS_INPUT { float4 pos : SV_POSITION; float4 col : COLOR0; float2 uv : TEX
 Texture2D frame : register(t%u);
 cbuffer Emblem : register(b0)
 {
-    float4 emblem;      // strength (0..1), tint red / blue ratio, unused, unused
+    float4 emblem;      // strength (0..1), tint red / blue ratio, selection backdrop pass, unused
     float4 emblemRamp;  // red-minus-ratio-blue low, high (stored values), luma cap, gain
-    float4 emblemBox;   // left, top, right, bottom (pixels)
+    float4 emblemBox;   // loading bounds, or selection centre xy, scale, fade
     float4 emblemTint;  // the boot tint at unit luma, unused
 };
+// Pixel distances in the centred 1080-high menu canvas. The native character
+// cards and action popups must stay interactive, including at other aspect ratios.
+float grain(float2 p)
+{
+    float3 h = frac(float3(p.xyx) * float3(0.1031,0.1030,0.0973));
+    h += dot(h, h.yzx + 33.33);
+    return frac((h.x + h.y) * h.z);
+}
+
+float cloud(float2 p)
+{
+    float2 cell = floor(p);
+    float2 f = smoothstep(0, 1, frac(p));
+    return lerp(lerp(grain(cell), grain(cell + float2(1,0)), f.x),
+                lerp(grain(cell + float2(0,1)), grain(cell + 1), f.x), f.y);
+}
+
+float stroke(float distanceToLine)
+{
+    return 1 - smoothstep(0.2, 1.4, abs(distanceToLine) * emblemBox.z);
+}
+
+// The side ornament follows the native 474 x 96 nameplates. Sample both ends
+// of the row so an empty slot or an open action panel does not get a badge.
+float3 slotOrnament(float2 q, float3 d)
+{
+    float row = clamp(round((q.y - 26) / 112), -1, 1);
+    float y = 26 + row * 112;
+    float2 v = q - float2(695, y);
+    bool inBounds = all(abs(v) <= 52);
+    float2 at = emblemBox.xy + float2(0, y) * emblemBox.z;
+    float3 a = frame.Load(int3(at + float2(197,28) * emblemBox.z, 0)).rgb;
+    float3 b = frame.Load(int3(at + float2(570,26) * emblemBox.z, 0)).rgb;
+    float3 middle = frame.Load(int3(at + float2(695,0) * emblemBox.z, 0)).rgb;
+    bool populated = max(a.r,max(a.g,a.b)) >= 0.10 && max(b.r,max(b.g,b.b)) >= 0.18;
+    bool visible = max(middle.r,max(middle.g,middle.b)) >= 0.014 && max(d.r,max(d.g,d.b)) < 0.17;
+    float radius = abs(v.x) + abs(v.y);
+    float aa = 0.75 / emblemBox.z;
+    float square = max(abs(v.x), abs(v.y));
+    float guide = max(stroke(radius - 47), stroke(square - 27));
+    float3 result = lerp(d, float3(0.66,0.64,0.59), guide * 0.22);
+    result = lerp(result, float3(0.31,0.31,0.33), 1-smoothstep(37-aa,37+aa,radius));
+    float ring = 1-smoothstep(1-aa,1+aa,abs(radius-39));
+    float gem = abs(v.x) + abs(v.y-12);
+    float lower = abs(gem-13) - 4;
+    float tip = v.y + 20 - abs(v.x);
+    float upper = max(max(-tip,tip-10),abs(v.x)-15);
+    float inner = max(max(-tip-10,tip+1),abs(v.x)-13);
+    float mark = 1-smoothstep(-aa,aa,min(lower,min(upper,inner)));
+    float3 badge = lerp(result, float3(0.87,0.78,0.29), max(mark, ring));
+    return inBounds && populated && visible ? badge : d;
+}
+
+float3 selectionBackdrop(float2 q, float3 d)
+{
+    float3 c = d * 255;
+    float high = max(c.r, max(c.g, c.b));
+    float chroma = high - min(c.r, min(c.g, c.b));
+    if (q.y > 460 && (q.x < -580 || q.x > 455))
+        return d;
+    if (q.x > 180 && q.x < 690 && q.y > -304 && q.y < -185 && chroma < 4)
+    {
+        // Increase contrast on the native player name and its rules.
+        float name = smoothstep(30, 92, high) * (1 - smoothstep(120, 170, high));
+        return d * (1 + 0.72 * name);
+    }
+    // Light is a continuous veil, independent of colour and brightness. A
+    // luminance key here outlines every helmet, shoulder and specular highlight.
+    float2 p = q + float2(960,540);
+    float t = saturate(p.y / 800);
+    float axis = p.x - (246 + p.y * 0.26);
+    float beam = exp2(-axis * axis / 19000) * (1-t) * (1-t);
+    // The visible shaft is mostly to the left of the guardian. Give its
+    // penumbra a wider reach across the helmet, shoulder and chest. The
+    // composited frame has no normals, so retain the native material shading
+    // with a warm exposure curve that leaves black and white fixed.
+    float reach = (axis - 94) / (185 + 0.085 * p.y);
+    float key = exp2(-reach * reach) * (1-smoothstep(90,670,p.y));
+    key *= smoothstep(85,300,p.x) * (1-smoothstep(525,675,p.x));
+    float3 exposure = float3(0.92,0.75,0.51) * key * d * (1-d);
+    float2 foot = (q - float2(-206,485)) / float2(720,480);
+    float floorLight = saturate(1 - dot(foot,foot));
+    float3 veil = float3(1,0.94,0.84) * (54 * beam + 8 * floorLight * floorLight);
+    float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma));
+    float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
+    float grainFine = grain(floor(p));
+    float fleck = smoothstep(0.79, 0.99, cloud(p / 3.4)) * (0.3 + grainFine);
+    float3 light = 1.2 + (mottling - 0.5) * 4 + (grainFine - 0.5) + fleck * (4 + 5 * beam);
+
+    // Thin etched compass, nested lozenges and horizontal registration lines.
+    float r = length(q);
+    float diamond = abs(q.x) + abs(q.y);
+    float etching = stroke(r - 274) * 8 + stroke(r - 53) * 5;
+    etching += stroke((diamond - 122) * 0.707) * 10;
+    etching += stroke((diamond - 276) * 0.707) * 4;
+    etching += stroke((abs(q.x) + abs(q.y - 278) - 274) * 0.707) * 6;
+    etching += stroke((abs(q.x) + abs(q.y - 278) - 366) * 0.707) * 4;
+    etching += stroke(abs(q.y) - 415) * 4;
+    etching += stroke(length(q - float2(0,54)) - 26) * 7;
+    float2 meshUV = float2(q.x + q.y * 0.577, q.x - q.y * 0.577);
+    float2 lines = abs(frac(meshUV / 27) - 0.5);
+    float mesh = min(lines.x, lines.y);
+    etching += stroke(mesh * 27) * 2 * smoothstep(490, 880, abs(q.x));
+    light += etching * (0.6 + 0.85 * mottling);
+    float listFade = max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
+    float footerFade = max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
+    float3 lit = d + exposure;
+    return saturate(lit + listFade * footerFade * ((1-lit) * veil + ground * light) / 255);
+}
+
 float4 main(PS_INPUT input) : SV_Target
 {
     float3 d = frame.Load(int3(input.pos.xy, 0)).rgb;
+    if (emblem.z > 0.0)
+    {
+        float2 q = (input.pos.xy - emblemBox.xy) / emblemBox.z;
+        if (q.x > 110 && abs(q.y - 26) <= 171)
+            return float4(lerp(d, slotOrnament(q, d), emblemBox.w), 1);
+        return float4(lerp(d, selectionBackdrop(q, d), emblemBox.w), 1);
+    }
     float luma = dot(d, float3(0.299, 0.587, 0.114));
     float strength = input.col.r;
     float phase = input.col.g;
@@ -331,7 +449,7 @@ struct Controls {
 
 /** The emblem rule's constant buffer. Sixteen-byte rows, as a constant buffer wants. */
 struct alignas(16) EmblemParams {
-    float strength, ratio, padding0, padding1;
+    float strength, ratio, selection, padding1;
     float chromaLow, chromaHigh, lumaCap, gain;
     float left, top, right, bottom;
     float tintRed, tintGreen, tintBlue, padding2;
@@ -959,6 +1077,31 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     background->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
 }
 
+// Reuse the frame copy and shader bindings after the title screen.
+[[nodiscard]] bool draw_selection(const ImGuiViewport& viewport, ID3D11DeviceContext* context,
+                                  ID3D11Texture2D* buffer, const D3D11_TEXTURE2D_DESC& shape) noexcept {
+    const DXGI_FORMAT format = view_format(shape.Format);
+    if (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM
+        && format != DXGI_FORMAT_B8G8R8X8_UNORM) {
+        return false;
+    }
+    const float scale = (std::min)(static_cast<float>(shape.Height) / 1080.0F,
+                                  static_cast<float>(shape.Width) / 1920.0F);
+    if (scale <= 0.0F) {
+        return false;
+    }
+    EmblemParams params{};
+    params.selection = 1.0F;
+    params.left = static_cast<float>(shape.Width) * 0.5F;
+    params.top = static_cast<float>(shape.Height) * 0.5F;
+    params.right = scale;
+    params.bottom = select_light::level();
+    context->UpdateSubresource(g_params, 0, nullptr, &params, 0, 0);
+    context->CopyResource(g_frameCopy, buffer);
+    draw_shader_pass(viewport, Controls{});
+    return true;
+}
+
 /** Starts the closing sequence, if the layer is still in its boot phase. */
 void begin_closing(const char* reason, ULONGLONG ruleInMs) noexcept {
     int expected = static_cast<int>(Phase::boot);
@@ -1034,13 +1177,17 @@ void begin_closing(const char* reason, ULONGLONG ruleInMs) noexcept {
 bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* context) noexcept {
     g_covering = false;
     g_acting = false;
-    if (phase() == Phase::done) {
+    const bool selection = select_light::selecting() && released();
+    if (phase() == Phase::done && !selection) {
         return false;
     }
     if (swapChain == nullptr || device == nullptr || context == nullptr) {
         return false;
     }
     if (!core::settings::get().client.invertSplashScreens) {
+        if (phase() == Phase::done) {
+            return false;
+        }
         set_phase(Phase::done);
         core::log::write(core::log::Channel::client,
                          core::log::Level::info,
@@ -1052,11 +1199,11 @@ bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* 
         g_started = true;
         g_firstFrameTick = now;
     }
-    if (phase() != Phase::menus && now - g_firstFrameTick > kBootLimitMs) {
+    if (!selection && phase() != Phase::menus && now - g_firstFrameTick > kBootLimitMs) {
         finish("timeout");
         return false;
     }
-    if (phase() == Phase::menus && now - g_menusTick > kMenusLimitMs) {
+    if (!selection && phase() == Phase::menus && now - g_menusTick > kMenusLimitMs) {
         finish("menus_timeout");
         return false;
     }
@@ -1081,6 +1228,13 @@ bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* 
     }
     D3D11_TEXTURE2D_DESC shape{};
     backBuffer->GetDesc(&shape);
+
+    if (selection) {
+        const bool drawn = g_shader != nullptr && g_params != nullptr && shape.SampleDesc.Count == kSingleSample
+                           && ensure_frame_copy(device, shape) && draw_selection(*viewport, context, backBuffer, shape);
+        backBuffer->Release();
+        return drawn;
+    }
 
     Reading reading{};
     const bool sampled = sample_frame(device, context, backBuffer, shape, reading);

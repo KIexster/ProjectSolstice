@@ -157,12 +157,13 @@ void render_frame_locked() noexcept {
                                                     g_resources.context,
                                                     splash_invert::acting(),
                                                     splash_invert::covering());
-    // Character select's light from the top left (the stock dark theme), in the same list.
-    const bool lightDrawn = select_light::draw();
+    // The full selection pass supplies the light. Keep the old beam for unsupported buffers.
+    const bool selecting = select_light::selecting();
+    const bool lightDrawn = !(selecting && invertDrawn && splash_invert::released()) && select_light::draw();
     // A hidden surface still draws until its close animation ends, so the layout decides. The
     // HUD, running-work and notice overlays draw whether the surface is open or not. The HUD
     // goes first, so the surface stays above it when the two meet.
-    const bool hudDrawn = core::ui::hud::draw(visibility.enabled);
+    const bool hudDrawn = core::ui::hud::draw(visibility.enabled, selecting);
     const bool surfaceDrawn = core::ui::layout::render(visibility.visible);
     const bool busyDrawn = core::ui::busy::draw();
     const bool noticeDrawn = core::ui::notice::draw();
