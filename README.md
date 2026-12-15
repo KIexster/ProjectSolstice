@@ -13,9 +13,35 @@ Project Solstice unifies [Project Sunrise](https://github.com/stanuwu/Sunrise) a
 [Project Dawn](https://github.com/isinternets/Dawn) into a single platform for the Legacy Destiny 2 client
 (build `86657.20.08.23.1800.d2_rc`): one runtime, one configuration and one save database.
 
-> Status: **0.1.0-dev, on the way to 0.1.0 "Unified Foundation"**. Installed and being tested in game; there is no
-> player release yet. Nothing described here counts as validated until it is marked so in
-> [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md).
+## Download
+
+**[Download ProjectSolstice-Setup.exe from the latest release](https://github.com/KIexster/ProjectSolstice/releases/latest)**
+and run it with the game closed. It finds your Destiny 2 folder, checks the build, backs up every file it replaces and
+installs the launcher. After that, the launcher keeps itself and Solstice up to date.
+
+- **Stable** (default): Project Solstice 0.2.8.2 · Launcher 1.0.1 · Solstice 0.2.8.
+- **[Nightly](https://github.com/KIexster/ProjectSolstice/releases/tag/nightly)** (experimental): rebuilt from every
+  change to `main`. Switch in the launcher under **Settings → Updates → Update channel**. Back up your saves first.
+
+You need your own legitimate install of Destiny 2 build 86657 with its complete `packages` folder, plus the
+Forsaken and Shadowkeep expansions on the signed-in Steam account. **The game is not and will not be included in
+this repository.**
+
+## What you get
+
+- **Launcher**: checks your Steam account and expansions, starts the game, shows news, and manages mods
+  (weapons, maps and others) with an on/off switch for each. English and Spanish interface.
+- **Updates**: the launcher checks GitHub on startup (you can turn this off) and updates the launcher and the
+  Solstice runtime separately. Every download is checked against its SHA-256.
+- **Campaigns** (in progress): New Light and the Red War, with progress saved between missions. Mission scripts are
+  external and checked from the **Campaigns** tab. Nightly adds Homecoming and Adieu.
+- **Runtime**: Sunrise's embedded local server, Lua missions and persistence, plus Dawn's third-person camera and
+  Loadout Studio behind feature flags in `bin\x64\Sunrise\solstice.json`.
+- **Look**: navy and gold title screen, launcher and character selection.
+
+> **Status:** campaign progress and the installer are covered by automated tests with simulated data. Full
+> playthroughs in the game are still pending. What has and has not been checked is tracked in
+> [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) and in each release's notes.
 
 ## Where it starts from
 
@@ -28,23 +54,11 @@ Project Solstice unifies [Project Sunrise](https://github.com/stanuwu/Sunrise) a
 The reasoning is in [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) and the audit in
 [docs/DISCOVERY_REPORT.md](docs/DISCOVERY_REPORT.md). Project documentation under `docs/` is written in Spanish.
 
-## What 0.1.0-dev has
+## For developers
 
-- **Solstice Core** inside the runtime: a module registry with explicit dependencies, a versioned
-  `bin\x64\Sunrise\solstice.json` that recovers from damage, and one central check that the client is build 86657.
-- **Feature flags** in `solstice.json`: `thirdPersonCamera`, `loadoutStudio` and `movementWithoutCheats`.
-- **Project Solstice branding**: title screen with the logo and animated sun rays, an animated logo in the HUD and
-  the menu, a gold interface theme, and the Bungie splash in Bungie's own palette.
-- **Installer** with backups, restore, update and uninstall (`tools/install`).
-- **Unit tests** for the core (72 checks) running in CI.
+### Build
 
-## Requirements
-
-- Your own legitimate install of Destiny 2 build 86657 with its complete `packages` folder.
-  **The game is not and will not be included in this repository.**
-- To build: Visual Studio 2026 / Build Tools 18 with the v145 toolset and Windows SDK 10.0.26100 (x64).
-
-## Build
+Requires Visual Studio 2026 / Build Tools 18 with the v145 toolset and Windows SDK 10.0.26100 (x64).
 
 ```powershell
 & "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe" `
@@ -53,15 +67,18 @@ The reasoning is in [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS
 ```
 
 The result is `steam_api64.dll`. Build outside the repository (pass `OutDir`/`IntDir`). The `Sunrise/` folder keeps
-its name for now so that upstream Sunrise changes can still be merged. Unit tests: `scripts/run-unit-tests.ps1`.
-More detail in [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md).
+its name so that upstream Sunrise changes can still be merged. Unit tests: `scripts/run-unit-tests.ps1`.
+More detail in [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md), and the launcher in
+[tools/launcher/README.md](tools/launcher/README.md).
 
-## Install
+### Packaging and manual installation
 
-Close the game, package a release with `tools/install/New-SolsticeRelease.ps1 -Release <version>`, then run
-`Install-Solstice.cmd` from the package and enter the game folder (the one with `destiny2.exe`). Only
-`bin\x64\steam_api64.dll` is replaced; the previous one is kept in `<game>\.solstice\release-backups`.
-`Restore-Solstice.cmd` and `Uninstall-Solstice.cmd` undo it.
+`tools/install/New-SolsticeSetup.ps1` builds the setup and the component update packages
+([docs/COMPONENT_UPDATES.md](docs/COMPONENT_UPDATES.md)). `tools/install/New-SolsticeRelease.ps1 -Release <version>`
+makes the ZIP: close the game, run `Install-Solstice.cmd` from it and enter the game folder (the one with
+`destiny2.exe`). Replaced files are kept in `<game>\.solstice\release-backups`; `Restore-Solstice.cmd` and
+`Uninstall-Solstice.cmd` undo it. After publishing a Stable release, run
+`tools/install/Update-SolsticeReleasePage.ps1 -Tag v<version>` to add the download table to its page.
 
 ## Visual identity
 

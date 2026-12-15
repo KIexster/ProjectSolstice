@@ -2,6 +2,7 @@
 
 ## Sin publicar
 
+- El README enlaza la descarga del instalador en la última versión, indica el estado de Stable y Nightly, resume las funciones actuales y agrupa la compilación y la instalación manual en una sección para desarrolladores.
 - Las páginas de Releases empiezan con una tabla de descargas en inglés y español que señala el instalador Setup.exe como la descarga recomendada y explica el ZIP, el `.sha256` y los paquetes de actualización. En la lista de archivos, cada paquete muestra una etiqueta corta. Los nombres de archivo no cambian porque el launcher lee de ellos la versión, el tamaño y el SHA-256. `Publish-Nightly.ps1` lo aplica a Nightly y `Update-SolsticeReleasePage.ps1 -Tag vX` a cada versión estable. Prueba: `tools/install/tests/Test-SolsticeReleasePage.ps1`.
 
 - La selección de personaje en SDR de 8 bits incorpora un fondo oscuro con polvo, luz cálida, grabados geométricos y emblemas gris carbón. Se conserva el encuadre original. La luz superior izquierda realza los tonos medios del casco, el hombro y el pecho. El juego compone los emblemas con su transparencia original. El ajuste de color se aplica a las tres texturas antes de dibujar los personajes y sus partículas. Los rombos dorados son decorativos. La tarjeta de Solstice, el estado y la ayuda inicial se ocultan durante la selección. Las tarjetas de personaje y sus acciones siguen siendo las del juego.
