@@ -5,6 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+Import-Module (Join-Path $PSScriptRoot 'SolsticeReleasePage.psm1') -Force
 $repo = gh repo view --json nameWithOwner --jq .nameWithOwner
 $m = Get-Content -Raw "$Directory/manifest.json" | ConvertFrom-Json
 $v = $m.release
@@ -36,20 +37,22 @@ function Test-CurrentMain {
 }
 if (!(Test-CurrentMain)) { Write-Host 'Superseded by a newer commit'; return }
 $title = 'Project Solstice Nightly · Experimental build / Compilación experimental'
-$url = "https://github.com/$repo/releases/download/nightly/$setup"
+$downloads = Get-SolsticeDownloadSection -Repo $repo -Tag nightly -Release $v -Assets $files.Name -Nightly
 $notes = "$Directory/notes.md"
 @"
 **Nightly $v** · Launcher $($m.launcherVersion) · Solstice $($m.solsticeVersion) · [Commit](https://github.com/$repo/commit/$Commit)
 
+$downloads
+
 ### English
-[Download the full installer]($url) to join Nightly. This rolling preview includes experimental New Light and Red War progression (Homecoming and Adieu). Check local scripts in Campaigns. Game content is not bundled. Campaign testing is still in progress.
+Run the installer to join Nightly. This rolling preview includes experimental New Light and Red War progression (Homecoming and Adieu). Check local scripts in Campaigns. Game content is not bundled. Campaign testing is still in progress.
 
 **Character selection** — The three class symbols now use a consistent charcoal gray. The game draws them with their original transparency, so the Warlock’s particles can pass in front without cutting holes in the symbol. We checked all three classes at 1080p in SDR. The original framing is unchanged.
 
 Back up your saves before testing. Select Stable in Settings and install the full update to return. Restoring binaries does not reverse save migrations.
 
 ### Español
-[Descarga el instalador completo]($url) para entrar en Nightly. Esta publicación se actualiza con avances experimentales de Nueva Luz y la Guerra Roja (Homecoming y Adieu). Revisa los guiones locales en Campañas. No incluye contenido del juego. Las campañas siguen en pruebas.
+Ejecuta el instalador para entrar en Nightly. Esta publicación se actualiza con avances experimentales de Nueva Luz y la Guerra Roja (Homecoming y Adieu). Revisa los guiones locales en Campañas. No incluye contenido del juego. Las campañas siguen en pruebas.
 
 **Selección de personaje** — Los tres símbolos de clase ahora se ven en un mismo gris carbón. El juego conserva su transparencia original para que las partículas del Hechicero pasen por delante sin recortar el símbolo. Comprobamos las tres clases en SDR a 1080p. Se mantiene el encuadre original.
 
@@ -70,7 +73,11 @@ if ($existing) {
     gh release create nightly --draft --prerelease --latest=false --target $Commit --title $title --notes-file $notes
 }
 # Only new build numbers are staged. The live marker still selects the previous set.
-$paths = $files.FullName
+# The label is only the text on the release page; the launcher reads the file name.
+$paths = foreach ($file in $files) {
+    $label = Get-SolsticeAssetLabel -Name $file.Name -Release $v
+    if ($label) { "$($file.FullName)#$label" } else { $file.FullName }
+}
 gh release upload nightly @paths --clobber
 $remote = gh release view nightly --json assets,isDraft | ConvertFrom-Json
 foreach ($file in $files) {
