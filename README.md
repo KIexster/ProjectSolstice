@@ -77,7 +77,8 @@ More detail in [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md), and the launcher in
 ([docs/COMPONENT_UPDATES.md](docs/COMPONENT_UPDATES.md)). `tools/install/New-SolsticeRelease.ps1 -Release <version>`
 makes the ZIP: close the game, run `Install-Solstice.cmd` from it and enter the game folder (the one with
 `destiny2.exe`). Replaced files are kept in `<game>\.solstice\release-backups`; `Restore-Solstice.cmd` and
-`Uninstall-Solstice.cmd` undo it.
+`Uninstall-Solstice.cmd` undo it. After publishing a Stable release, run
+`tools/install/Update-SolsticeReleasePage.ps1 -Tag v<version>` to add the download table to its page.
 
 ## Visual identity
 
