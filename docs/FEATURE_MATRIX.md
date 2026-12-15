@@ -1,5 +1,13 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Selección de personaje
+
+En `character:signin` se ocultan el logo, el estado y la ayuda inicial de Solstice sin cambiar la configuración guardada. Los avisos de campaña se conservan. La iluminación, los grabados, el fondo y los rombos decorativos usan el búfer SDR de 8 bits. En formatos no compatibles se mantiene la iluminación anterior.
+
+Con `invertSplashScreens` activo se cambia el RGB de las tres texturas originales de clase (697 × 400) antes de la carga gráfica. El juego conserva la composición de personajes y partículas. La prueba local de las tres texturas verificó los 836 400 valores alfa, el relleno y el rechazo de tamaños incorrectos.
+
+Prueba local con Direct3D 11 WARP sobre tres capturas de 1920 × 1080. Se conservaron los píxeles de las tarjetas y se verificó la ocultación de rombos en una fila vacía y bajo un menú simulado. Se probaron gradientes sintéticos de luz violeta, ámbar y neutra para detectar saltos de luminosidad. El shader mantiene el encuadre original y aplica luz cálida a los tonos medios de la imagen ya compuesta, sin modificar la iluminación 3D. En la prueba sintética de 1920 × 1080 se conservan los 900 px de altura de la figura y las posiciones de los tres emblemas. En las tres capturas se midió el aumento de brillo del casco, hombro y pecho. La iluminación y los rombos siguen dependiendo del color de la escena y de las tarjetas. Validado en el selector a 1920 × 1080 SDR con las tres clases y con partículas violetas y ámbar sobre el ave, sin recortes visibles. Queda pendiente comprobar la transición a órbita y otras relaciones de aspecto.
+
 ## Canales de actualización
 
 - Stable consulta la última versión estable. Nightly consulta la etiqueta fija `nightly` y usa el número de ejecución de Build como cuarto campo. Cambiar de canal exige el paquete completo.

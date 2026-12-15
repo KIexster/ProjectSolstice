@@ -19,4 +19,10 @@ namespace sunrise::client::hooks::graphics::renderer::select_light {
  */
 void note_state(std::string_view name) noexcept;
 
+/** True only during character selection, excluding the light's fade-out over other screens. */
+[[nodiscard]] bool selecting() noexcept;
+
+/** Opacity for the shader path, advanced once per rendered frame. */
+[[nodiscard]] float level() noexcept;
+
 } // namespace sunrise::client::hooks::graphics::renderer::select_light

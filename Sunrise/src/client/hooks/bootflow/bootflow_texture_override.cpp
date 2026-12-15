@@ -192,6 +192,10 @@ constexpr std::array kAssetSpecs{
     AssetSpec{0U, 0x80B46A3EU, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
     AssetSpec{0U, 0x80B46A41U, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
     AssetSpec{0U, 0x80B46A44U, 0, Kind::transform, recolour::Rule::dimBc7, kMarbleBytes},
+    // Character select backplates (lion, snake, eagle), distinct from the smaller white class icons.
+    AssetSpec{0U, 0x80B46183U, 0, Kind::transform, recolour::Rule::crest, recolour::kCrestBytes},
+    AssetSpec{0U, 0x80B46184U, 0, Kind::transform, recolour::Rule::crest, recolour::kCrestBytes},
+    AssetSpec{0U, 0x80B46186U, 0, Kind::transform, recolour::Rule::crest, recolour::kCrestBytes},
     AssetSpec{0U, 0x80B47F58U, 0, Kind::transform, recolour::Rule::fade, kLineArtBytes},
     AssetSpec{0U, 0x80B4615DU, 0, Kind::transform, recolour::Rule::fade, kLineArtBytes},
 };
@@ -505,7 +509,7 @@ void dump_entry(std::uint32_t resourceClass,
  * embedded resource, and handed to the dispatcher in place of the stock bytes; the post-title copies are
  * byte-identical and find the first result by its hash.
  */
-constexpr std::size_t kTransformedLimit = 12;
+constexpr std::size_t kTransformedLimit = 15;
 
 struct Transformed final {
     std::uint64_t hash{};

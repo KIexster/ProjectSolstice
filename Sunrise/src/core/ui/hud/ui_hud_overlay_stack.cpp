@@ -218,7 +218,7 @@ void set_enabled(StatusLine line, bool on) noexcept {
 }
 
 /** Draws every enabled overlay, stacked down the top-left corner. */
-bool draw(bool interfaceEnabled) noexcept {
+bool draw(bool interfaceEnabled, bool selecting) noexcept {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     if (!interfaceEnabled || viewport == nullptr) {
         return false;
@@ -232,7 +232,9 @@ bool draw(bool interfaceEnabled) noexcept {
     ImVec2 hintPosition = position;
     bool drawn = false;
     for (std::size_t index = 0; index < kOverlayCount; ++index) {
-        if (!g_enabled[index] || static_cast<Overlay>(index) == Overlay::startupHint) {
+        const auto overlay = static_cast<Overlay>(index);
+        if (!g_enabled[index] || overlay == Overlay::startupHint
+            || (selecting && (overlay == Overlay::logoCard || overlay == Overlay::currentStatus))) {
             continue;
         }
         const ImVec2 size = draw_overlay(kOverlays[index], position);
@@ -243,7 +245,7 @@ bool draw(bool interfaceEnabled) noexcept {
         drawn = true;
     }
     constexpr auto hintIndex = static_cast<std::size_t>(Overlay::startupHint);
-    if (g_enabled[hintIndex]) {
+    if (!selecting && g_enabled[hintIndex]) {
         const float progress = overlays::startup_hint::progress();
         if (progress > 0.0F) {
             // One style alpha fades the hint and everything drawn inside it together.

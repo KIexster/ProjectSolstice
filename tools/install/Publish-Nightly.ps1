@@ -42,12 +42,16 @@ $notes = "$Directory/notes.md"
 **Nightly $v** · Launcher $($m.launcherVersion) · Solstice $($m.solsticeVersion) · [Commit](https://github.com/$repo/commit/$Commit)
 
 ### English
-[Download the full installer]($url) to join Nightly. This rolling preview includes experimental New Light and Red War progression (Homecoming and Adieu). Check local scripts in Campaigns. Game content is not bundled. In-game validation is pending.
+[Download the full installer]($url) to join Nightly. This rolling preview includes experimental New Light and Red War progression (Homecoming and Adieu). Check local scripts in Campaigns. Game content is not bundled. Campaign testing is still in progress.
+
+**Character selection** — The three class symbols now use a consistent charcoal gray. The game draws them with their original transparency, so the Warlock’s particles can pass in front without cutting holes in the symbol. We checked all three classes at 1080p in SDR. The original framing is unchanged.
 
 Back up your saves before testing. Select Stable in Settings and install the full update to return. Restoring binaries does not reverse save migrations.
 
 ### Español
-[Descarga el instalador completo]($url) para entrar en Nightly. Esta publicación se actualiza con avances experimentales de Nueva Luz y la Guerra Roja (Homecoming y Adieu). Revisa los guiones locales en Campañas. No incluye contenido del juego. Queda pendiente la validación en partida.
+[Descarga el instalador completo]($url) para entrar en Nightly. Esta publicación se actualiza con avances experimentales de Nueva Luz y la Guerra Roja (Homecoming y Adieu). Revisa los guiones locales en Campañas. No incluye contenido del juego. Las campañas siguen en pruebas.
+
+**Selección de personaje** — Los tres símbolos de clase ahora se ven en un mismo gris carbón. El juego conserva su transparencia original para que las partículas del Hechicero pasen por delante sin recortar el símbolo. Comprobamos las tres clases en SDR a 1080p. Se mantiene el encuadre original.
 
 Guarda una copia de tus partidas antes de probar. Para volver, elige Stable en Ajustes e instala la actualización completa. Volver a la versión anterior no revierte las migraciones de las partidas.
 

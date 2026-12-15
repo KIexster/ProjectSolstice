@@ -23,7 +23,12 @@ enum class Rule : unsigned char {
     /** RGBA8 texels of character select's 824 line art (white rays): the colour scaled down, the alpha kept, so
      * the rays stay faint over the dimmed background. */
     fade,
+    /** Neutral RGB on the native class backplates. Keep the original alpha for particle blending. */
+    crest,
 };
+
+inline constexpr std::size_t kCrestTexels = 697U * 400U;
+inline constexpr std::size_t kCrestBytes = kCrestTexels * 4U + 64U; // package padding
 
 /** A colour multiplier for the rules (white leaves them as they are). */
 struct Tint final {
