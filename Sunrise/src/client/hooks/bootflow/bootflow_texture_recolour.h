@@ -27,7 +27,9 @@ enum class Rule : unsigned char {
     crest,
 };
 
-inline constexpr std::size_t kCrestTexels = 697U * 400U;
+inline constexpr std::size_t kCrestWidth = 697U;
+inline constexpr std::size_t kCrestTexels = kCrestWidth * 400U;
+inline constexpr std::size_t kCrestOffsetX = 24U;
 inline constexpr std::size_t kCrestBytes = kCrestTexels * 4U + 64U; // package padding
 
 /** A colour multiplier for the rules (white leaves them as they are). */

@@ -27,6 +27,9 @@ enum class HookSlot : std::size_t {
     present,
     resizeBuffers,
     setFullscreenState,
+    mapBuffer,
+    unmapBuffer,
+    updateBuffer,
     count,
 };
 
@@ -44,6 +47,9 @@ struct Targets {
     void* present{};
     void* resizeBuffers{};
     void* setFullscreenState{};
+    void* mapBuffer{};
+    void* unmapBuffer{};
+    void* updateBuffer{};
     HMODULE d3d11Module{};
     HMODULE dxgiModule{};
 };
@@ -53,7 +59,7 @@ extern SRWLOCK g_hookLock;
 extern std::atomic_uint g_activeHookCalls;
 /** Per-thread depth stops an SRW upgrade from inside an original SDK call chain. */
 extern thread_local std::size_t g_hookCallDepth;
-/** Shared-lock state that allows renderer work only while all three hooks are attached. */
+/** Shared-lock state that allows renderer work only while all graphics hooks are attached. */
 extern bool g_acceptRendererCalls;
 
 /** @return True only when no outer replacement call can still use retained hook state. */
@@ -105,7 +111,7 @@ void release(Targets& targets) noexcept;
 namespace replacement {
 
 /** Every replacement body, plus ingress and egress: the bodies a suspended call can sit in. */
-inline constexpr std::size_t kProtectedEntryCount = 5;
+inline constexpr std::size_t kProtectedEntryCount = 8;
 
 /** Direct replacement bodies indexed by HookSlot. */
 using EntryPoints = std::array<void*, kHandleCount>;

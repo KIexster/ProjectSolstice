@@ -2,7 +2,7 @@
 
 ## Sin publicar
 
-- La selección de personaje en SDR de 8 bits incorpora un fondo oscuro con polvo, luz cálida, grabados geométricos y emblemas gris carbón. Se conserva el encuadre original. La luz superior izquierda realza los tonos medios del casco, el hombro y el pecho. El juego compone los emblemas con su transparencia original. El ajuste de color se aplica a las tres texturas antes de dibujar los personajes y sus partículas. Los rombos dorados son decorativos. La tarjeta de Solstice, el estado y la ayuda inicial se ocultan durante la selección. Las tarjetas de personaje y sus acciones siguen siendo las del juego.
+- La selección de personaje en SDR de 8 bits incorpora un fondo oscuro con polvo, luz cálida, grabados geométricos y emblemas gris carbón. Los tres emblemas se desplazan 24 px hacia la derecha a 1080p. La cámara conserva el encuadre original. El haz vuelve a entrar desde arriba a la izquierda. Se abre en franjas que se mueven lentamente, con neblina y dos capas de polvo en suspensión. El ajuste de exposición aclara el lado izquierdo de la figura y atenúa el derecho. El foco cálido 3D gira 76° hacia la izquierda junto con la proyección del mapa de sombras. Se conserva la luz secundaria. El juego compone los emblemas con su transparencia original. El ajuste de color se aplica a las tres texturas antes de dibujar los personajes y sus partículas. Al abrir el aviso de salida con Escape, el texto conserva su brillo original y los rombos dorados se ocultan hasta cerrar el aviso. La tarjeta de Solstice, el estado y la ayuda inicial se ocultan durante la selección. Las tarjetas de personaje y sus acciones siguen siendo las del juego.
 
 ### Solstice 0.2.9 y Launcher 1.0.1 · Nightly
 

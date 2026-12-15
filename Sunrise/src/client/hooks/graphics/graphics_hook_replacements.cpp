@@ -1,6 +1,10 @@
 #include "graphics_hook_replacements.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstring>
+#include "../../../core/logging/log.h"
+#include "renderer/graphics_select_light.h"
 
 #include "../../../core/ui/busy/busy.h"
 #include "graphics_hook_lifecycle.h"
@@ -30,6 +34,123 @@ __declspec(noinline) void leave_hook_call() noexcept {
         ReleaseSRWLockShared(&g_hookLock);
         g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
     }
+}
+
+// Rotate the warm character-select spotlight about the model's vertical axis.
+// VS b12 uses world space. PS b0 uses positions relative to the eye.
+bool rotate_light(float* data, UINT bytes) noexcept {
+    const bool receiver = bytes == 1280;
+    if (!receiver && bytes != 224) return false;
+    float* m = data + (receiver ? 22*4 : 0);
+    // Reject other projections, including the blue rim light and camera.
+    auto near_value = [](float x, float target) {return std::abs(x-target) < 0.0001F;};
+    if (!near_value(m[0],1.31903F) || !near_value(m[3],-0.584309F) ||
+        !near_value(m[4],-1.68678F) || !near_value(m[7],-0.407986F) ||
+        !near_value(m[9],-1.52375F) || !near_value(m[11],-0.70152F)) return false;
+    if (!receiver && (!near_value(m[12],0.389803F) || !near_value(m[15],3.44458F))) return false;
+    if (receiver && (!near_value(data[48],m[3]) || !near_value(data[49],m[7]) ||
+        data[136]!=2048 || data[137]!=2048)) return false;
+
+    // -76 degrees about Z. The two passes share the same world-space rotation.
+    constexpr float cosine = 0.241921896F;
+    constexpr float sine = -0.970295726F;
+    auto rotate = [=](float& x, float& y) {
+        const float old = x;
+        x = cosine * old - sine * y;
+        y = sine * old + cosine * y;
+    };
+    // Recover the camera origin from the camera-relative light position.
+    constexpr float x = 1.517711F;
+    constexpr float y = 1.212789F;
+    const float eyeX = receiver ? x - data[28] : 0;
+    const float eyeY = receiver ? y - data[29] : 0;
+    for (unsigned i=0;i<4;++i) {
+        const float oldX=m[i], oldY=m[4+i];
+        rotate(m[i],m[4+i]);
+        m[12+i] += eyeX*(m[i]-oldX) + eyeY*(m[4+i]-oldY);
+    }
+    if (receiver) {
+        float newX=x, newY=y;
+        rotate(newX,newY);
+        for (unsigned row : {7U,9U}) {
+            data[row*4] += newX-x;
+            data[row*4+1] += newY-y;
+        }
+        rotate(data[48],data[49]);
+    }
+    static std::atomic_bool seen[2]{};
+    if (!seen[receiver].exchange(true)) core::log::writef(core::log::Channel::client,core::log::Level::info,
+        "ev=selector_key role=%s",receiver?"lighting":"depth");
+    return true;
+}
+
+UINT size_of_light_buffer(ID3D11Resource* r) noexcept {
+    if (r == nullptr || !renderer::select_light::selecting()) return 0;
+    D3D11_RESOURCE_DIMENSION dim{};
+    r->GetType(&dim);
+    if (dim!=D3D11_RESOURCE_DIMENSION_BUFFER) return 0;
+    D3D11_BUFFER_DESC d{};
+    static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+    return d.BindFlags==D3D11_BIND_CONSTANT_BUFFER && (d.ByteWidth==224 || d.ByteWidth==1280) ? d.ByteWidth : 0;
+}
+
+struct Upload {
+    // WRITE_DISCARD lets the client populate a fresh, aligned CPU copy.
+    // Only inspect that copy, never read write-combined GPU memory.
+    ID3D11DeviceContext* context{};
+    ID3D11Resource* buffer{};
+    void* dest{};
+    UINT bytes{};
+    UINT padding{}; // Keep values aligned to 32 bytes on x64.
+    float values[320]{};
+};
+alignas(32) thread_local Upload pending{};
+
+__declspec(noinline) HRESULT STDMETHODCALLTYPE map_body(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub,
+    D3D11_MAP mode, UINT flags, D3D11_MAPPED_SUBRESOURCE* out) noexcept {
+    const bool active=enter_hook_call();
+    auto call=original<HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,ID3D11Resource*,UINT,D3D11_MAP,UINT,D3D11_MAPPED_SUBRESOURCE*)>(HookSlot::mapBuffer);
+    const HRESULT hr=call?call(c,r,sub,mode,flags,out):E_FAIL;
+    if (active && SUCCEEDED(hr) && out && out->pData && !pending.dest && mode==D3D11_MAP_WRITE_DISCARD && sub==0) {
+        const UINT bytes=size_of_light_buffer(r);
+        if (bytes) {
+            pending.context=c;
+            pending.buffer=r;
+            pending.dest=out->pData;
+            pending.bytes=bytes;
+            std::memset(pending.values,0,bytes);
+            out->pData=pending.values;
+        }
+    }
+    leave_hook_call();
+    return hr;
+}
+
+__declspec(noinline) void STDMETHODCALLTYPE unmap_body(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub) noexcept {
+    const bool active=enter_hook_call();
+    auto call=original<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,ID3D11Resource*,UINT)>(HookSlot::unmapBuffer);
+    if (pending.dest && pending.context==c && pending.buffer==r && sub==0) {
+        if(active) rotate_light(pending.values,pending.bytes);
+        std::memcpy(pending.dest,pending.values,pending.bytes);
+        pending.dest=nullptr;
+    }
+    if(call)call(c,r,sub);
+    leave_hook_call();
+}
+
+__declspec(noinline) void STDMETHODCALLTYPE update_body(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub,
+    const D3D11_BOX* box, const void* src, UINT row, UINT slice) noexcept {
+    const bool active=enter_hook_call();
+    auto call=original<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,ID3D11Resource*,UINT,const D3D11_BOX*,const void*,UINT,UINT)>(HookSlot::updateBuffer);
+    alignas(64) float values[320];
+    if (active && !box && src && !sub) {
+        if (UINT bytes=size_of_light_buffer(r)) {
+            std::memcpy(values,src,bytes);
+            if(rotate_light(values,bytes))src=values;
+        }
+    }
+    if(call)call(c,r,sub,box,src,row,slice);
+    leave_hook_call();
 }
 
 /**
@@ -120,7 +241,10 @@ __declspec(noinline) HRESULT STDMETHODCALLTYPE set_fullscreen_state_body(
 EntryPoints entry_points() noexcept {
     return {reinterpret_cast<void*>(&present_body),
             reinterpret_cast<void*>(&resize_buffers_body),
-            reinterpret_cast<void*>(&set_fullscreen_state_body)};
+            reinterpret_cast<void*>(&set_fullscreen_state_body),
+            reinterpret_cast<void*>(&map_body),
+            reinterpret_cast<void*>(&unmap_body),
+            reinterpret_cast<void*>(&update_body)};
 }
 
 /** @return Every unwind-backed body that can own an admitted replacement call. */
@@ -129,6 +253,9 @@ ProtectedEntries protected_entries() noexcept {
         hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&present_body)},
         hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&resize_buffers_body)},
         hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&set_fullscreen_state_body)},
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&map_body)},
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&unmap_body)},
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&update_body)},
         hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&enter_hook_call)},
         hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&leave_hook_call)},
     };

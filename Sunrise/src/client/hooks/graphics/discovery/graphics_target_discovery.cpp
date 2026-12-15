@@ -214,7 +214,14 @@ bool resolve(Targets& output) noexcept {
     void* resizeBuffers = methods[kResizeBuffersMethodIndex];
     void* setFullscreenState = methods[kSetFullscreenStateMethodIndex];
     // Distinct entries prove the slots were read from a real vtable, not from a shared thunk.
-    const bool valid = executable_image_target(present, dxgiModule)
+    auto** contextMethods = *reinterpret_cast<void***>(probe.context);
+    void* mapBuffer = contextMethods[14];
+    void* unmapBuffer = contextMethods[15];
+    void* updateBuffer = contextMethods[48];
+    const bool valid = executable_image_target(mapBuffer, d3d11Module)
+                       && executable_image_target(unmapBuffer, d3d11Module)
+                       && executable_image_target(updateBuffer, d3d11Module)
+                       && executable_image_target(present, dxgiModule)
                        && executable_image_target(resizeBuffers, dxgiModule)
                        && executable_image_target(setFullscreenState, dxgiModule)
                        && present != resizeBuffers && present != setFullscreenState
@@ -229,7 +236,7 @@ bool resolve(Targets& output) noexcept {
         return false;
     }
 
-    output = Targets{present, resizeBuffers, setFullscreenState, d3d11Module, dxgiModule};
+    output = Targets{present, resizeBuffers, setFullscreenState, mapBuffer, unmapBuffer, updateBuffer, d3d11Module, dxgiModule};
     return true;
 }
 

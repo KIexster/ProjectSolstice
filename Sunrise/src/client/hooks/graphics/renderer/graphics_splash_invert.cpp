@@ -245,7 +245,7 @@ struct PS_INPUT { float4 pos : SV_POSITION; float4 col : COLOR0; float2 uv : TEX
 Texture2D frame : register(t%u);
 cbuffer Emblem : register(b0)
 {
-    float4 emblem;      // strength (0..1), tint red / blue ratio, selection backdrop pass, unused
+    float4 emblem;      // strength (0..1), tint red / blue ratio, selection backdrop pass, light cycle
     float4 emblemRamp;  // red-minus-ratio-blue low, high (stored values), luma cap, gain
     float4 emblemBox;   // loading bounds, or selection centre xy, scale, fade
     float4 emblemTint;  // the boot tint at unit luma, unused
@@ -303,6 +303,20 @@ float3 slotOrnament(float2 q, float3 d)
     return inBounds && populated && visible ? badge : d;
 }
 
+// Drifting motes in two depth layers. Each point stays inside its cell;
+// wrap the seed every 32 rows so the cycle boundary is continuous.
+float dustLayer(float2 uv, float cycle, float softness)
+{
+    uv.y -= 32 * cycle;
+    float2 cell = floor(uv);
+    cell.y = frac(cell.y / 32) * 32;
+    float seed = grain(cell);
+    float2 centre = 0.22 + 0.56 * float2(seed, grain(cell + 18.7));
+    centre.x += 0.07 * sin(6.283185 * (seed + cycle * 3));
+    float2 offset = (frac(uv) - centre) / softness;
+    return saturate(1 - dot(offset,offset)) * smoothstep(0.18,0.9,seed);
+}
+
 float3 selectionBackdrop(float2 q, float3 d)
 {
     float3 c = d * 255;
@@ -316,23 +330,47 @@ float3 selectionBackdrop(float2 q, float3 d)
         float name = smoothstep(30, 92, high) * (1 - smoothstep(120, 170, high));
         return d * (1 + 0.72 * name);
     }
-    // Light is a continuous veil, independent of colour and brightness. A
-    // luminance key here outlines every helmet, shoulder and specular highlight.
+    // Use the same centred 1080p coordinates as the native selection layout.
     float2 p = q + float2(960,540);
-    float t = saturate(p.y / 800);
-    float axis = p.x - (246 + p.y * 0.26);
-    float beam = exp2(-axis * axis / 19000) * (1-t) * (1-t);
-    // The visible shaft is mostly to the left of the guardian. Give its
-    // penumbra a wider reach across the helmet, shoulder and chest. The
-    // composited frame has no normals, so retain the native material shading
-    // with a warm exposure curve that leaves black and white fixed.
-    float reach = (axis - 94) / (185 + 0.085 * p.y);
-    float key = exp2(-reach * reach) * (1-smoothstep(90,670,p.y));
-    key *= smoothstep(85,300,p.x) * (1-smoothstep(525,675,p.x));
-    float3 exposure = float3(0.92,0.75,0.51) * key * d * (1-d);
+    float cycle = emblem.w;
+    float angle = 6.283185 * cycle;
+    float axis = p.x - (245 + 0.36 * p.y);
+    float u = axis / (138 + 0.09 * p.y);
+    float beam = 0;
+    float motes = 0;
+    [branch] if (p.x > 0 && p.x < 625 && p.y >= 0 && p.y < 760)
+    {
+        float2 drift = float2(sin(4*angle), cos(3*angle));
+        float streaks = cloud(float2(u*5.2,1.3) + drift*0.65);
+        float haze = cloud(p / float2(87,124) + drift);
+        float core = exp2(-32 * (u+0.28)*(u+0.28));
+        float spread = exp2(-1.38*u*u);
+        float edge = smoothstep(0,95,p.x) * (1-smoothstep(445,625,p.x));
+        beam = (spread * (0.53 + 0.35*streaks + 0.35*haze) + 0.29*core)
+             * edge * (1-smoothstep(30,760,p.y)) * (1-0.40*saturate(p.y/600));
+        float2 dust = float2(p.x - 0.19*p.y,p.y);
+        motes = beam * (dustLayer(dust/16,cycle,0.088)
+                      + 0.65*dustLayer(dust/27 + 9.7,cycle*2,0.092));
+    }
+    // The SDR frame already includes cast shadows. Compress highlights on
+    // the fill side while keeping dark folds and the charcoal crests intact.
+    float3 lit = d;
+    [branch] if (p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
+    {
+        float bounds = smoothstep(310,420,p.x) * (1-smoothstep(715,815,p.x))
+                     * smoothstep(0,45,p.y) * (1-smoothstep(905,1010,p.y));
+        // Preserve the hand effect without exposing the entire far shoulder.
+        float2 halo = (p - float2(710,258)) / float2(110,113);
+        float spark = 1-smoothstep(0.38,1.05,dot(halo,halo));
+        float surface = bounds * (1-spark) * smoothstep(43,96,high);
+        float side = smoothstep(478,640,p.x + 0.026*(p.y-250));
+        float key = exp2(-0.27*u*u) * (1-side) * (0.9+0.1*sin(5*angle));
+        float shade = side * (0.44 + 0.16*saturate(high/255));
+        lit += surface * (float3(1,0.91,0.77) * key * d * (1-d) - shade * d);
+    }
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
-    float3 veil = float3(1,0.94,0.84) * (54 * beam + 8 * floorLight * floorLight);
+    float3 veil = float3(1,0.94,0.84) * (48 * beam + 25 * motes + 8 * floorLight * floorLight);
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma));
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
@@ -356,8 +394,22 @@ float3 selectionBackdrop(float2 q, float3 d)
     light += etching * (0.6 + 0.85 * mottling);
     float listFade = max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
     float footerFade = max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
-    float3 lit = d + exposure;
     return saturate(lit + listFade * footerFade * ((1-lit) * veil + ground * light) / 255);
+}
+
+// The native exit prompt has a teal rule spanning the menu at y = 420..427.
+// Sample the unmodified frame so mouse, keyboard and controller dismissal
+// all restore the ornaments on the first frame without the prompt.
+float exitRule(float x)
+{
+    float2 at = emblemBox.xy + float2(x,-116) * emblemBox.z;
+    float3 c = frame.Load(int3(at,0)).rgb;
+    return (c.g - c.r > 0.07 && c.b >= c.g && c.b - c.g < 0.12) ? 1 : 0;
+}
+
+bool exitPrompt()
+{
+    return exitRule(-850) + exitRule(-120) + exitRule(850) >= 2;
 }
 
 float4 main(PS_INPUT input) : SV_Target
@@ -366,6 +418,12 @@ float4 main(PS_INPUT input) : SV_Target
     if (emblem.z > 0.0)
     {
         float2 q = (input.pos.xy - emblemBox.xy) / emblemBox.z;
+        // Leave the entire dialog untouched and suppress all three badges,
+        // including the bottom badge that extends below the dialog.
+        [branch] if (abs(q.y) <= 122 || (q.x > 110 && abs(q.y - 26) <= 171))
+        {
+            if (exitPrompt()) return float4(d, 1);
+        }
         if (q.x > 110 && abs(q.y - 26) <= 171)
             return float4(lerp(d, slotOrnament(q, d), emblemBox.w), 1);
         return float4(lerp(d, selectionBackdrop(q, d), emblemBox.w), 1);
@@ -449,7 +507,7 @@ struct Controls {
 
 /** The emblem rule's constant buffer. Sixteen-byte rows, as a constant buffer wants. */
 struct alignas(16) EmblemParams {
-    float strength, ratio, selection, padding1;
+    float strength, ratio, selection, lightCycle;
     float chromaLow, chromaHigh, lumaCap, gain;
     float left, top, right, bottom;
     float tintRed, tintGreen, tintBlue, padding2;
@@ -1090,8 +1148,23 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     if (scale <= 0.0F) {
         return false;
     }
+    // Report whether a depth attachment survives through the selector's Present pass.
+    static unsigned frames = 0;
+    if (frames < 120 && ++frames == 120) {
+        ID3D11DepthStencilView* depth = nullptr;
+        context->OMGetRenderTargets(0, nullptr, &depth);
+        D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
+        if (depth) {
+            depth->GetDesc(&desc);
+            depth->Release();
+        }
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=selector_depth format=%u", static_cast<unsigned>(desc.Format));
+    }
     EmblemParams params{};
     params.selection = 1.0F;
+    // Bound shader time for long sessions. All motion loops over 64 seconds.
+    params.lightCycle = static_cast<float>(GetTickCount64() % 64000ULL) / 64000.0F;
     params.left = static_cast<float>(shape.Width) * 0.5F;
     params.top = static_cast<float>(shape.Height) * 0.5F;
     params.right = scale;
