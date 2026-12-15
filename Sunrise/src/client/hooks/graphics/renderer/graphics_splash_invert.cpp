@@ -1148,19 +1148,6 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     if (scale <= 0.0F) {
         return false;
     }
-    // Report whether a depth attachment survives through the selector's Present pass.
-    static unsigned frames = 0;
-    if (frames < 120 && ++frames == 120) {
-        ID3D11DepthStencilView* depth = nullptr;
-        context->OMGetRenderTargets(0, nullptr, &depth);
-        D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
-        if (depth) {
-            depth->GetDesc(&desc);
-            depth->Release();
-        }
-        core::log::writef(core::log::Channel::client, core::log::Level::info,
-                          "ev=selector_depth format=%u", static_cast<unsigned>(desc.Format));
-    }
     EmblemParams params{};
     params.selection = 1.0F;
     // Bound shader time for long sessions. All motion loops over 64 seconds.

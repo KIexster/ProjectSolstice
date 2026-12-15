@@ -59,9 +59,6 @@ bool install() noexcept {
                               entryPoints[static_cast<std::size_t>(HookSlot::resizeBuffers)]},
         hooking::detour::Spec{g_targets.setFullscreenState,
                               entryPoints[static_cast<std::size_t>(HookSlot::setFullscreenState)]},
-        hooking::detour::Spec{g_targets.mapBuffer, entryPoints[static_cast<std::size_t>(HookSlot::mapBuffer)]},
-        hooking::detour::Spec{g_targets.unmapBuffer, entryPoints[static_cast<std::size_t>(HookSlot::unmapBuffer)]},
-        hooking::detour::Spec{g_targets.updateBuffer, entryPoints[static_cast<std::size_t>(HookSlot::updateBuffer)]},
     };
     for (std::size_t index = 0; index < specs.size(); ++index) {
         g_targetEntries[index] = specs[index].target;
