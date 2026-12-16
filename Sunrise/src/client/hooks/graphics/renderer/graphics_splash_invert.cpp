@@ -143,7 +143,7 @@ constexpr float kColourScale = 255.0F;
 /** Texture slot the shader reads the frame copy from; slot 0 is Dear ImGui's own. */
 constexpr UINT kFrameSlot = 1;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 12288;
+constexpr std::size_t kShaderSourceCapacity = 16384;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -317,6 +317,61 @@ float dustLayer(float2 uv, float cycle, float softness)
     return saturate(1 - dot(offset,offset)) * smoothstep(0.18,0.9,seed);
 }
 
+// The light shaft from the top left, in centred 1080p canvas pixels: its
+// strength and the dust drifting in it, animated over a 64-second cycle.
+float shaftAcross(float2 p)
+{
+    return (p.x - (245 + 0.36 * p.y)) / (138 + 0.09 * p.y);
+}
+
+float shaft(float2 p, out float motes)
+{
+    float cycle = emblem.w;
+    float angle = 6.283185 * cycle;
+    float u = shaftAcross(p);
+    float beam = 0;
+    motes = 0;
+    [branch] if (p.x > 0 && p.x < 625 && p.y >= 0 && p.y < 760)
+    {
+        float2 drift = float2(sin(4*angle), cos(3*angle));
+        float streaks = cloud(float2(u*5.2,1.3) + drift*0.65);
+        float haze = cloud(p / float2(87,124) + drift);
+        float core = exp2(-32 * (u+0.28)*(u+0.28));
+        float spread = exp2(-1.38*u*u);
+        float edge = smoothstep(0,95,p.x) * (1-smoothstep(445,625,p.x));
+        beam = (spread * (0.53 + 0.35*streaks + 0.35*haze) + 0.29*core)
+             * edge * (1-smoothstep(30,760,p.y)) * (1-0.40*saturate(p.y/600));
+        float2 dust = float2(p.x - 0.19*p.y,p.y);
+        motes = beam * (dustLayer(dust/16,cycle,0.088)
+                      + 0.65*dustLayer(dust/27 + 9.7,cycle*2,0.092));
+    }
+    return beam;
+}
+
+// Character creation shares the selection state but keeps the native light
+// backdrop. Sample three empty corners of the unmodified frame to tell them apart.
+bool brightBackdrop()
+{
+    float3 a = frame.Load(int3(emblemBox.xy + float2(-900,-500) * emblemBox.z, 0)).rgb;
+    float3 b = frame.Load(int3(emblemBox.xy + float2(900,500) * emblemBox.z, 0)).rgb;
+    float3 c = frame.Load(int3(emblemBox.xy + float2(-120,500) * emblemBox.z, 0)).rgb;
+    return dot(a + b + c, float3(0.299,0.587,0.114)) > 1.2;
+}
+
+// On the light wall the shaft cannot brighten white, so the wall around it is
+// shaded a little and the shaft itself is warmed, with its dust on top.
+float3 creationLight(float2 q, float3 d)
+{
+    float2 p = q + float2(960,540);
+    float motes = 0;
+    float beam = shaft(p, motes);
+    float3 warm = float3(1,0.93,0.80);
+    float region = (1-smoothstep(560,900,p.x)) * (1-0.5*smoothstep(700,1080,p.y));
+    float3 c = d * (1 - 0.20 * region * (1 - saturate(1.6 * beam)));
+    c = lerp(c, saturate(c * warm * 1.08 + warm * 0.10 * beam), saturate(beam));
+    return saturate(c + warm * 0.25 * motes);
+}
+
 float3 selectionBackdrop(float2 q, float3 d)
 {
     float3 c = d * 255;
@@ -334,24 +389,9 @@ float3 selectionBackdrop(float2 q, float3 d)
     float2 p = q + float2(960,540);
     float cycle = emblem.w;
     float angle = 6.283185 * cycle;
-    float axis = p.x - (245 + 0.36 * p.y);
-    float u = axis / (138 + 0.09 * p.y);
-    float beam = 0;
+    float u = shaftAcross(p);
     float motes = 0;
-    [branch] if (p.x > 0 && p.x < 625 && p.y >= 0 && p.y < 760)
-    {
-        float2 drift = float2(sin(4*angle), cos(3*angle));
-        float streaks = cloud(float2(u*5.2,1.3) + drift*0.65);
-        float haze = cloud(p / float2(87,124) + drift);
-        float core = exp2(-32 * (u+0.28)*(u+0.28));
-        float spread = exp2(-1.38*u*u);
-        float edge = smoothstep(0,95,p.x) * (1-smoothstep(445,625,p.x));
-        beam = (spread * (0.53 + 0.35*streaks + 0.35*haze) + 0.29*core)
-             * edge * (1-smoothstep(30,760,p.y)) * (1-0.40*saturate(p.y/600));
-        float2 dust = float2(p.x - 0.19*p.y,p.y);
-        motes = beam * (dustLayer(dust/16,cycle,0.088)
-                      + 0.65*dustLayer(dust/27 + 9.7,cycle*2,0.092));
-    }
+    float beam = shaft(p, motes);
     // The SDR frame already includes cast shadows. Compress highlights on
     // the fill side while keeping dark folds and the charcoal crests intact.
     float3 lit = d;
@@ -424,6 +464,8 @@ float4 main(PS_INPUT input) : SV_Target
         {
             if (exitPrompt()) return float4(d, 1);
         }
+        if (brightBackdrop())
+            return float4(lerp(d, creationLight(q, d), emblemBox.w), 1);
         if (q.x > 110 && abs(q.y - 26) <= 171)
             return float4(lerp(d, slotOrnament(q, d), emblemBox.w), 1);
         return float4(lerp(d, selectionBackdrop(q, d), emblemBox.w), 1);

@@ -6,6 +6,10 @@
 
 Con `characterSelect.keyLightYawDegrees` en −76 (o sin la clave), comprobar en el registro `ev=select_key_light stage=attach ... result=ok` al llegar al selector, una línea `pass=depth` y otra `pass=lighting`, y `stage=detach` al entrar en órbita o salir. Con 0 no debe aparecer ninguna. En las tres clases, la luz cálida debe entrar desde la izquierda de la imagen, alineada con el haz, y el lado derecho del personaje debe quedar en sombra. Las sombras deben quedar unidas al modelo. Repetir con un overlay activo (Discord, Steam o RTSS) y comprobar que la interfaz de Solstice sigue apareciendo.
 
+### Creación de personaje
+
+Desde el selector, abrir un hueco vacío para llegar a «SELECT CLASS». Con −76, la luz debe entrar desde la izquierda en las tres clases y el lado derecho del personaje debe quedar en sombra; con 0 vuelve la luz original desde la derecha. El fondo sigue siendo claro, con el haz cálido y el polvo en la esquina superior izquierda. Las insignias de clase, el título y la descripción no deben cambiar. Volver al selector con Escape y comprobar que reaparece el fondo oscuro.
+
 ### Aviso de salida del selector
 
 Con tres personajes, pulsar Escape y comprobar que «¿SEGURO?», la pregunta, «Confirmar» y «Cancelar» conservan el brillo original de extremo a extremo. Verificar que no quedan rombos dorados encima del aviso ni debajo del borde inferior. Cancelar con Escape y comprobar que vuelven los tres rombos. Volver a abrir el aviso y confirmar la salida al escritorio.
