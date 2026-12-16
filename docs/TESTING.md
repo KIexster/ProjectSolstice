@@ -8,7 +8,7 @@ Con `characterSelect.keyLightYawDegrees` en −76 (o sin la clave), comprobar en
 
 ### Creación de personaje
 
-Desde el selector, abrir un hueco vacío para llegar a «SELECT CLASS». Con −76, la luz debe entrar desde la izquierda en las tres clases y el lado derecho del personaje debe quedar en sombra; con 0 vuelve la luz original desde la derecha. El fondo sigue siendo claro, con el haz cálido y el polvo en la esquina superior izquierda. Las insignias de clase, el título y la descripción no deben cambiar. Volver al selector con Escape y comprobar que reaparece el fondo oscuro.
+Desde el selector, abrir un hueco vacío para llegar a «SELECT CLASS». Con −76, la luz debe entrar desde la izquierda en las tres clases y el lado derecho del personaje debe quedar en sombra. El fondo y el suelo deben verse oscuros, con el haz cálido y el polvo arriba a la izquierda. El registro debe mostrar `ev=select_key_light stage=depth ... result=ok`. Pasar el cursor por las tres clases y comprobar que el título, el nombre de la clase y la descripción se leen en gris claro, que el símbolo de la clase detrás del texto aparece en gris y que las insignias conservan sus colores sin bordes blancos. El contorno del personaje no debe tener halo blanco, tampoco en los pies. Con 0 vuelve la luz original desde la derecha y el fondo claro con el haz encima. Volver al selector con Escape y comprobar que su fondo no cambia.
 
 ### Aviso de salida del selector
 

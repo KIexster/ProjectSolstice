@@ -52,6 +52,132 @@ SRWLOCK g_depthLock{SRWLOCK_INIT};
 float g_depth[16]{};
 bool g_haveDepth{};
 
+/**
+ * The copy of the scene depth (32-bit depth and 8-bit stencil) the lighting pass reads, made once per presented
+ * frame. The game's thread writes it under the lock; the presentation thread only reads the view.
+ */
+SRWLOCK g_copyLock{SRWLOCK_INIT};
+ID3D11Texture2D* g_copy{};
+ID3D11ShaderResourceView* g_copyDepth{};
+D3D11_TEXTURE2D_DESC g_copyDesc{};
+/** Presented frames, and the frame of the last copy. */
+std::atomic_uint g_frame{};
+std::atomic_uint g_copyFrame{};
+std::atomic_bool g_loggedCopy{};
+
+template <typename Object> void release_com(Object*& object) noexcept {
+    if (object != nullptr) {
+        object->Release();
+        object = nullptr;
+    }
+}
+
+/** Releases the copy and its views. Under g_copyLock. */
+void release_copy() noexcept {
+    release_com(g_copyDepth);
+    release_com(g_copy);
+    g_copyDesc = {};
+}
+
+/** Makes the copy for this depth buffer shape. Under g_copyLock. @return True when it is ready. */
+[[nodiscard]] bool ensure_copy(ID3D11Texture2D* source, const D3D11_TEXTURE2D_DESC& shape) noexcept {
+    if (g_copy != nullptr && g_copyDesc.Width == shape.Width && g_copyDesc.Height == shape.Height) {
+        return true;
+    }
+    release_copy();
+    ID3D11Device* device = nullptr;
+    source->GetDevice(&device);
+    if (device == nullptr) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC desc = shape;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+    bool ready = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &g_copy)) && g_copy != nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    view.Texture2D.MipLevels = 1;
+    view.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    ready = ready && SUCCEEDED(device->CreateShaderResourceView(g_copy, &view, &g_copyDepth));
+    device->Release();
+    if (!ready) {
+        release_copy();
+        return false;
+    }
+    g_copyDesc = desc;
+    return true;
+}
+
+/** @return The scene depth texture (32-bit depth, 8-bit stencil, one sample and level), or null; add-referenced. */
+[[nodiscard]] ID3D11Texture2D* depth_texture(ID3D11Resource* resource) noexcept {
+    if (resource == nullptr) {
+        return nullptr;
+    }
+    D3D11_RESOURCE_DIMENSION dimension{};
+    resource->GetType(&dimension);
+    if (dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+        return nullptr;
+    }
+    auto* texture = static_cast<ID3D11Texture2D*>(resource);
+    D3D11_TEXTURE2D_DESC shape{};
+    texture->GetDesc(&shape);
+    if (shape.Format != DXGI_FORMAT_R32G8X24_TYPELESS || shape.SampleDesc.Count != 1 || shape.MipLevels != 1
+        || shape.ArraySize != 1) {
+        return nullptr;
+    }
+    texture->AddRef();
+    return texture;
+}
+
+/**
+ * Copies the depth buffer the lighting pass reads, once per frame. Game thread, inside an upload. The light shaders
+ * read it from a pixel-shader slot; the slot varies with the light, so all of them are searched.
+ */
+void capture_depth(ID3D11DeviceContext* context) noexcept {
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    if (g_copyFrame.load(std::memory_order_acquire) == frame + 1U) {
+        return;
+    }
+    constexpr UINT kSlots = 16;
+    std::array<ID3D11ShaderResourceView*, kSlots> views{};
+    context->PSGetShaderResources(0, kSlots, views.data());
+    ID3D11Texture2D* texture = nullptr;
+    for (ID3D11ShaderResourceView*& view : views) {
+        if (view == nullptr) {
+            continue;
+        }
+        if (texture == nullptr) {
+            ID3D11Resource* resource = nullptr;
+            view->GetResource(&resource);
+            texture = depth_texture(resource);
+            if (resource != nullptr) {
+                resource->Release();
+            }
+        }
+        view->Release();
+    }
+    if (texture == nullptr) {
+        return;
+    }
+    if (TryAcquireSRWLockExclusive(&g_copyLock)) {
+        D3D11_TEXTURE2D_DESC shape{};
+        texture->GetDesc(&shape);
+        if (ensure_copy(texture, shape)) {
+            context->CopyResource(g_copy, texture);
+            g_copyFrame.store(frame + 1U, std::memory_order_release);
+            if (!g_loggedCopy.exchange(true)) {
+                core::log::writef(core::log::Channel::client, core::log::Level::info,
+                                  "ev=select_key_light stage=depth width=%u height=%u result=ok", shape.Width,
+                                  shape.Height);
+            }
+        }
+        ReleaseSRWLockExclusive(&g_copyLock);
+    }
+    texture->Release();
+}
+
 /** A Map of a candidate buffer, awaiting its Unmap on the same thread. */
 struct Pending {
     ID3D11DeviceContext* context{};
@@ -147,6 +273,9 @@ __declspec(noinline) void STDMETHODCALLTYPE unmap_body(ID3D11DeviceContext* cont
         std::memcpy(values, t_pending.data, t_pending.bytes);
         if (turn(values, t_pending.bytes)) {
             std::memcpy(t_pending.data, values, t_pending.bytes);
+            if (t_pending.bytes == math::kLightingBytes) {
+                capture_depth(context);
+            }
         }
     }
     t_pending = {};
@@ -164,6 +293,9 @@ __declspec(noinline) void STDMETHODCALLTYPE update_body(ID3D11DeviceContext* con
             std::memcpy(values, source, bytes);
             if (turn(values, bytes)) {
                 source = values;
+                if (bytes == math::kLightingBytes) {
+                    capture_depth(context);
+                }
             }
         }
     }
@@ -245,6 +377,7 @@ void update(IDXGISwapChain* swapChain) noexcept {
     if (swapChain == nullptr) {
         return;
     }
+    g_frame.fetch_add(1, std::memory_order_acq_rel);
     const bool wanted = select_light::selecting();
     // Cheap test first: nothing to do in the common case.
     if (wanted == attached() || (wanted && g_attempts >= kMaxAttempts)) {
@@ -269,11 +402,24 @@ void update(IDXGISwapChain* swapChain) noexcept {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+ID3D11ShaderResourceView* scene_depth() noexcept {
+    // A copy made during the frame being presented (the counter moved on at the start of its present).
+    if (!attached() || g_copyFrame.load(std::memory_order_acquire) != g_frame.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
+    return g_copyDepth;
+}
+
 bool shutdown() noexcept {
     AcquireSRWLockExclusive(&g_lock);
     g_closed = true;
     const bool removed = detach();
     ReleaseSRWLockExclusive(&g_lock);
+    if (removed) {
+        AcquireSRWLockExclusive(&g_copyLock);
+        release_copy();
+        ReleaseSRWLockExclusive(&g_copyLock);
+    }
     return removed;
 }
 

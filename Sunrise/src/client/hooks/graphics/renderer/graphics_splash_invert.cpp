@@ -66,6 +66,7 @@
 #include <imgui_impl_dx11.h>
 
 #include "../../../../core/logging/log.h"
+#include "graphics_select_key_light.h"
 
 namespace sunrise::client::hooks::graphics::renderer::splash_invert {
 namespace {
@@ -142,8 +143,10 @@ constexpr float kChannelCount = 3.0F;
 constexpr float kColourScale = 255.0F;
 /** Texture slot the shader reads the frame copy from; slot 0 is Dear ImGui's own. */
 constexpr UINT kFrameSlot = 1;
+/** The scene depth copy, for character creation's backdrop. */
+constexpr UINT kDepthSlot = 2;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 16384;
+constexpr std::size_t kShaderSourceCapacity = 24576;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -243,12 +246,13 @@ constexpr float kTintLuma = 0.299F * kBootTintRed + 0.587F * kBootTintGreen + 0.
 constexpr const char* kShaderTemplate = R"(
 struct PS_INPUT { float4 pos : SV_POSITION; float4 col : COLOR0; float2 uv : TEXCOORD0; };
 Texture2D frame : register(t%u);
+Texture2D<float> sceneDepth : register(t%u);
 cbuffer Emblem : register(b0)
 {
     float4 emblem;      // strength (0..1), tint red / blue ratio, selection backdrop pass, light cycle
     float4 emblemRamp;  // red-minus-ratio-blue low, high (stored values), luma cap, gain
     float4 emblemBox;   // loading bounds, or selection centre xy, scale, fade
-    float4 emblemTint;  // the boot tint at unit luma, unused
+    float4 emblemTint;  // the boot tint at unit luma (unused), scene depth bound (w)
 };
 // Pixel distances in the centred 1080-high menu canvas. The native character
 // cards and action popups must stay interactive, including at other aspect ratios.
@@ -372,14 +376,147 @@ float3 creationLight(float2 q, float3 d)
     return saturate(c + warm * 0.25 * motes);
 }
 
-float3 selectionBackdrop(float2 q, float3 d)
+float luma(float3 c)
+{
+    return dot(c, float3(0.299,0.587,0.114));
+}
+
+// The scene depth at a frame pixel. Reversed depth: 0 is the far plane, where the
+// backdrop is drawn; the figure and the floor are nearer.
+float depthAt(float2 pos)
+{
+    uint w, h, fw, fh;
+    sceneDepth.GetDimensions(w, h);
+    frame.GetDimensions(fw, fh);
+    return sceneDepth.Load(int3(pos * float2(w,h) / float2(fw,fh), 0));
+}
+
+// The selection backdrop's own rule for its marble (the bootflow dim), applied to the frame.
+float3 dimWall(float3 c)
+{
+    return 3.0/255 + 18.0/255 * pow(saturate(c / 0.878), 2.2);
+}
+
+// The lit wall's level around a pixel: the median of eight samples 140 canvas px away,
+// so the text and the crest behind it read as ink rather than as the wall.
+float wallLevel(float2 pos)
+{
+    float v[8];
+    [unroll] for (int i = 0; i < 8; ++i)
+    {
+        float a = 0.785398 * i + 0.39;
+        uint fw, fh;
+        frame.GetDimensions(fw, fh);
+        float2 at = clamp(pos + float2(cos(a), sin(a)) * 140 * emblemBox.z, 0, float2(fw, fh) - 1);
+        v[i] = luma(frame.Load(int3(at, 0)).rgb);
+    }
+    [unroll] for (int j = 0; j < 8; ++j)
+    {
+        [unroll] for (int k = 0; k < 7 - j; ++k)
+        {
+            float lo = min(v[k], v[k+1]);
+            v[k+1] = max(v[k], v[k+1]);
+            v[k] = lo;
+        }
+    }
+    return 0.5 * (v[3] + v[4]);
+}
+
+// The three class shields of character creation keep their own colours. Each has a
+// coloured rule down its right side; the layout slides a few px as a class is chosen,
+// so the shield is placed from that rule, found on the row below its top.
+// @return How far inside a shield outline a point is, in canvas px (negative: outside).
+float creationShield(float2 q)
+{
+    float cx = q.x < 277 ? 145 : (q.x < 538 ? 405 : 665);
+    if (abs(q.x - cx) > 120 || q.y < -350 || q.y > -40)
+        return -1;
+    float right = -1000;
+    [loop] for (int i = 0; i < 64; ++i)
+    {
+        float x = cx + 120 - i;
+        float3 c = frame.Load(int3(emblemBox.xy + float2(x, -318) * emblemBox.z, 0)).rgb * 255;
+        if (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)) > 30)
+        {
+            right = x + 1;
+            break;
+        }
+    }
+    float half = 84.5;
+    float dx = abs(q.x - (right - half));
+    return min(min(half - dx, q.y + 340), -113 + 56 * (1 - saturate(dx / half)) - q.y);
+}
+
+// The floor's depth at a pixel: a plane through three floor points right of the figure
+// (depth is linear across the screen on a plane). 0 when there is none.
+float floorDepth(float2 pos)
+{
+    float2 a = emblemBox.xy + float2(760, 300) * emblemBox.z;
+    float2 b = emblemBox.xy + float2(760, 500) * emblemBox.z;
+    float2 c = emblemBox.xy + float2(60, 500) * emblemBox.z;
+    float za = depthAt(a);
+    float zb = depthAt(b);
+    float zc = depthAt(c);
+    if (za <= 0 || zb <= 0 || zc <= 0)
+        return 0;
+    return za + (zb - za) * (pos.y - a.y) / (b.y - a.y) + (zb - zc) * (pos.x - b.x) / (b.x - c.x);
+}
+
+// 1 where a pixel shows the backdrop (the far wall or the floor), 0 on the figure.
+float backdropAt(float2 pos)
+{
+    float z = depthAt(pos);
+    if (z <= 0)
+        return 1;
+    float zf = floorDepth(pos);
+    return zf > 0 ? 1 - smoothstep(0.04, 0.12, (z - zf) / zf) : 0;
+}
+
+float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask);
+
+// Character creation over a dark backdrop: the far-plane wall and the floor take the
+// selection's dimmed marble, the text over them becomes light ink, the figure keeps
+// its colours.
+float3 creationScene(float2 pos, float2 q, float3 d)
+{
+    if (creationShield(q) >= 0)
+        return d;
+    float backdrop = backdropAt(pos);
+    float ink = 0;
+    // Text is only in the class panel and the prompt at the bottom right; elsewhere the
+    // wall's own vignette would read as ink.
+    bool panel = (q.x > 40 && q.y > -540 && q.y < 230) || (q.x > 560 && q.y > 430);
+    [branch] if (backdrop > 0 && panel)
+    {
+        float wall = wallLevel(pos);
+        uint fw, fh;
+        frame.GetDimensions(fw, fh);
+        // The wall darkens towards the frame's edges, where there is no text.
+        float edge = smoothstep(0, 70 * emblemBox.z, pos.y) * smoothstep(0, 90 * emblemBox.z, fw - pos.x)
+                   * smoothstep(0, 20 * emblemBox.z, fh - pos.y);
+        ink = edge * saturate((wall - luma(d) - 0.04) / max(0.25 * wall, 0.05));
+    }
+    float3 c = lerp(d, lerp(dimWall(d), float3(0.80,0.79,0.77), ink), backdrop);
+    [branch] if (backdrop < 1)
+    {
+        // Edge pixels blend the figure with the white wall and floor: dim them too.
+        float far = 0.25 * (backdropAt(pos + float2(1.5,0)) + backdropAt(pos - float2(1.5,0))
+                          + backdropAt(pos + float2(0,1.5)) + backdropAt(pos - float2(0,1.5)));
+        c = lerp(c, dimWall(d), 0.7 * far * (1 - backdrop));
+    }
+    return selectionBackdrop(q, c, true, backdrop * (1 - ink));
+}
+
+// creation: character creation, whose own layout has no name, list or footer to
+// work around. ground: where the etched ground may show (the backdrop, not a figure).
+float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
 {
     float3 c = d * 255;
     float high = max(c.r, max(c.g, c.b));
     float chroma = high - min(c.r, min(c.g, c.b));
-    if (q.y > 460 && (q.x < -580 || q.x > 455))
+    if (!creation && q.y > 460 && (q.x < -580 || q.x > 455))
         return d;
-    if (q.x > 180 && q.x < 690 && q.y > -304 && q.y < -185 && chroma < 4)
+    if (!creation && q.x > 180 && q.x < 690 && q.y > -304 && q.y < -185 && chroma < 4)
     {
         // Increase contrast on the native player name and its rules.
         float name = smoothstep(30, 92, high) * (1 - smoothstep(120, 170, high));
@@ -395,7 +532,7 @@ float3 selectionBackdrop(float2 q, float3 d)
     // The SDR frame already includes cast shadows. Compress highlights on
     // the fill side while keeping dark folds and the charcoal crests intact.
     float3 lit = d;
-    [branch] if (p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
+    [branch] if (!creation && p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
     {
         float bounds = smoothstep(310,420,p.x) * (1-smoothstep(715,815,p.x))
                      * smoothstep(0,45,p.y) * (1-smoothstep(905,1010,p.y));
@@ -411,7 +548,7 @@ float3 selectionBackdrop(float2 q, float3 d)
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
-    float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma));
+    float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
     float fleck = smoothstep(0.79, 0.99, cloud(p / 3.4)) * (0.3 + grainFine);
@@ -432,8 +569,8 @@ float3 selectionBackdrop(float2 q, float3 d)
     float mesh = min(lines.x, lines.y);
     etching += stroke(mesh * 27) * 2 * smoothstep(490, 880, abs(q.x));
     light += etching * (0.6 + 0.85 * mottling);
-    float listFade = max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
-    float footerFade = max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
+    float listFade = creation ? 1 : max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
+    float footerFade = creation ? 1 : max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
     return saturate(lit + listFade * footerFade * ((1-lit) * veil + ground * light) / 255);
 }
 
@@ -465,10 +602,16 @@ float4 main(PS_INPUT input) : SV_Target
             if (exitPrompt()) return float4(d, 1);
         }
         if (brightBackdrop())
+        {
+            // With the scene depth, the selection's dark backdrop; without it (no light
+            // turn), the shaft over the game's light backdrop.
+            if (emblemTint.w > 0)
+                return float4(lerp(d, creationScene(input.pos.xy, q, d), emblemBox.w), 1);
             return float4(lerp(d, creationLight(q, d), emblemBox.w), 1);
+        }
         if (q.x > 110 && abs(q.y - 26) <= 171)
             return float4(lerp(d, slotOrnament(q, d), emblemBox.w), 1);
-        return float4(lerp(d, selectionBackdrop(q, d), emblemBox.w), 1);
+        return float4(lerp(d, selectionBackdrop(q, d, false, 1), emblemBox.w), 1);
     }
     float luma = dot(d, float3(0.299, 0.587, 0.114));
     float strength = input.col.r;
@@ -552,7 +695,7 @@ struct alignas(16) EmblemParams {
     float strength, ratio, selection, lightCycle;
     float chromaLow, chromaHigh, lumaCap, gain;
     float left, top, right, bottom;
-    float tintRed, tintGreen, tintBlue, padding2;
+    float tintRed, tintGreen, tintBlue, sceneDepth;
 };
 static_assert(sizeof(EmblemParams) % 16 == 0, "constant buffers are sized in 16-byte rows");
 
@@ -572,6 +715,8 @@ ID3D11Buffer* g_params{};
 /** A copy of the back buffer the shader reads, remade when the back buffer changes. */
 ID3D11Texture2D* g_frameCopy{};
 ID3D11ShaderResourceView* g_frameView{};
+/** This frame's scene depth view (owned by select_key_light), or null. */
+ID3D11ShaderResourceView* g_sceneDepth{};
 D3D11_TEXTURE2D_DESC g_frameCopyDesc{};
 /** Tick of the first frame the layer saw, which starts the boot limit. */
 ULONGLONG g_firstFrameTick{};
@@ -857,6 +1002,7 @@ void create_shader(ID3D11Device* device) noexcept {
                                       source.size(),
                                       kShaderTemplate,
                                       static_cast<unsigned>(kFrameSlot),
+                                      static_cast<unsigned>(kDepthSlot),
                                       static_cast<double>(kBootLineStart),
                                       static_cast<double>(kClosingLineStart),
                                       static_cast<double>(kBootLineFull),
@@ -1128,8 +1274,8 @@ void set_shader_state(const ImDrawList* /*parent*/, const ImDrawCmd* /*command*/
     }
     ID3D11DeviceContext* context = state->DeviceContext;
     context->PSSetShader(g_shader, nullptr, 0);
-    ID3D11ShaderResourceView* views[]{g_frameView};
-    context->PSSetShaderResources(kFrameSlot, 1, views);
+    ID3D11ShaderResourceView* views[]{g_frameView, g_sceneDepth};
+    context->PSSetShaderResources(kFrameSlot, 2, views);
     if (g_params != nullptr) {
         ID3D11Buffer* buffers[]{g_params};
         context->PSSetConstantBuffers(kParamsSlot, 1, buffers);
@@ -1144,8 +1290,8 @@ void clear_shader_state(const ImDrawList* /*parent*/, const ImDrawCmd* /*command
     if (state == nullptr || state->DeviceContext == nullptr) {
         return;
     }
-    ID3D11ShaderResourceView* views[]{nullptr};
-    state->DeviceContext->PSSetShaderResources(kFrameSlot, 1, views);
+    ID3D11ShaderResourceView* views[]{nullptr, nullptr};
+    state->DeviceContext->PSSetShaderResources(kFrameSlot, 2, views);
     ID3D11Buffer* buffers[]{nullptr};
     state->DeviceContext->PSSetConstantBuffers(kParamsSlot, 1, buffers);
 }
@@ -1198,6 +1344,8 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     params.top = static_cast<float>(shape.Height) * 0.5F;
     params.right = scale;
     params.bottom = select_light::level();
+    g_sceneDepth = select_key_light::scene_depth();
+    params.sceneDepth = g_sceneDepth != nullptr ? 1.0F : 0.0F;
     context->UpdateSubresource(g_params, 0, nullptr, &params, 0, 0);
     context->CopyResource(g_frameCopy, buffer);
     draw_shader_pass(viewport, Controls{});
@@ -1279,6 +1427,7 @@ void begin_closing(const char* reason, ULONGLONG ruleInMs) noexcept {
 bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* context) noexcept {
     g_covering = false;
     g_acting = false;
+    g_sceneDepth = nullptr;
     const bool selection = select_light::selecting() && released();
     if (phase() == Phase::done && !selection) {
         return false;

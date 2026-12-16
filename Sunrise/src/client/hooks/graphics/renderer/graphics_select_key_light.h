@@ -2,6 +2,8 @@
 
 #include <dxgi.h>
 
+struct ID3D11ShaderResourceView;
+
 namespace sunrise::client::hooks::graphics::renderer::select_key_light {
 
 /**
@@ -12,6 +14,14 @@ namespace sunrise::client::hooks::graphics::renderer::select_key_light {
  * @param swapChain The swap chain being presented.
  */
 void update(IDXGISwapChain* swapChain) noexcept;
+
+/**
+ * The scene depth of this frame's character screen, copied when the game's lighting pass ran (it reads the depth
+ * buffer there, and later passes may reuse it). Only while the key light turn is attached. Presentation thread. The
+ * view stays owned by this module and lives until shutdown.
+ * @return The depth view (R32_FLOAT, reversed: 0 is the far plane), or null when this frame has no copy.
+ */
+[[nodiscard]] ID3D11ShaderResourceView* scene_depth() noexcept;
 
 /**
  * Removes the upload detours for good, before the graphics hooks are removed.
