@@ -15,6 +15,8 @@ param(
     [string] $BuildRoot = 'F:\Compilaciones\ProjectSolstice',
     [string] $MSBuild = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe',
     [string] $DllPath,
+    # A SunriseMissions clone. Default: <BuildRoot>\SunriseMissions, cloned from GitHub when absent.
+    [string] $MissionsDirectory,
     [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $MinimumLauncher = '1.0.0',
     [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $MinimumSolstice = '0.2.8',
     [switch] $Nightly
@@ -36,7 +38,8 @@ Invoke-Build 'SolsticeCheck.vcxproj' $launcherBin (Join-Path $BuildRoot 'launche
 
 if (-not $DllPath) { $DllPath = Join-Path $BuildRoot 'build\x64\Release\steam_api64.dll' }
 $releases = Join-Path $BuildRoot 'releases'
-& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -Nightly:$Nightly -DllPath $DllPath -LauncherDirectory $launcherBin -OutputDirectory $releases | Out-Null
+if (-not $MissionsDirectory) { $MissionsDirectory = Join-Path $BuildRoot 'SunriseMissions' }
+& (Join-Path $PSScriptRoot 'New-SolsticeRelease.ps1') -Release $Release -Nightly:$Nightly -DllPath $DllPath -LauncherDirectory $launcherBin -OutputDirectory $releases -MissionsDirectory $MissionsDirectory | Out-Null
 $zip = Join-Path $releases "ProjectSolstice-$Release.zip"
 if (-not (Test-Path -LiteralPath $zip)) { throw "Release ZIP missing: $zip" }
 
@@ -77,6 +80,8 @@ foreach ($kind in 'Launcher','Solstice') {
     $subset = Get-Content -Raw -LiteralPath (Join-Path $releases "ProjectSolstice-$Release\release.json") | ConvertFrom-Json
     $subset | Add-Member NoteProperty component $kind
     $subset | Add-Member NoteProperty minimumPeer $peer
+    # Campaign scripts ship only with the full package.
+    $subset.PSObject.Properties.Remove('campaign')
     $subset.files = @($package.files | Where-Object {
         if ($kind -eq 'Launcher') { $_.path -like '.solstice/launcher/*' } else { $_.path -eq 'bin/x64/steam_api64.dll' }
     })
