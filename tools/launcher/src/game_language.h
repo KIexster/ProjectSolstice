@@ -12,6 +12,22 @@ struct GameLanguage final {
     const char* label;  ///< Shown in the window (Latin script, so the window's font can draw it).
 };
 
+/** @return bin\x64\Sunrise\settings.json under the game folder. */
+[[nodiscard]] std::filesystem::path settings_path(const std::filesystem::path& gameRoot);
+
+/** Reads a whole file as bytes. @return False when it cannot be opened. */
+[[nodiscard]] bool read_text(const std::filesystem::path& file, std::string& text);
+
+/**
+ * @param exists Set when the game's settings.json was read; otherwise the text is Sunrise's own default settings
+ * (embedded in this program), as Sunrise would write them on its first start.
+ * @return The text, or empty when neither is available.
+ */
+[[nodiscard]] std::string read_settings(const std::filesystem::path& gameRoot, bool& exists);
+
+/** Replaces settings.json in one step, so a failure leaves the old one. @return Empty on success, else the reason. */
+[[nodiscard]] std::string replace_settings(const std::filesystem::path& gameRoot, const std::string& text);
+
 /** The 13 languages Sunrise accepts (Sunrise/src/core/settings/steam/steam_settings_parser.cpp). */
 [[nodiscard]] std::span<const GameLanguage> game_languages();
 

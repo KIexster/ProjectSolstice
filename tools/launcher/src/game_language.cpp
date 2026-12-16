@@ -30,27 +30,6 @@ constexpr std::array<GameLanguage, 13> kLanguages{{
     {"tchinese", "Chino tradicional"},
 }};
 
-[[nodiscard]] std::filesystem::path settings_path(const std::filesystem::path& gameRoot) {
-    return gameRoot / L"bin" / L"x64" / L"Sunrise" / L"settings.json";
-}
-
-[[nodiscard]] bool read_text(const std::filesystem::path& file, std::string& text) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        return false;
-    }
-    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    return true;
-}
-
-[[nodiscard]] std::string default_settings() {
-    const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_DEFAULT_SETTINGS), RT_RCDATA);
-    const HGLOBAL loaded = resource != nullptr ? LoadResource(nullptr, resource) : nullptr;
-    const char* bytes = loaded != nullptr ? static_cast<const char*>(LockResource(loaded)) : nullptr;
-    const DWORD size = resource != nullptr ? SizeofResource(nullptr, resource) : 0U;
-    return bytes != nullptr ? std::string(bytes, size) : std::string();
-}
-
 /** The value of the first "language" key after the "steam" key: where Sunrise reads it. */
 [[nodiscard]] bool find_language(const std::string& text, std::size_t& valueStart, std::size_t& valueEnd) {
     const std::size_t steam = text.find("\"steam\"");
@@ -69,6 +48,51 @@ constexpr std::array<GameLanguage, 13> kLanguages{{
 }
 
 } // namespace
+
+std::filesystem::path settings_path(const std::filesystem::path& gameRoot) {
+    return gameRoot / L"bin" / L"x64" / L"Sunrise" / L"settings.json";
+}
+
+bool read_text(const std::filesystem::path& file, std::string& text) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::string read_settings(const std::filesystem::path& gameRoot, bool& exists) {
+    std::string text;
+    exists = read_text(settings_path(gameRoot), text);
+    if (exists) {
+        return text;
+    }
+    const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_DEFAULT_SETTINGS), RT_RCDATA);
+    const HGLOBAL loaded = resource != nullptr ? LoadResource(nullptr, resource) : nullptr;
+    const char* bytes = loaded != nullptr ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+    const DWORD size = resource != nullptr ? SizeofResource(nullptr, resource) : 0U;
+    return bytes != nullptr ? std::string(bytes, size) : std::string();
+}
+
+std::string replace_settings(const std::filesystem::path& gameRoot, const std::string& text) {
+    const std::filesystem::path file = settings_path(gameRoot);
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    const std::filesystem::path temporary = file.wstring() + L".solstice-tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out) {
+            return tr("No se pudo escribir settings.json.", "Could not write settings.json.");
+        }
+    }
+    if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(temporary, error);
+        return tr("No se pudo reemplazar settings.json (¿está abierto el juego?).", "Could not replace settings.json. Is the game running?");
+    }
+    return {};
+}
 
 std::span<const GameLanguage> game_languages() {
     static constexpr auto english = [] {
@@ -108,38 +132,21 @@ std::string write_game_language(const std::filesystem::path& gameRoot, const std
     if (language_index(token) == 0 && token != "english") {
         return tr("Idioma no admitido.", "Unsupported language.");
     }
-    const std::filesystem::path file = settings_path(gameRoot);
-    std::string text;
-    if (!read_text(file, text)) {
-        text = default_settings();
-        if (text.empty()) {
-            return tr("No se encontraron los ajustes por defecto de Sunrise.", "Sunrise default settings not found.");
-        }
+    bool exists = false;
+    std::string text = read_settings(gameRoot, exists);
+    if (text.empty()) {
+        return tr("No se encontraron los ajustes por defecto de Sunrise.", "Sunrise default settings not found.");
     }
     std::size_t start = 0;
     std::size_t end = 0;
     if (!find_language(text, start, end)) {
         return tr("settings.json no tiene \"steam.language\"; no lo he tocado.", "Missing steam.language in settings.json. No changes made.");
     }
-    if (text.compare(start, end - start, token) == 0 && std::filesystem::exists(file)) {
+    if (text.compare(start, end - start, token) == 0 && exists) {
         return {};
     }
     text.replace(start, end - start, token);
-    std::error_code error;
-    std::filesystem::create_directories(file.parent_path(), error);
-    const std::filesystem::path temporary = file.wstring() + L".solstice-tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!out) {
-            return tr("No se pudo escribir settings.json.", "Could not write settings.json.");
-        }
-    }
-    if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        std::filesystem::remove(temporary, error);
-        return tr("No se pudo reemplazar settings.json (¿está abierto el juego?).", "Could not replace settings.json. Is the game running?");
-    }
-    return {};
+    return replace_settings(gameRoot, text);
 }
 
 } // namespace solstice::launcher

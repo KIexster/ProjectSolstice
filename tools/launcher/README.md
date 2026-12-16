@@ -74,6 +74,24 @@ The game language is `steam.language` in `bin\x64\Sunrise\settings.json`, which 
 GetCurrentGameLanguage. The setup offers it (first guess: the existing setting, else the Windows locale) and writes it
 after installing; the launcher changes it in Settings while the game is closed.
 
+### In-game name
+
+Build 86657 predates Bungie Names, so the game shows the platform name it gets from Steam's GetPersonaName.
+Sunrise answers that with `steam.user.persona_name` in `bin\x64\Sunrise\settings.json`, `Player` by default.
+When you select Play, the launcher writes the verified Steam account's name there, or the custom name chosen under
+Settings → In-game name. The choice is kept in `%LOCALAPPDATA%\ProjectSolstice\player-name.txt` (`steam` or
+`custom`, then the custom name, in UTF-8).
+
+The launcher cleans the name first: invalid UTF-8, control characters and invisible formatting characters (zero-width
+and text-direction marks) are dropped, runs of spaces become one, and the name is cut to 32 characters (Steam's limit)
+and 63 bytes. A blank custom name falls back to the Steam name, and no name at all to `Player`. There is no `#1234`
+code: this build has none to show.
+
+Two keys are written. `persona_name` holds an ASCII spelling (accents removed, other characters dropped) that every
+Sunrise build accepts. `persona_name_utf8` holds the full name; Solstice builds from this change on show it, and older
+ones skip it. If `persona_name_utf8` is not valid, Solstice logs `ev=settings stage=persona_name_utf8 result=ignored`
+and keeps the ASCII name instead of refusing to start.
+
 ## Navigation
 
 The launcher uses a 1120 × 680 layout scaled to the desktop work area. Pointer movement nudges existing dots along the direction of travel. Left clicks create a short local pulse at the click position. The top bar opens Play,

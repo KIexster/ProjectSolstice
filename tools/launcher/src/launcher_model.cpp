@@ -2,6 +2,7 @@
 #include "launcher_model.h"
 
 #include "game_language.h"
+#include "player_name.h"
 #include "update_client.h"
 
 #include <Windows.h>
@@ -133,6 +134,37 @@ void simulate(Simulation simulation, Snapshot& state) {
         line.pop_back();
     }
     return std::filesystem::path(std::u8string(line.begin(), line.end()));
+}
+
+/** %LOCALAPPDATA%\ProjectSolstice\player-name.txt: "steam" or "custom", then the custom name, in UTF-8. */
+void load_player_name(Snapshot& state) {
+    const std::filesystem::path file = settings_file(L"player-name.txt");
+    std::ifstream in(file, std::ios::binary);
+    std::string source;
+    std::string name;
+    if (file.empty() || !in || !std::getline(in, source)) {
+        return;
+    }
+    std::getline(in, name);
+    for (std::string* line : {&source, &name}) {
+        while (!line->empty() && (line->back() == '\r' || line->back() == '\n')) {
+            line->pop_back();
+        }
+    }
+    state.useSteamName = source != "custom";
+    state.customName = clean_player_name(name);
+}
+
+[[nodiscard]] bool save_player_name(bool useSteamName, const std::string& customName) {
+    const std::filesystem::path file = settings_file(L"player-name.txt");
+    if (file.empty()) {
+        return false;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << (useSteamName ? "steam" : "custom") << '\n' << customName << '\n';
+    return static_cast<bool>(out);
 }
 
 } // namespace
@@ -387,6 +419,7 @@ Model::Model(std::filesystem::path gameRoot, Simulation simulation) {
     m_state.checkAtStartup = update::check_on_startup(preferences);
     m_state.hideModWarning = !preferences.empty() &&
         GetPrivateProfileIntW(L"Mods", L"HideWarning", 0, preferences.c_str()) == 1;
+    load_player_name(m_state);
     refresh_game();
     m_state.updates = update::preferences(preferences, m_state.installed.nightly);
     check_campaigns();
@@ -571,6 +604,19 @@ void Model::set_language(const std::string& token) {
     if (m_state.languageError.empty()) {
         m_state.language = token;
     }
+}
+
+void Model::set_player_name(bool useSteamName, const std::string& customName) {
+    const std::string cleaned = clean_player_name(customName);
+    const bool saved = save_player_name(useSteamName, cleaned);
+    const std::scoped_lock lock(m_lock);
+    if (!saved) {
+        m_state.nameError = tr("No se pudo guardar el nombre.", "Could not save the name.");
+        return;
+    }
+    m_state.nameError.clear();
+    m_state.useSteamName = useSteamName;
+    m_state.customName = cleaned;
 }
 
 bool Model::change_preferences(update::Preferences value) {
@@ -777,6 +823,13 @@ void Model::play() {
     refresh_game();
     Snapshot state = snapshot();
     if (!can_play(state)) {
+        return;
+    }
+    // The game reads its name from settings.json at start, so it is written just before.
+    const std::string name = game_player_name(state.report.personaName, !state.useSteamName, state.customName);
+    if (std::string failure = write_game_player_name(state.gameRoot, name); !failure.empty()) {
+        const std::scoped_lock lock(m_lock);
+        m_state.launchError = std::move(failure);
         return;
     }
     const std::filesystem::path exe = state.gameRoot / L"destiny2.exe";

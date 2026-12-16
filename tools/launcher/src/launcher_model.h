@@ -60,6 +60,11 @@ struct Snapshot final {
     /** The game's language: "steam.language" in bin\x64\Sunrise\settings.json. */
     std::string language{"english"};
     std::string languageError;
+    /** In-game name: the Steam account's (default) or the custom one below. */
+    bool useSteamName{true};
+    std::string customName;
+    /** Why the name preference could not be saved, empty when it was. */
+    std::string nameError;
     UpdatePhase updatePhase{UpdatePhase::idle};
     /** The newest published release, once checked. */
     update::Release latest;
@@ -106,6 +111,8 @@ public:
     bool set_game_root(const std::filesystem::path& root);
     /** Saves the game's language for the next start. */
     void set_language(const std::string& token);
+    /** Saves which name the game shows; it is written into settings.json when Play is pressed. */
+    void set_player_name(bool useSteamName, const std::string& customName);
     /** Asks GitHub (or a test feed) for the newest release, on a worker thread. */
     void start_update_check(std::wstring feed);
     /** Downloads and verifies the newest setup, then starts it; the window closes once updatePhase is starting. */

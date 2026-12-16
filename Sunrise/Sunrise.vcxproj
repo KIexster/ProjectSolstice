@@ -187,6 +187,7 @@
     <ClCompile Include="src\core\settings\client\client_settings_parser.cpp" />
     <ClCompile Include="src\core\settings\client\client_ui_settings_parser.cpp" />
     <ClCompile Include="src\core\settings\server\server_settings_parser.cpp" />
+    <ClCompile Include="src\core\settings\steam\persona_name.cpp" />
     <ClCompile Include="src\core\settings\steam\steam_settings_parser.cpp" />
     <ClCompile Include="src\core\settings\state\activity_default_destination_parser.cpp" />
     <ClCompile Include="src\core\runtime\core_runtime.cpp" />
@@ -1447,6 +1448,7 @@
     <ClInclude Include="src\core\settings\client\definition.h" />
     <ClInclude Include="src\core\settings\server\definition.h" />
     <ClInclude Include="src\core\settings\steam\definition.h" />
+    <ClInclude Include="src\core\settings\steam\persona_name.h" />
     <ClInclude Include="src\core\runtime\core_runtime.h" />
     <ClInclude Include="src\core\runtime\host_environment.h" />
     <ClInclude Include="src\core\ui\imgui_user_config.h" />

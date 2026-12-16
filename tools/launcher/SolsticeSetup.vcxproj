@@ -80,6 +80,7 @@
     <ClCompile Include="src\setup_model.cpp" />
     <ClCompile Include="src\campaign_content.cpp" />
     <ClCompile Include="src\launcher_model.cpp" />
+    <ClCompile Include="src\player_name.cpp" />
     <ClCompile Include="src\mod_manager.cpp" />
     <ClCompile Include="src\launcher_ui.cpp" />
     <ClCompile Include="src\steam_ownership.cpp" />

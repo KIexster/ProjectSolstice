@@ -4,8 +4,10 @@
 
 #include "game_language.h"
 #include "mod_manager.h"
+#include "player_name.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
@@ -1387,6 +1389,52 @@ void draw_settings(const Snapshot& state, const Assets& assets, float scale, flo
             actions.language = picked;
         }
         ImGui::EndDisabled();
+        ImGui::SetCursorScreenPos(after);
+    }
+    section_heading(tr("NOMBRE EN EL JUEGO", "IN-GAME NAME"), assets, scale);
+    {
+        const std::string shown = game_player_name(known ? state.report.personaName : std::string(), !state.useSteamName,
+                                                   state.customName);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const std::string hint = !state.nameError.empty() ? state.nameError
+                                 : known || !state.useSteamName
+                                     ? std::string(tr("Aparecerás como ", "You will appear as ")) + shown
+                                     : std::string(tr("Verifica tu cuenta de Steam para usar su nombre.", "Verify your Steam account to use its name."));
+        info_row("steam-name", tr("Usar mi nombre de Steam", "Use my Steam name"), hint,
+                 !state.nameError.empty() ? kBad : state.useSteamName && !known ? kWarn : kGood, nullptr, assets, scale, width);
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        if (toggle_switch("##steam-name", {at.x + width - 58 * scale, at.y + 18 * scale}, state.useSteamName, true, scale)) {
+            actions.setPlayerName = true;
+            actions.useSteamName = !state.useSteamName;
+            actions.customName = state.customName;
+        }
+        ImGui::SetCursorScreenPos(after);
+    }
+    if (!state.useSteamName) {
+        // The text box keeps what is being typed; it follows the saved name only while it is not being edited.
+        static std::array<char, 128> buffer{};
+        static std::string synced;
+        static bool editing = false;
+        if (!editing && synced != state.customName) {
+            synced = state.customName;
+            buffer.fill('\0');
+            synced.copy(buffer.data(), std::min(synced.size(), buffer.size() - 1));
+        }
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        info_row("custom-name", tr("Nombre personalizado", "Custom name"),
+                 tr("Hasta 32 caracteres. Se aplica al pulsar Jugar.", "Up to 32 characters. Applied when you select Play."),
+                 kGood, nullptr, assets, scale, width);
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        const float boxWidth = 210.0F * scale;
+        ImGui::SetCursorScreenPos({at.x + width - boxWidth - 12.0F * scale, at.y + 13.0F * scale});
+        ImGui::SetNextItemWidth(boxWidth);
+        ImGui::InputTextWithHint("##custom-name", tr("Escribe un nombre", "Type a name"), buffer.data(), buffer.size());
+        editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            actions.setPlayerName = true;
+            actions.useSteamName = false;
+            actions.customName = buffer.data();
+        }
         ImGui::SetCursorScreenPos(after);
     }
     section_heading(tr("ACTUALIZACIONES", "UPDATES"), assets, scale);

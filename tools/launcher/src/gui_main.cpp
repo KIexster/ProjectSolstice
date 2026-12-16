@@ -117,6 +117,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
             std::filesystem::create_directories(folder, error);
             ShellExecuteW(frame.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
+        if (actions.setPlayerName) {
+            model.set_player_name(actions.useSteamName, actions.customName);
+        }
         if (actions.language >= 0) {
             model.set_language(launcher::game_languages()[static_cast<std::size_t>(actions.language)].token);
         }
