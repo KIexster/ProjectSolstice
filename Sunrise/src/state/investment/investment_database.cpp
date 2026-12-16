@@ -493,6 +493,13 @@ bool open(std::string_view path,
         ready = transaction.ready() && execute(kMissionFlagsTable)
                 && execute("PRAGMA user_version=8") && transaction.commit();
     }
+    // A Sunrise save, or one whose Solstice tables were lost, gets only the missing starter and
+    // introduction metadata; every statement in the starter file is idempotent.
+    if (ready) {
+        Transaction transaction;
+        ready = transaction.ready() && !characterStarter.empty() && execute(starterText.c_str())
+                && transaction.commit();
+    }
     if (!ready) {
         shutdown();
     }

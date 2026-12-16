@@ -202,10 +202,11 @@ static void test_intro(const fs::path& database) {
         assert(state::delete_character(id, selectionMoved));
     }
     assert(db::account().characterCount == 0 && state::banner_account_snapshot().characterCount == 1);
-    // Simulate upgrading an existing v3 character with a non-default 36-byte appearance.
+    // Simulate opening a Sunrise save, without Solstice tables, holding a character with a
+    // non-default 36-byte appearance.
     assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
                        "INSERT INTO characters VALUES(0,7,2,1,0,50,1,1.0,308080871,1,65535,-1,57,"
-                       "randomblob(36),1); CREATE TABLE old AS SELECT * FROM characters;"));
+                       "randomblob(36)); CREATE TABLE old AS SELECT * FROM characters;"));
     db::shutdown();
     open_save(database);
     assert(scalar("SELECT count(*) FROM (SELECT * FROM old EXCEPT SELECT * FROM characters)") == 0);
