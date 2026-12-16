@@ -209,13 +209,19 @@ bool apply(Rule rule, std::span<const std::byte> stock, std::span<std::byte> out
         }
         // Tint even transparent texels to avoid white fringes during bilinear filtering.
         // The native UI pass brightens these channels to about 40/40/41 on the dark backdrop.
-        for (std::size_t i = 0; i < kCrestTexels * 4; i += 4) {
+        // Move coverage inside each backplate's transparent margins. All three
+        // have at least 162 empty columns on the right. Walk backwards so the
+        // source alpha is also safe when the input and output share storage.
+        for (std::size_t pixel = kCrestTexels; pixel != 0; --pixel) {
+            const std::size_t i = (pixel - 1) * kTexelBytes;
             out[i] = 29;
             out[i + 1] = 29;
             out[i + 2] = 30;
-            out[i + 3] = in[i + 3];
+            out[i + 3] = (pixel - 1) % kCrestWidth < kCrestOffsetX ? 0 : in[i + 3 - kCrestOffsetX * kTexelBytes];
         }
-        std::copy(stock.begin() + kCrestTexels * 4, stock.end(), output.begin() + kCrestTexels * 4);
+        if (in != out) {
+            std::copy(stock.begin() + kCrestTexels * 4, stock.end(), output.begin() + kCrestTexels * 4);
+        }
         return true;
     case Rule::fade:
         if (stock.size() % kTexelBytes != 0) {
