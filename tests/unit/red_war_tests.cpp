@@ -182,7 +182,8 @@ static void test_intro(const fs::path& database) {
     }
     db::shutdown();
     open_save(database);
-    assert(state::delete_character(ids[1]));
+    bool selectionMoved = false;
+    assert(state::delete_character(ids[1], selectionMoved));
     assert(db::intro_stage(ids[1]) == Stage::none);
     const auto survivor = db::account().characters[1];
     assert(survivor.soid == ids[2] && survivor.appearanceHeaderValid && survivor.appearanceHeader[0] == 13);
@@ -190,7 +191,7 @@ static void test_intro(const fs::path& database) {
     assert(state::create_character(1, 0, 1, {}, reused));
     assert(reused == ids[1] && db::intro_stage(reused) == Stage::newLight);
     for (const auto id : ids) {
-        assert(state::delete_character(id));
+        assert(state::delete_character(id, selectionMoved));
     }
     assert(db::account().characterCount == 0 && state::banner_account_snapshot().characterCount == 1);
     // Simulate upgrading an existing v3 character with a non-default 36-byte appearance.
