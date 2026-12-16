@@ -125,7 +125,9 @@ static int scalar(const char* sql) {
 
 static void test_migrations(const fs::path& database) {
     const auto root = fs::current_path();
-    for (const int version : {1, 2}) {
+    // 7: an upstream save from before mission flags. 6: a development save that kept the header
+    // validity flag and has none of the starter or introduction tables yet.
+    for (const int version : {7, 6}) {
         const auto folder = root / std::to_string(version);
         fs::create_directory(folder);
         fs::current_path(folder);
@@ -136,32 +138,35 @@ static void test_migrations(const fs::path& database) {
         const auto before = db::account().characters[0];
         assert(before.equipment.slots[0]);
         // Reconstruct the older schema around an actual roster and its inventory.
-        assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
-                           "DROP TABLE starter_items; DROP TABLE starter_character;"
-                           "ALTER TABLE characters DROP COLUMN appearance_header_valid;"
-                           "ALTER TABLE characters DROP COLUMN appearance_header;"
-                           "PRAGMA user_version=2;"));
-        if (version == 1) {
-            assert(db::execute("ALTER TABLE items DROP COLUMN seen; ALTER TABLE profile_items DROP COLUMN seen;"
-                               "DROP TABLE account_key_bindings; DROP TABLE account_social; DROP TABLE account_interface;"
-                               "DROP TABLE account_display; DROP TABLE account_audio; DROP TABLE account_controls;"
-                               "DROP TABLE account_preferences; PRAGMA user_version=1;"));
+        assert(db::execute("DROP TABLE mission_flags; PRAGMA user_version=7;"));
+        if (version == 6) {
+            assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
+                               "DROP TABLE starter_unlocks; DROP TABLE starter_items;"
+                               "DROP TABLE starter_character; DROP TABLE character_objective_values;"
+                               "ALTER TABLE characters ADD COLUMN appearance_header_valid INTEGER "
+                               "NOT NULL DEFAULT 0 CHECK (appearance_header_valid IN (0, 1));"
+                               "PRAGMA user_version=6;"));
         }
         db::shutdown();
         for (int pass = 0; pass < 2; ++pass) {
             open_save(database);
-            assert(scalar("PRAGMA user_version") == 3);
-            assert(db::intro_stage(id) == Stage::none);
+            assert(scalar("PRAGMA user_version") == 8);
+            assert(scalar("SELECT count(*) FROM sqlite_schema WHERE name='mission_flags'") == 1);
+            assert(scalar("SELECT count(*) FROM pragma_table_info('characters') "
+                          "WHERE name='appearance_header_valid'")
+                   == 0);
+            assert(scalar("SELECT count(*) FROM starter_items") == 3);
+            assert(scalar("SELECT count(*) FROM solstice_starter_unlocks") > 0);
+            assert(db::intro_stage(id) == (version == 6 ? Stage::none : Stage::newLight));
             const auto saved = db::account();
             assert(saved.characterCount == 1 && saved.characters[0].soid == id);
-            assert(!saved.characters[0].appearanceHeaderValid);
             assert(saved.characters[0].equipment.slots[0]);
             assert(saved.characters[0].equipment.slots[0]->instanceSoid == before.equipment.slots[0]->instanceSoid);
             db::shutdown();
         }
         fs::current_path(root);
     }
-    std::puts("PASS upgrades from schemas 1 and 2, two opens, veteran identity and inventory");
+    std::puts("PASS upgrades from schemas 7 and 6, two opens, veteran identity and inventory");
 }
 
 static void test_intro(const fs::path& database) {

@@ -493,12 +493,6 @@ bool open(std::string_view path,
         ready = transaction.ready() && execute(kMissionFlagsTable)
                 && execute("PRAGMA user_version=8") && transaction.commit();
     }
-    // Version 3 saves predate Solstice introductions. Install only missing starter metadata.
-    if (ready && version == 3) {
-        Transaction transaction;
-        ready = transaction.ready() && !characterStarter.empty() && execute(starterText.c_str())
-                && transaction.commit();
-    }
     if (!ready) {
         shutdown();
     }
