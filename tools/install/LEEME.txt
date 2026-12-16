@@ -23,6 +23,12 @@ steam_api64.dll en la carpeta principal del juego, se aparta a la copia de segur
 No se tocan bin\x64\Sunrise (cuenta, mods, guiones, ajustes), las carpetas de Dawn ni los
 ajustes de pantalla.
 
+El paquete completo incluye los guiones Lua de la campaña (SunriseMissions, GPL-3.0) y solo
+añade a bin\x64\Sunrise\scripts los que faltan. Los existentes no se sustituyen. Restaurar y
+desinstalar los conservan. Si al terminar sigue faltando alguno o está vacío, el instalador lo
+avisa: Nueva Luz y la Guerra Roja no arrancan hasta corregirlo desde el launcher, en
+Campañas > Importar.
+
 Actualizar:   Update-Solstice.cmd      (conserva todo; no baja de versión)
 Deshacer:     Restore-Solstice.cmd     (vuelve al estado anterior a la última instalación)
 Desinstalar:  Uninstall-Solstice.cmd   (deshace todas las instalaciones y devuelve el runtime

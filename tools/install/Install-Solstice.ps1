@@ -13,7 +13,9 @@ folder, so an installation replaces only:
                               bin\x64 and would hide Project Solstice;
   - .solstice\release.json, .solstice\licenses and .solstice\launcher (the launcher, from release 0.2).
 The bin\x64\Sunrise folder (account, mods, mission scripts, settings), the Dawn folders and the
-display preferences are never touched.
+display preferences are never replaced. A full package only adds the SunriseMissions campaign scripts
+that are absent from bin\x64\Sunrise\scripts; existing scripts, custom or not, are kept, and
+-Restore and -Uninstall leave the added scripts in place.
 
 Every run stages and hashes the release first, then moves each target through a persistent
 journal under .solstice\release-backups, so an interrupted run can be rolled back with -Restore.
@@ -156,6 +158,39 @@ function Get-ComponentTargets([string] $Kind) {
         'Solstice' { return @('bin/x64/steam_api64.dll', '.solstice/release.json') }
         'Setup' { return $script:Targets }
         default { throw 'Unknown update component.' }
+    }
+}
+
+# Campaign scripts shipped in <package>\campaign\scripts (SunriseMissions, GPL-3.0, ADR-008).
+function Read-Campaign([string] $PackageRoot, $Manifest) {
+    if (-not $Manifest.PSObject.Properties['campaign']) { return }
+    $campaign = $Manifest.campaign
+    if ($campaign.source -cne 'https://github.com/stanuwu/SunriseMissions' -or $campaign.revision -notmatch '^[a-f0-9]{40}$') {
+        throw 'Unsupported campaign manifest.'
+    }
+    $scripts = Join-SafePath $PackageRoot 'campaign/scripts'
+    $known = @{}
+    foreach ($entry in $campaign.files) {
+        $path = [string]$entry.path
+        if ($path -cnotmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)*\.lua$' -or $known.ContainsKey($path) -or
+            $entry.sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "Invalid or duplicate campaign entry: $path" }
+        $file = Join-SafePath $scripts $path
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -ne $entry.size -or
+            (Get-Sha256 $file) -ne $entry.sha256) { throw "Campaign script is missing or changed: $path. Extract a fresh release ZIP." }
+        $known[$path] = $true
+        $entry
+    }
+    if (@(Get-PlainFiles $scripts).Count -ne $known.Count) { throw 'The campaign folder contains files not listed in release.json.' }
+}
+
+# Keep this list in step with tools/launcher/src/campaign_content.h.
+function Get-MissingCampaignScripts([string] $Root) {
+    $scripts = Join-SafePath $Root 'bin/x64/Sunrise/scripts'
+    foreach ($name in 'lib/campaign.lua', 'lib/flow.lua', 'lib/mission_lib.lua', 'mission_launchpad/mission_launchpad.lua',
+        'mission_towerfall/mission_towerfall.lua', 'mission_journey/mission_journey.lua') {
+        $file = Join-SafePath $scripts $name
+        $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        if (!$item -or $item.PSIsContainer -or $item.Length -eq 0) { $name }
     }
 }
 
@@ -322,6 +357,10 @@ function Invoke-SolsticeInstall {
         if ($unfinished.Count) { throw "An interrupted installation needs recovery. Run with -Restore -BackupPath `"$($unfinished[0].Path)`" first." }
         $release = Read-Release $PSScriptRoot
         $kind = if ($release.PSObject.Properties['component']) { $release.component } else { 'Setup' }
+        $campaign = @(if ($kind -eq 'Setup') { Read-Campaign $PSScriptRoot $release })
+        $scriptsRoot = Join-SafePath $root 'bin/x64/Sunrise/scripts'
+        Assert-PlainPath $scriptsRoot
+        $newScripts = @($campaign | Where-Object { -not (Test-Path -LiteralPath (Join-SafePath $scriptsRoot $_.path)) })
         $targetsForUpdate = @(Get-ComponentTargets $kind)
         foreach ($relative in $targetsForUpdate) {
             $target = Join-SafePath $root $relative
@@ -402,6 +441,9 @@ function Invoke-SolsticeInstall {
         Write-Host "Release: Project Solstice $($release.release)"
         Write-Host "Game:    $root"
         Write-Host 'Kept:    bin\x64\Sunrise (account, mods, mission scripts, settings), the Dawn folders and display settings.'
+        if ($campaign.Count) {
+            Write-Host "Scripts: adds $($newScripts.Count) of $($campaign.Count) SunriseMissions scripts ($($release.campaign.revision.Substring(0, 7))) that are missing. Existing scripts are kept."
+        }
         if (Test-Path -LiteralPath $rootDll) { Write-Host 'Root:    the steam_api64.dll in the game folder is moved to the backup so bin\x64 loads.' }
         $action = 'Back up and replace bin\x64\steam_api64.dll with Project Solstice'
         if ($kind -ne 'Setup') { $action = "Back up and update $kind only" }
@@ -505,6 +547,31 @@ function Invoke-SolsticeInstall {
         Write-Host "Installed Project Solstice $($release.release)."
         Write-Host "Backup: $transaction"
         Write-Host 'Launch destiny2.exe normally. The top-left card reads PROJECT SOLSTICE.'
+        if ($newScripts.Count) {
+            # After the runtime is in place: a failure here leaves a working install and the warning below.
+            $added = New-Object 'System.Collections.Generic.List[string]'
+            try {
+                foreach ($entry in $newScripts) {
+                    $to = Join-SafePath $scriptsRoot $entry.path
+                    if (Test-Path -LiteralPath $to) { continue }
+                    Copy-Verified (Join-SafePath $PSScriptRoot "campaign/scripts/$($entry.path)") $to
+                    $added.Add($entry.path)
+                }
+            } catch { Write-Warning "Campaign scripts were not all copied: $($_.Exception.Message)" }
+            Write-Json (Join-Path $transaction 'campaign-added.json') ([ordered]@{
+                revision = $release.campaign.revision; files = $added.ToArray()
+            })
+            Write-Host "Added $($added.Count) campaign scripts to bin\x64\Sunrise\scripts."
+        }
+        $missing = @(Get-MissingCampaignScripts $root)
+        if ($missing.Count) {
+            Write-Warning ("Campaign scripts missing or empty in bin\x64\Sunrise\scripts: " + ($missing -join ', ') +
+                '. New Light and the Red War will not start. Open the Solstice launcher, Campaigns, and use Import.')
+            # This file stays ASCII for Windows PowerShell 5.1: n tilde, a and i acute by code.
+            $n = [char]0xF1; $a = [char]0xE1; $i = [char]0xED
+            Write-Warning ("Faltan guiones de campa${n}a o est${a}n vac${i}os en bin\x64\Sunrise\scripts. Nueva Luz y la " +
+                "Guerra Roja no arrancar${a}n. Abre el launcher de Solstice, Campa${n}as, y usa Importar.")
+        }
     } finally { $lock.Dispose() }
 }
 

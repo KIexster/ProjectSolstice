@@ -107,6 +107,11 @@ usuario ya juega, y migrar a **C** en la rama `integration/sunrise` en cuanto se
 - Estado: **Propuesta**
 - Ningún recurso de otros juegos ni contenido de terceros sin permiso de redistribución entra en el repositorio.
   El framework de habilidades (post-MVP) se diseña con definiciones propias.
+- SunriseMissions (16-12-2026): el repositorio no tiene archivo LICENSE. Según comunicó Romeo, su autor,
+  stan (stanuwu), le indicó que tiene la misma licencia que Sunrise (GPL-3.0) y que olvidó activarla en
+  GitHub. Con ese permiso, el paquete completo incluye los `.lua` de la revisión `f360baf` sin modificar,
+  fuera del repositorio (se descargan al empaquetar), con créditos en `THIRD_PARTY_NOTICES.md`. Queda
+  pendiente que el repositorio publique el LICENSE para que conste.
 
 ## ADR-009 — Ubicación
 

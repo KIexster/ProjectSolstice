@@ -19,6 +19,15 @@ Ported parts include the third-person camera, Loadout Studio, title screen layer
 Source: https://github.com/KyleThmpsn/sundial. License: GPL-3.0-only. Copyright: KyleThmpsn and the
 Sundial contributors. Adapted code reaches Solstice through Dawn; see `Sunrise/vendor/sundial/NOTICE.md`
 and `rising/licenses/Dawn-Sundial-NOTICE.md`.
+## SunriseMissions
+
+Source: https://github.com/stanuwu/SunriseMissions (revision `f360baf2b49f2da0840140c994d28adfa62f50f4`).
+License: GPL-3.0, the same as Project Sunrise. The repository does not yet carry a LICENSE file; its
+author, stan (stanuwu), confirmed to the Project Solstice maintainer that it is licensed like Sunrise
+(see ADR-008). Copyright: stan (stanuwu) and the SunriseMissions contributors, including Confetti3 and
+Gage Fulwood. The full installer adds the unmodified `.lua` files to `bin\x64\Sunrise\scripts` when
+they are missing.
+
 ## SQLite
 
 Sunrise compiles SQLite 3.53.4 into the production DLL. SQLite is dedicated to the public domain.
