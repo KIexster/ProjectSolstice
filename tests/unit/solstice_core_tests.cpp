@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../../Sunrise/src/client/hooks/graphics/renderer/select_key_light_math.h"
+#include "../../Sunrise/src/core/settings/steam/persona_name.h"
 #include "../../Sunrise/src/solstice/compatibility/client_identity.h"
 #include "../../Sunrise/src/solstice/config/solstice_config.h"
 #include "../../Sunrise/src/solstice/core/module_registry.h"
@@ -381,6 +382,41 @@ void test_client_identity() {
     CHECK(classify(read_image(garbage.data(), garbage.size())) == Verdict::unreadable);
 }
 
+void test_persona_name() {
+    using sunrise::core::settings::steam::decode_persona_name;
+    using sunrise::core::settings::steam::kPersonaNameCapacity;
+    std::array<char, kPersonaNameCapacity> name{"Player"};
+    const auto decoded = [&](const char* encoded) {
+        return decode_persona_name(encoded, name) ? std::string(name.data()) : std::string("<refused>");
+    };
+    CHECK(decoded("Romeo") == "Romeo");
+    CHECK(decoded("Rom\xC3\xA9o \xC3\xB1") == "Rom\xC3\xA9o \xC3\xB1");           // raw UTF-8
+    CHECK(decoded("Ni\\u00f1o") == "Ni\xC3\xB1o");                               // escape
+    CHECK(decoded("\\u5149") == "\xE5\x85\x89");                                 // CJK
+    CHECK(decoded("a\\ud83d\\ude00") == "a\xF0\x9F\x98\x80");                    // surrogate pair
+    CHECK(decoded("\\\"q\\\\") == "\"q\\");
+    CHECK(decoded("") == "<refused>");
+    CHECK(decoded("tab\\t") == "<refused>");                                    // control escape
+    CHECK(decoded("x\\u0007") == "<refused>");
+    CHECK(decoded("x\xC2\x85") == "<refused>");                                 // C1 control
+    CHECK(decoded("\xC0\xAF") == "<refused>");                                  // overlong
+    CHECK(decoded("\xED\xA0\x80") == "<refused>");                              // raw surrogate
+    CHECK(decoded("\\ud83d") == "<refused>");                                   // lone high surrogate
+    CHECK(decoded("\\ude00") == "<refused>");                                   // lone low surrogate
+    CHECK(decoded("\xC3") == "<refused>");                                      // truncated
+    CHECK(decoded("\xFF") == "<refused>");
+    CHECK(std::string(name.data()) == "\"q\\");                                 // refusals leave it alone
+    const std::string longest(63, 'a');
+    CHECK(decoded(longest.c_str()) == longest);
+    CHECK(decoded((longest + "a").c_str()) == "<refused>");
+    std::string wide;
+    for (int index = 0; index < 21; ++index) {
+        wide += "\xE5\x85\x89";  // 63 bytes
+    }
+    CHECK(decoded(wide.c_str()) == wide);
+    CHECK(decoded((wide + "\xC3\xB1").c_str()) == "<refused>");
+}
+
 } // namespace
 
 int main() {
@@ -396,6 +432,7 @@ int main() {
     test_config_character_select();
     test_key_light_turn();
     test_client_identity();
+    test_persona_name();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

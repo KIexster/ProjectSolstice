@@ -5,6 +5,7 @@
 
 #include "../../logging/log.h"
 #include "../parser.h"
+#include "persona_name.h"
 
 namespace sunrise::core::settings::parser {
 namespace {
@@ -241,6 +242,11 @@ bool Parser::steam_user_settings(steam::User& output) noexcept {
     }
     steam::User candidate = output;
     bool hasPersonaName = false;
+    bool hasUnicodeName = false;
+    // The launcher writes the account's name twice: "persona_name" in printable ASCII, which every
+    // Sunrise build accepts, and "persona_name_utf8" as Steam shows it. Older builds skip the second.
+    std::array<char, steam::kPersonaNameCapacity> unicodeName{};
+    bool unicodeNameAccepted = false;
     if (consume('}')) {
         return true;
     }
@@ -256,10 +262,24 @@ bool Parser::steam_user_settings(steam::User& output) noexcept {
                 return false;
             }
             hasPersonaName = true;
+        } else if (key == "persona_name_utf8") {
+            std::string_view value;
+            if (hasUnicodeName || !string(value)) {
+                return false;
+            }
+            hasUnicodeName = true;
+            unicodeNameAccepted = steam::decode_persona_name(value, unicodeName);
+            if (!unicodeNameAccepted) {
+                // A cosmetic name must never stop the game from starting: keep the ASCII one.
+                log::early("ev=settings stage=persona_name_utf8 result=ignored");
+            }
         } else if (!skip_value(0)) {
             return false;
         }
         if (consume('}')) {
+            if (unicodeNameAccepted) {
+                candidate.personaName = unicodeName;
+            }
             output = candidate;
             return true;
         }

@@ -41,6 +41,10 @@ struct Actions final {
     bool openBackups{};
     /** Index in game_languages() the user picked, or -1. */
     int language{-1};
+    /** The in-game name choice changed: save useSteamName and customName. */
+    bool setPlayerName{};
+    bool useSteamName{true};
+    std::string customName;
     bool checkCampaigns{};
     bool importCampaigns{};
     bool checkUpdates{};
