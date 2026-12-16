@@ -47,14 +47,14 @@ $downloads
 ### English
 Run the installer to join Nightly. This rolling preview includes experimental New Light and Red War progression (Homecoming and Adieu). Check local scripts in Campaigns. Game content is not bundled. Campaign testing is still in progress.
 
-**Character selection** — The three class symbols now use a consistent charcoal gray. The game draws them with their original transparency, so the Warlock’s particles can pass in front without cutting holes in the symbol. We checked all three classes at 1080p in SDR. The original framing is unchanged.
+**Character selection** — A warm light shaft drifts from the upper left toward the center, and the 3D key light now comes from the same side, so the right side of each character is in shadow. The class symbols stay charcoal gray and the Warlock’s particles still pass in front of them. The Escape prompt keeps its original colors. We checked all three classes in the game at 1080p in SDR. Other aspect ratios and returning from orbit are not tested yet. Set `characterSelect.keyLightYawDegrees` to 0 in `solstice.json` to keep the original light direction.
 
 Back up your saves before testing. Select Stable in Settings and install the full update to return. Restoring binaries does not reverse save migrations.
 
 ### Español
 Ejecuta el instalador para entrar en Nightly. Esta publicación se actualiza con avances experimentales de Nueva Luz y la Guerra Roja (Homecoming y Adieu). Revisa los guiones locales en Campañas. No incluye contenido del juego. Las campañas siguen en pruebas.
 
-**Selección de personaje** — Los tres símbolos de clase ahora se ven en un mismo gris carbón. El juego conserva su transparencia original para que las partículas del Hechicero pasen por delante sin recortar el símbolo. Comprobamos las tres clases en SDR a 1080p. Se mantiene el encuadre original.
+**Selección de personaje** — Un haz de luz cálida baja desde arriba a la izquierda hacia el centro, y el foco 3D llega ahora desde el mismo lado, así que el lado derecho de cada personaje queda en sombra. Los símbolos de clase siguen en gris carbón y las partículas del Hechicero siguen pasando por delante. El aviso de Escape conserva sus colores originales. Comprobamos las tres clases en el juego a 1080p en SDR. Aún no probamos otras relaciones de aspecto ni la vuelta desde órbita. Pon `characterSelect.keyLightYawDegrees` en 0 en `solstice.json` para mantener la dirección original de la luz.
 
 Guarda una copia de tus partidas antes de probar. Para volver, elige Stable en Ajustes e instala la actualización completa. Volver a la versión anterior no revierte las migraciones de las partidas.
 
