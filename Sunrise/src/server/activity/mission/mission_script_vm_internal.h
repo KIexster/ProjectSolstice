@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -54,8 +55,11 @@ struct Candidate final {
     std::vector<Intent> intents{};
     std::array<ScriptVariable, kVariableCapacity> variables{};
     std::array<MissionTimer, kTimerCapacity> timers{};
+    /** Per-save flag changes, one row per name, written to the save at commit. */
+    std::array<SaveFlag, kSaveFlagWriteCapacity> saveFlags{};
     std::size_t variableCount{};
     std::size_t timerCount{};
+    std::size_t saveFlagCount{};
     std::uint64_t nextTimerSequence{state::activity::mission::kFirstTimerSequence};
     std::uint64_t nextIntentKey{state::activity::mission::kFirstIntentKey};
     std::uint32_t phase{};
@@ -108,11 +112,15 @@ struct CallFrame final {
 struct Impl final {
     state::activity::mission::AttemptState attempt{};
     std::vector<state::activity::mission::DeviceRequestReport> deviceRequests{};
-    std::uint64_t deviceRequestGeneration{};
+    /** Links whose device requests read as applied: the route and every joined private link. */
+    std::vector<std::uint64_t> deviceRequestSources{};
     std::vector<state::activity::mission::SquadPopulation> squadPopulations{};
     /** Ghost-link levels the runtime last published, readable outside their own callback. */
     std::array<GhostLinkRow, kGhostLinkCapacity> ghostLevels{};
     std::uint8_t ghostLevelCount{};
+    /** Objective task counters the runtime last published, readable from any callback. */
+    std::array<ObjectiveLevelRow, kObjectiveObservationCapacity> objectiveLevels{};
+    std::uint8_t objectiveLevelCount{};
     Arena arena{};
     ProgramIdentity identity{};
     DefinitionApi definitions{};
@@ -145,6 +153,12 @@ struct Impl final {
                state::activity::mission::kMissionSeedOmitCapacity>
         initialStateOmissions{};
     std::uint8_t initialStateOmissionCount{};
+    /** Objects program.seed_omit keeps out of every seed, the adopted arrival seed included. */
+    std::array<state::activity::mission::MissionSeedOmission,
+               state::activity::mission::kMissionSeedOmitCapacity>
+        seedOmissions{};
+    /** Valid entries in seedOmissions; bounded by kMissionSeedOmitCapacity. */
+    std::uint8_t seedOmissionCount{};
     std::size_t arenaBytesAfterClose{};
     std::array<char, 256> lastError{};
     lua_State* state{};
@@ -215,6 +229,20 @@ inline void attach_impl(lua_State* state, Impl& impl) noexcept {
 }
 
 /** Raises a Lua error when no mission callback is running. */
+[[nodiscard]] inline CallFrame& active_frame(lua_State* state);
+
+/**
+ * @return True when an intent this callback queued, or one still unread in the outbox, matches.
+ * Either one changes what a read of committed state would report.
+ */
+template <typename Match>
+[[nodiscard]] bool intent_queued(lua_State* state, const Impl& impl, Match match) {
+    const auto& candidate = active_frame(state).candidate.intents;
+    const auto outbox = std::span(impl.outbox).subspan(impl.outboxRead);
+    return std::any_of(candidate.begin(), candidate.end(), match)
+           || std::any_of(outbox.begin(), outbox.end(), match);
+}
+
 [[nodiscard]] inline CallFrame& active_frame(lua_State* state) {
     Impl* const impl = impl_from_state(state);
     if (impl == nullptr || impl->frame == nullptr) {

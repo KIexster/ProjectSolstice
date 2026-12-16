@@ -8,6 +8,7 @@
 
 #include "../../middleware/bap/activity_message/cinematic_incident.h"
 #include "../../middleware/bap/activity_message/incident.h"
+#include "../../middleware/bap/activity_message/integration_incident.h"
 #include "../../middleware/bap/activity_message/player_trigger_incident.h"
 #include "../../middleware/bap/activity_message/scriptable_auth_body.h"
 #include "../../middleware/bap/activity_message/sense_update.h"
@@ -28,6 +29,8 @@ using AuthoredSceneDependencies =
 inline constexpr std::size_t kInstanceCapacity = state::activity::kSessionCapacity;
 /** Recent normalized events retained for the panel and HUD. */
 inline constexpr std::size_t kEventCapacity = 64;
+/** Links one activity can hold: one per BAP connection slot, of which there are eight. */
+inline constexpr std::size_t kRefusedLinkCapacity = 8;
 /**
  * Accepted client mission inputs copied in one paged feed read. The feed itself is unbounded:
  * the reader loops until it is empty, so this only sizes one copy.
@@ -120,11 +123,11 @@ enum class EventKind : std::uint8_t {
     sessionJoined = 26,
     /** A watched peer session left this destination; this is not a Host feed row. */
     sessionLeft = 27,
-    /** One schema-0x8080879F msg-19 target resolved to its authored type-31 source. */
+    /** One player-trigger msg-19 target resolved to its authored type-31 source. */
     playerTrigger = 28,
-    /** One schema-0x808087BF msg-19 reports that an exact authored Type-6 slot started. */
+    /** One cinematic msg-19 reports that an exact authored Type-6 slot started. */
     cinematicStarted = 29,
-    /** One schema-0x808087BF msg-19 reports Type-6 start failure or runtime termination. */
+    /** One cinematic msg-19 reports Type-6 start failure or runtime termination. */
     cinematicTerminated = 30,
     /** Accepted native Ghost interaction progress for one exact type-65 slot. */
     ghostLinkState = 31,
@@ -150,11 +153,19 @@ enum class EventKind : std::uint8_t {
     sceneOutput = 41,
     /** Validated type-30 level or explicit continuity invalidation. */
     triggerState = 42,
+    /** A hop-on sensor applied a request or changed attachment; from one msg 6 body. */
+    hopOnState = 43,
+    /** One squad member slot's lost count rose; derived from one msg 6 body. */
+    squadMemberLost = 44,
+    /** One schema-0x808087F1 msg-19 report from the Vex block's sacrifice trigger. */
+    integration = 45,
+    /** A type-70 engagement report changed its member count, local membership or value. */
+    engagementState = 46,
 };
 
 /** Kinds are numbered without gaps, so the last one plus one is the count. */
 inline constexpr std::size_t kEventKindCount =
-    static_cast<std::size_t>(EventKind::triggerState) + 1U;
+    static_cast<std::size_t>(EventKind::engagementState) + 1U;
 
 /**
  * Terminal delivery outcome of one script-requested effect.
@@ -170,6 +181,8 @@ enum class EffectOutcome : std::uint8_t {
     expired,
     /** The request lost its exact activity generation before it staged. */
     canceled,
+    /** The host queued the request; its own delivery events report the transport stage. */
+    queued,
 };
 
 /** Latest attempt to place one committed operator output onto its normal BAP path. */
@@ -177,6 +190,8 @@ enum class OutputStatus : std::uint8_t {
     idle,
     pending,
     waitingForEpoch,
+    /** The target's bubble is public and no public link of its client hosts it yet. */
+    waitingForPublisher,
     noLayout,
     noGroups,
     noOverrideTarget,
@@ -270,11 +285,72 @@ enum class ScriptableOverrideKind : std::uint8_t {
     damageWatch,
     /** Type-65 Ghost-link scan: the host owns its generation and finishes its bar. */
     ghostLink,
+    /** Type-2 `.5` actor controls replaced on the live actor, one revision above the last. */
+    combatantControls,
+    /** Type-2 `.7` passenger manifest merged into the live actor under a Host-owned revision. */
+    combatantDelivery,
+    /**
+     * Type-4 records under the committed generation: the client applies them to the live entity,
+     * since it respawns an entry only for a newer generation.
+     */
+    interactableObjectInPlace,
+    /** Type-26 hop-on sensor body under a Host-owned revision. */
+    hopOn,
+    /** Type-24 authored object channels under Host-owned revisions. */
+    objectChannels,
+    /** Type-70 audience under a Host-owned revision that rises only to clear its members. */
+    engagement,
 };
 
 /** The client stalls one frame short of the duration, so this reported fraction is the bar's end.
  */
 inline constexpr float kGhostLinkFinishFraction = 0.99F;
+
+/**
+ * Decides whether a body's arrival in the retained estate owes every other link a push. It does
+ * not change what a body carries: every msg 5 carries the whole estate either way.
+ * @return True for a body every client applies itself. The game replicates no device, trigger,
+ * directive, dialogue, scene or lifetime between peers, so only a push lets a client see one.
+ * A squad, combatant or damage-watch body is the authority's alone: native replication carries
+ * its effect, so its arrival owes nothing.
+ */
+[[nodiscard]] constexpr bool client_applied_override(ScriptableOverrideKind kind) noexcept {
+    switch (kind) {
+    case ScriptableOverrideKind::squad:
+    case ScriptableOverrideKind::combatantChannel:
+    case ScriptableOverrideKind::combatantBinding:
+    case ScriptableOverrideKind::combatantSequence:
+    case ScriptableOverrideKind::squadObjective:
+    case ScriptableOverrideKind::combatantProgram:
+    case ScriptableOverrideKind::combatantRetirement:
+    case ScriptableOverrideKind::damageWatch:
+    case ScriptableOverrideKind::combatantControls:
+    case ScriptableOverrideKind::combatantDelivery:
+        return false;
+    case ScriptableOverrideKind::object:
+    case ScriptableOverrideKind::sequence:
+    case ScriptableOverrideKind::cinematic:
+    case ScriptableOverrideKind::type23:
+    case ScriptableOverrideKind::type31:
+    case ScriptableOverrideKind::objectiveReset:
+    case ScriptableOverrideKind::task:
+    case ScriptableOverrideKind::authoredScene:
+    case ScriptableOverrideKind::dialogue:
+    case ScriptableOverrideKind::sdkAuth:
+    case ScriptableOverrideKind::lifetime:
+    case ScriptableOverrideKind::performance:
+    case ScriptableOverrideKind::authoredSceneEvent:
+    case ScriptableOverrideKind::authoredSceneStop:
+    case ScriptableOverrideKind::interactableObject:
+    case ScriptableOverrideKind::interactableObjectInPlace:
+    case ScriptableOverrideKind::ghostLink:
+    case ScriptableOverrideKind::hopOn:
+    case ScriptableOverrideKind::objectChannels:
+    case ScriptableOverrideKind::engagement:
+        return true;
+    }
+    return true;
+}
 
 /** Current diagnostic state of one retained incident. */
 enum class IncidentStatus : std::uint8_t {
@@ -336,7 +412,15 @@ struct SenseInput final {
     middleware::bap::activity_message::sense_update::DecodedPacket decoded{};
     bool hasFirstObject{};
     std::uint64_t attemptGeneration{};
+    /**
+     * Bubbles whose grant the source link held when the message was framed, one bit per bubble
+     * ordinal. The holder of a bubble simulates its squads; another link's squad Sense is a
+     * replica's view.
+     */
+    std::uint64_t heldBubbles{};
 };
+static_assert(state::build_data::scenarios::kBubbleCapacity
+              <= sizeof(SenseInput::heldBubbles) * 8U);
 
 /** Exact package and schema identity for one observed Sense ClientRef. */
 struct SenseObservationKey final {
@@ -348,12 +432,70 @@ struct SenseObservationKey final {
     std::uint8_t slotType{};
 };
 
+/**
+ * Retires recovery reports once their native connections have left the binding, and every report
+ * from an attempt before the current one: a checkpoint restart re-places the squads they describe.
+ * @param generations Sources whose reports stay.
+ * @param attemptGeneration The binding's current mission attempt.
+ */
+void retain_squad_sense_generations(const state::activity::SessionBinding& binding,
+                                    std::span<const std::uint64_t> generations,
+                                    std::uint64_t attemptGeneration) noexcept;
+
 /** Copies the squad's merged recovery state for this exact ActivityClient generation. */
 [[nodiscard]] bool
 snapshot_squad_sense(const state::activity::SessionBinding& binding,
                      std::uint64_t sourceGeneration,
                      const SenseObservationKey& key,
                      middleware::bap::activity_message::squad_sense::State& output) noexcept;
+
+/**
+ * Copies the keys of every squad the releasing link or the recipient reported, once each, for the
+ * link granted a released bubble.
+ * @param recipientGeneration The link being granted the bubble.
+ * @param releaserGeneration The link that released the bubble; it may be the recipient itself.
+ * @param output Receives keys in report order.
+ * @return The number of keys written, at most `output.size()`.
+ */
+[[nodiscard]] std::size_t handover_squad_sense_keys(const state::activity::SessionBinding& binding,
+                                                    std::uint64_t recipientGeneration,
+                                                    std::uint64_t releaserGeneration,
+                                                    std::span<SenseObservationKey> output) noexcept;
+
+/**
+ * Copies the bubble's state for one squad, for the link granted the released bubble: its
+ * releaser's last valid state, withdrawn or not, or the recipient's own when that is newer and was
+ * reported while the recipient held the bubble. A report from the recipient's replica never
+ * replaces the releaser's. The client that takes the bubble over resumes every squad. A client
+ * walking back into a bubble it unloaded gets its cleared encounters, which stay dead; its other
+ * squads start natively. A recipient whose own live record is the truth is owed nothing; every
+ * body replays it.
+ * @param recipientGeneration The link being granted the bubble.
+ * @param releaserGeneration The link that held the bubble before it; it may be the recipient.
+ * @param bubble The bubble being granted.
+ * @return True when the recipient is owed the state.
+ */
+[[nodiscard]] bool snapshot_handover_squad_sense(
+    const state::activity::SessionBinding& binding,
+    std::uint64_t recipientGeneration,
+    std::uint64_t releaserGeneration,
+    std::uint8_t bubble,
+    const SenseObservationKey& key,
+    middleware::bap::activity_message::squad_sense::State& output) noexcept;
+
+/**
+ * Makes the state a delivered grant body handed over the recipient's own record, so its later
+ * deltas merge onto the state it resumed from and every later body replays it. The record counts
+ * as reported while the recipient held the bubble.
+ * @param bubble The bubble the body granted.
+ * @param keys The squads the body handed over.
+ * @return The number of records seeded.
+ */
+std::size_t seed_handover_squad_sense(const state::activity::SessionBinding& binding,
+                                      std::uint64_t recipientGeneration,
+                                      std::uint64_t releaserGeneration,
+                                      std::uint8_t bubble,
+                                      std::span<const SenseObservationKey> keys) noexcept;
 
 /** What the msg-5 builder needs to publish one type-65 Sense root. */
 struct GhostLinkLevel final {
@@ -444,6 +586,8 @@ struct IncidentInput final {
         middleware::bap::activity_message::cinematic_incident::Signal::started};
     bool hasPlayerTrigger{};
     bool hasCinematic{};
+    middleware::bap::activity_message::integration_incident::Payload integration{};
+    bool hasIntegration{};
     std::uint64_t attemptGeneration{};
 };
 
@@ -532,10 +676,29 @@ struct Event final {
     bool triggerAvailable{}, triggerOccupied{};
     /** trigger_observation::Continuity of the report, for triggerState events. */
     std::uint8_t triggerContinuity{};
+    /** For engagementState events: the report's count, retained keys and biased value. */
+    std::int32_t engagementCount{};
+    /** Number of participant keys retained by the decoder. */
+    std::int32_t engagementKeysDecoded{};
+    /** Native biased 16-bit value; gameplay meaning is unrecovered. */
+    std::int32_t engagementValue{};
+    /** The bound player's key is in the reported list. */
+    bool engagementLocalMember{};
+    /** Every reported key was retained. */
+    bool engagementComplete{};
+    /** First report of this sensor since attach. */
+    bool engagementFirstReport{};
     /** Health and shield fractions, for damageState events. Negative until published. */
     float damageHealth{-1.0F};
+    /** Channel-2 observations retain raw levels and the exact admitted lifetime. */
+    bool damageFromEntity{};
+    state::gameplay::entity_identity::Source damageEntitySource{};
+    state::gameplay::entity_identity::RetiredLifetime damageEntityLifetime{};
+    state::gameplay::entity_identity::DamagePools damageEntityPools{};
     float damageShield{-1.0F};
     std::int32_t damageRevision{};
+    /** A combatant's damageState carries its suppression and first-Auth flags; others do not. */
+    bool damageLifecycleKnown{}, damageSuppressed{}, damageFirstAuthApplied{};
     /** Current position, power and lock levels; masks distinguish unknown fields. */
     std::array<float, middleware::bap::activity_message::scriptable_auth::kType23ChannelCount>
         deviceValues{};
@@ -553,10 +716,28 @@ struct Event final {
     bool objectOwnerKnown{};
     bool objectHasOwner{};
     std::uint64_t objectOwnerKey{};
+    /** Capture-plate level; the plate fields read nil without objectPlateKnown. */
+    bool objectPlateKnown{};
+    /** Inferred native capture-plate owner enum. */
+    std::int32_t objectPlateOwner{};
+    /** Inferred native capture-plate capturing enum. */
+    std::int32_t objectPlateCapturing{};
+    /** Native plate occupant count. */
+    std::uint32_t objectPlateOccupants{};
+    /** Native plate progress fraction; no rendering inference. */
+    float objectPlateProgress{};
     /** Ghost-link level, for ghostLinkState events. */
     std::int32_t ghostGeneration{};
     float ghostProgress{};
     bool ghostActive{};
+    /** Hop-on sensor level, for hopOnState events. */
+    std::int32_t hopOnRevision{};
+    /** The request whose staged revision the sensor applied; zero when none is known. */
+    std::uint64_t hopOnRequestKey{};
+    bool hopOnAttached{};
+    /** The program and manifest requests the actor's levels echo; zero when none is known. */
+    std::uint64_t actorProgramRequestKey{};
+    std::uint64_t actorDeliveryRequestKey{};
     /** Named actor level, for actorPathState events. */
     std::int32_t actorGeneration{};
     std::int32_t actorPathRevision{};
@@ -584,16 +765,21 @@ struct Event final {
     std::int32_t squadAliveCount{};
     /** Alive count this observation replaced, for entityDied events. */
     std::int32_t squadPreviousAliveCount{};
-    /** New count of the one slot that rose, for entitySpawned events. */
+    /** New count of the one slot that rose, for entitySpawned and squadMemberLost events. */
     std::int32_t squadSlotValue{};
     /** Count that slot held before it rose. */
     std::int32_t squadPreviousSlotValue{};
     /** Live entries in squadSlotCounts, from the list's four-bit length. */
     std::uint8_t squadSlotCountLength{};
-    /** Index into squadSlotCounts that rose, for entitySpawned events. */
+    /** Index into squadSlotCounts that rose, for entitySpawned and squadMemberLost events. */
     std::uint8_t squadSlotOrdinal{};
     /** Client flag written on its actor death or removal path. The meaning is unproved. */
     bool squadRemovalFlag{};
+    /**
+     * Squad Sense alert level, set from its members' threat levels: 0 never alerted, 2 alerted,
+     * 3 in combat, 1 alerted before with no member alerted now.
+     */
+    std::int32_t squadAlertLevel{};
     /** Msg-6 record counter plus one; not a squad or actor lifetime identity. */
     std::uint32_t senseGenerationPlusOne{};
     bool hasSenseGeneration{};
@@ -664,12 +850,12 @@ struct Event final {
     std::uint32_t incidentExtraTargets{};
     std::uint32_t incidentSelectorBytes{};
     std::uint32_t incidentPayloadBytes{};
-    /** Type-31 source ClientRef carried by a schema-0x8080879F player-trigger incident. */
+    /** Type-31 source ClientRef carried by a player-trigger incident. */
     std::uint32_t playerTriggerRegistryKey{};
     std::uint32_t playerTriggerResolvedObjectId{};
     std::int16_t playerTriggerSlotIndex{-1};
     std::int8_t playerTriggerSlotType{-1};
-    /** Type-6 source ClientRef carried by a schema-0x808087BF cinematic incident. */
+    /** Type-6 source ClientRef carried by a cinematic incident. */
     std::uint32_t cinematicRegistryKey{};
     std::uint64_t cinematicRuntimeObjectId{};
     float cinematicEventValue{};
@@ -704,6 +890,11 @@ struct Event final {
     bool clientEntered{};
     bool hasPlayerTrigger{};
     bool hasCinematic{};
+    bool hasIntegration{};
+    /** The three fields of an integration report; meanings beyond widths are not recovered. */
+    std::uint32_t integrationValue{};
+    std::int8_t integrationKind{};
+    std::uint64_t integrationContext{};
 
     /** @return True when this Sense event carries observations a script may read. */
     [[nodiscard]] bool has_sense_observations() const noexcept {
@@ -762,6 +953,10 @@ struct InstanceSnapshot final {
     state::activity::SessionBinding binding{};
     std::uint64_t stateRevision{};
     std::uint64_t transportRevision{};
+    /** State revision the links in `refusedLinks` could not build a msg-5 body for. */
+    std::uint64_t refusedStateRevision{};
+    /** ActivityClient generations that refused `refusedStateRevision`; zero rows are free. */
+    std::array<std::uint64_t, kRefusedLinkCapacity> refusedLinks{};
     std::uint64_t lastEventSequence{};
     std::uint64_t lastOutputAttemptTick{};
     std::uint64_t lastOutputSourceGeneration{};
@@ -770,6 +965,12 @@ struct InstanceSnapshot final {
     std::uint64_t scriptableRevision{};
     std::uint64_t scriptableTransportRevision{};
     std::uint64_t scriptableReservedRevision{};
+    /** Advances when a body every client applies joins the retained estate or the lifetime latches.
+     */
+    std::uint64_t scriptableEstateRevision{};
+    /** Output revision of the newest retained dialogue pulse; a link behind it still owes the line.
+     */
+    std::uint64_t dialogueRevision{};
     std::uint32_t senseCount{};
     std::uint32_t outputAttempts{};
     std::uint32_t incidentsPending{};
@@ -778,6 +979,8 @@ struct InstanceSnapshot final {
     std::uint64_t senseObservationRevision{};
     std::uint64_t senseObservationSourceGeneration{};
     std::uint8_t lifetimeState{kDefaultLifetimeState};
+    /** Committed activity flags; every later msg 5 lists them in each participation record. */
+    middleware::bap::activity_message::sensor_auth_update::ActivityFlags activityFlags{};
     OutputStatus outputStatus{OutputStatus::idle};
     OutputKind outputKind{OutputKind::none};
     bool outputPending{};
@@ -862,7 +1065,14 @@ struct DiagnosticsSnapshot final {
 /** Activity-state value consumed by the msg-5 output adapter. */
 struct AuthState final {
     std::uint64_t revision{};
+    /** Retained-estate revision; a link behind it owes its client a roster. */
+    std::uint64_t estateRevision{};
+    /** Newest retained dialogue pulse; a link's roster carries the pulses past its own cursor. */
+    std::uint64_t dialogueRevision{};
     std::uint8_t lifetimeState{kDefaultLifetimeState};
+    middleware::bap::activity_message::sensor_auth_update::ActivityFlags activityFlags{};
+    /** The adapter refused this revision's body. The next revision clears it. */
+    bool refused{};
 };
 
 /** Immutable outbound incident selected after one connection's staged revision. */
@@ -900,7 +1110,13 @@ struct PendingScriptableOverride final {
     ScriptableOverrideKind kind{ScriptableOverrideKind::type23};
     /** Activity lifetime state for a lifetime request; ignored by every other kind. */
     std::uint8_t lifetimeState{kDefaultLifetimeState};
+    /** A lifetime request's flag change; a zero key changes no flag. */
+    middleware::bap::activity_message::sensor_auth_update::ActivityFlagChange activityFlag{};
+    /** A sequence body that repeats the committed revision to change its choices in place. */
+    bool sequenceRetain{};
     bool sdkCompiled{};
+    /** An object body that repeats its committed generation (in-place position update). */
+    bool inPlace{};
 };
 
 /**
@@ -933,7 +1149,33 @@ pending_scriptable_tail(const state::activity::SessionBinding& binding,
                                           std::uint64_t activityClientGeneration,
                                           std::vector<PendingScriptableOverride>& output) noexcept;
 
-/** Queues a native objective decision after both SDK slot identities are validated. */
+/** What admission reads of one retained Auth body: its ClientRef, its kind and its link. */
+struct ScriptablePin final {
+    /** ActivityClient generation the body was staged on. */
+    std::uint64_t expectedActivityClientGeneration{};
+    std::uint32_t registryKey{};
+    std::uint32_t objectTag{};
+    std::uint16_t slotIndex{};
+    std::uint8_t slotType{};
+    ScriptableOverrideKind kind{ScriptableOverrideKind::type23};
+};
+
+/** Every retained body is staged against one exact ClientRef counter, which bounds the estate. */
+inline constexpr std::size_t kScriptablePinCapacity = kScriptableGuardCapacity;
+
+/**
+ * Copies the pin of every retained Auth body of one binding, without the body bytes.
+ * @param count Receives the number of rows written.
+ * @return False when the estate does not fit the output; nothing is written then.
+ */
+[[nodiscard]] bool scriptable_auth_pins(const state::activity::SessionBinding& binding,
+                                        std::span<ScriptablePin> output,
+                                        std::size_t& count) noexcept;
+
+/**
+ * Queues a native objective decision after both SDK slot identities are validated.
+ * @param temperaments Replaces the squad's temperament list in the same update; none keeps it.
+ */
 [[nodiscard]] bool
 request_squad_objective(const state::activity::SessionBinding& binding,
                         const ScriptableTarget& target,
@@ -941,7 +1183,9 @@ request_squad_objective(const state::activity::SessionBinding& binding,
                         const state::activity::mission::TypedIntent& decision,
                         std::uint16_t objectiveIndex,
                         std::uint64_t expectedActivityClientGeneration,
-                        const ScriptableOutputReservation& reservation) noexcept;
+                        const ScriptableOutputReservation& reservation,
+                        std::optional<middleware::bap::activity_message::squad_auth::Temperaments>
+                            temperaments) noexcept;
 
 /** Names the gate that declined one ingress submission. */
 enum class IngressRefusal : std::uint8_t {
@@ -1002,8 +1246,17 @@ enum class IngressRefusal : std::uint8_t {
 [[nodiscard]] bool request_auth_state(const state::activity::SessionBinding& binding,
                                       std::uint8_t lifetimeState) noexcept;
 
-/** Queues one outer-valid operator msg 19 for the exact activity generation. */
-[[nodiscard]] bool
+/** How the host answered one incident request. */
+enum class IncidentAnswer : std::uint8_t {
+    queued,
+    /** The output lane or the control queue is occupied; the same request can pass later. */
+    busy,
+    /** The incident, the binding or the instance cannot carry it; a retry cannot pass. */
+    refused,
+};
+
+/** Queues one outer-valid operator msg 19 for the exact, active activity generation. */
+[[nodiscard]] IncidentAnswer
 request_incident(const state::activity::SessionBinding& binding,
                  const middleware::bap::activity_message::incident::Incident& incident) noexcept;
 
@@ -1017,13 +1270,19 @@ request_type23_override(const state::activity::SessionBinding& binding,
                         std::uint64_t expectedActivityClientGeneration,
                         const ScriptableOutputReservation* reservation = nullptr) noexcept;
 
-/** Queues one authored object entry activation from an exact generated roster group. */
+/**
+ * Queues one authored object entry activation from an exact generated roster group.
+ * @param location Slot the entry spawns at, or an absent reference for its package transform.
+ */
 [[nodiscard]] bool request_state_local_type4_override(
     const state::activity::SessionBinding& binding,
     const ScriptableTarget& target,
     const state::build_data::scenarios::RosterGroup& stateLocalRosterGroup,
     std::int32_t entryIndex,
     bool active,
+    const middleware::bap::activity_message::scriptable_auth::Type2LaneClientRef& location,
+    bool capturePlate,
+    const middleware::bap::activity_message::scriptable_auth::Type4PositionChild& position,
     std::uint64_t expectedActivityClientGeneration,
     const ScriptableOutputReservation* reservation = nullptr,
     const ScriptableOutputReservation* burstHead = nullptr) noexcept;
@@ -1076,13 +1335,19 @@ actor_squad_binding_status(const state::activity::SessionBinding& binding,
     std::uint64_t expectedActivityClientGeneration,
     const ScriptableOutputReservation* reservation = nullptr) noexcept;
 
-/** Queues squad-member binding for one exact generated type-2 combatant slot. */
+/**
+ * Queues squad-member binding for one exact generated type-2 combatant slot.
+ * @param spawn The body also carries the next spawn revision, so the combatant takes a new actor.
+ * @param retirement Enabled to retire the bound actor when a client gives it up on a leave.
+ */
 [[nodiscard]] bool request_state_local_type2_squad_binding(
     const state::activity::SessionBinding& binding,
     const ScriptableTarget& target,
     const state::build_data::scenarios::RosterGroup& stateLocalRosterGroup,
     std::uint64_t expectedActivityClientGeneration,
-    const ScriptableOutputReservation* reservation = nullptr) noexcept;
+    const ScriptableOutputReservation* reservation = nullptr,
+    bool spawn = false,
+    state::gameplay::squad_entity_retirement::Eligibility retirement = {}) noexcept;
 
 /** Queues a generation-bound type-23 update from an exact generated roster group. */
 [[nodiscard]] bool request_state_local_type23_override(
@@ -1095,13 +1360,15 @@ actor_squad_binding_status(const state::activity::SessionBinding& binding,
     std::uint64_t expectedActivityClientGeneration,
     const ScriptableOutputReservation* reservation = nullptr) noexcept;
 
-/** Queues one type-31 arm, or a disarm, for an exact package-derived ClientRef. */
+/** Queues one generation-bound type-31 arm or disarm for an exact package-derived ClientRef. */
 [[nodiscard]] bool request_type31_override(const state::activity::SessionBinding& binding,
                                            const ScriptableTarget& target,
+                                           std::uint64_t expectedActivityClientGeneration,
                                            const ScriptableOutputReservation* reservation = nullptr,
                                            bool enabled = true) noexcept;
 
-/** Queues one type-31 pulse carried by the exact generated group in the current activity seed. */
+/** Queues one type-31 arm/disarm carried by the exact generated group in the current activity seed.
+ */
 [[nodiscard]] bool request_state_local_type31_override(
     const state::activity::SessionBinding& binding,
     const ScriptableTarget& target,
@@ -1110,13 +1377,15 @@ actor_squad_binding_status(const state::activity::SessionBinding& binding,
     const ScriptableOutputReservation* reservation = nullptr,
     bool enabled = true) noexcept;
 
-/** Queues one authored sequence restart from the exact generated mission group. */
+/** Queues one authored sequence start or choice change from the exact generated mission group. */
 [[nodiscard]] bool request_state_local_sequence_override(
     const state::activity::SessionBinding& binding,
     const ScriptableTarget& target,
     const state::build_data::scenarios::RosterGroup& stateLocalRosterGroup,
     std::uint64_t expectedActivityClientGeneration,
-    const ScriptableOutputReservation* reservation = nullptr) noexcept;
+    const ScriptableOutputReservation* reservation = nullptr,
+    const middleware::bap::activity_message::scriptable_auth::Type5Selection& selection =
+        {}) noexcept;
 
 /** Queues one authored cinematic start or stop from the exact generated mission group. */
 [[nodiscard]] bool request_state_local_cinematic_override(
@@ -1161,7 +1430,8 @@ actor_squad_binding_status(const state::activity::SessionBinding& binding,
     const ScriptableOutputReservation* reservation = nullptr,
     const AuthoredSceneDependencies& dependencies = {},
     std::uint32_t eventKey = 0,
-    bool stop = false) noexcept;
+    bool stop = false,
+    std::uint32_t initialEventKey = 0) noexcept;
 
 /** Queues one authored dialogue line from the exact generated group in the mission seed. */
 [[nodiscard]] bool request_state_local_dialogue_override(
@@ -1189,6 +1459,8 @@ actor_squad_binding_status(const state::activity::SessionBinding& binding,
     std::optional<middleware::bap::activity_message::squad_auth::Destination> destination =
         std::nullopt,
     std::optional<middleware::bap::activity_message::squad_auth::SpawnRule> spawnRule =
+        std::nullopt,
+    std::optional<middleware::bap::activity_message::squad_auth::Temperaments> temperaments =
         std::nullopt) noexcept;
 
 /** Queues one generation-bound activity lifetime state through the serialized output slot. */
@@ -1197,6 +1469,17 @@ request_lifetime_override(const state::activity::SessionBinding& binding,
                           std::uint8_t lifetimeState,
                           std::uint64_t expectedActivityClientGeneration,
                           const ScriptableOutputReservation* reservation = nullptr) noexcept;
+
+/**
+ * Queues one activity flag change through the lifetime output; the committed lifetime is kept.
+ * @return False for a zero key, a new raised flag the full list cannot hold, or without an
+ * authorizing generation.
+ */
+[[nodiscard]] bool request_activity_flag_override(
+    const state::activity::SessionBinding& binding,
+    const middleware::bap::activity_message::sensor_auth_update::ActivityFlagChange& change,
+    std::uint64_t expectedActivityClientGeneration,
+    const ScriptableOutputReservation* reservation = nullptr) noexcept;
 
 /** Queues one exact SDK-compiled Auth body for a generation-bound ClientRef. */
 [[nodiscard]] bool
@@ -1230,7 +1513,10 @@ withdraw_scriptable_output(const state::activity::SessionBinding& binding,
                            std::uint64_t intentSequence,
                            std::uint64_t expectedRevision) noexcept;
 
-/** Applies queued client and operator events on the server service slice. */
+/**
+ * Applies queued client and operator events after admitting every retained activity's storage.
+ * A record allocation or capacity failure leaves the ordered input queue intact for a later slice.
+ */
 void service(std::uint64_t now) noexcept;
 
 /** Copies the latest complete diagnostic view. */
@@ -1286,26 +1572,39 @@ void read_mission_inputs_after(MissionInputCursor after, MissionInputRead& outpu
 /** @return Stable text for one exact scalar-selection result. */
 [[nodiscard]] const char* sense_scalar_status_name(SenseScalarStatus status) noexcept;
 
-/** Reads the committed Auth state for one exact activity generation. */
+/**
+ * Reads the committed Auth state for one exact activity generation.
+ * @param binding Exact activity owning the state.
+ * @param sourceGeneration ActivityClient asking; `refused` is true only for its own refusal.
+ * @param output Receives the revision, its lifetime state, and the asking link's refusal.
+ * @return True when the activity has a Host instance.
+ */
 [[nodiscard]] bool auth_state(const state::activity::SessionBinding& binding,
+                              std::uint64_t sourceGeneration,
                               AuthState& output) noexcept;
+
+/**
+ * @return True while an incident for the exact instance is queued or occupies its output slot.
+ * Scriptable reservations are refused for that window, so script dispatch waits it out.
+ */
+[[nodiscard]] bool incident_in_flight(const state::activity::SessionBinding& binding) noexcept;
 
 /** Reads the one pending incident occupying the exact instance's serialized output slot. */
 [[nodiscard]] bool pending_incident(const state::activity::SessionBinding& binding,
                                     PendingIncident& output) noexcept;
 
-/** Reads the one pending typed ClientRef body without changing its counter. */
-[[nodiscard]] bool pending_scriptable_override(const state::activity::SessionBinding& binding,
-                                               PendingScriptableOverride& output) noexcept;
-
 /**
  * Reads an override for one exact ActivityClient generation.
- * A state-local request authorized by another generation is atomically canceled here.
+ * A request authorized by another generation remains pending for its own client.
  */
 [[nodiscard]] bool
 pending_scriptable_override_for_activity_client(const state::activity::SessionBinding& binding,
                                                 std::uint64_t activityClientGeneration,
                                                 PendingScriptableOverride& output) noexcept;
+
+/** Withdraws only queued and unstaged controls authorized by a retiring native client. */
+void retire_scriptable_client(const state::activity::SessionBinding& binding,
+                              std::uint64_t generation) noexcept;
 
 /** Cancels the exact instance's raw incident before any later transport staging. */
 [[nodiscard]] bool cancel_pending_incident(const state::activity::SessionBinding& binding) noexcept;
@@ -1315,12 +1614,17 @@ pending_scriptable_override_for_activity_client(const state::activity::SessionBi
 cancel_pending_scriptable_override(const state::activity::SessionBinding& binding,
                                    std::uint64_t expectedRevision) noexcept;
 
-/** Records one refused BAP attempt without clearing the committed output. */
+/**
+ * Records one link's refused msg-5 body against the state revision it carried.
+ * A refusal other than a missing epoch is final for that link and revision.
+ * @param soleLink True when no other link can still carry the revision, so its slot is freed.
+ */
 void note_auth_attempt(const state::activity::SessionBinding& binding,
                        std::uint64_t sourceGeneration,
                        std::uint64_t revision,
                        std::uint8_t lifetimeState,
-                       OutputStatus status) noexcept;
+                       OutputStatus status,
+                       bool soleLink) noexcept;
 
 /** Marks one committed Auth revision as staged into the transport output queue. */
 void note_auth_transport_staged(const state::activity::SessionBinding& binding,
@@ -1345,10 +1649,16 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
                              const PendingScriptableOverride& pending,
                              OutputStatus status) noexcept;
 
-/** Commits one exact typed body and only then advances its full-slot counter. */
+/**
+ * Commits one exact typed body and only then advances its full-slot counter.
+ * @param publisher The link whose body carried it: the source link, or the public link beside it
+ * for a target in a public bubble. Delivered squad targets are recorded under it.
+ */
 void note_scriptable_transport_staged(const state::activity::SessionBinding& binding,
                                       std::uint64_t sourceGeneration,
-                                      const PendingScriptableOverride& pending) noexcept;
+                                      const PendingScriptableOverride& pending,
+                                      const state::activity::SessionBinding& publisher,
+                                      std::uint64_t publisherGeneration) noexcept;
 
 /** Clears every instance, queue, and diagnostic counter. */
 void reset() noexcept;

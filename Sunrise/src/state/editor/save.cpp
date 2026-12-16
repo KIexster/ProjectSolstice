@@ -249,7 +249,7 @@ bool apply(Draft& draft, const Catalog& catalog, std::string& message, bool& liv
     // A draft the game has moved the account past is refused before anything is written, the restore
     // point included. The commit below checks again under the store's lock, which makes it safe.
     // Project Rising: Sunrise's account lives in the investment store, not in the State root.
-    const bool stale = *std::make_unique<AccountState>(state::account_snapshot()) != draft.before;
+    const bool stale = *std::make_unique<AccountState>(state::bound_account_snapshot()) != draft.before;
     if (stale) {
         message = "Account changed in game. Reload, then apply again. Edits kept.";
         return false;

@@ -10,19 +10,29 @@
 #include "../../middleware/bap/activity_message/activity_patch_epoch_parser.h"
 #include "../../middleware/bap/activity_message/replicate_membership.h"
 #include "../../middleware/bap/activity_message/sensor_auth_update.h"
+#include "../../middleware/bap/activity_message/transport_report.h"
 #include "../../middleware/bap/frame.h"
 #include "../../middleware/content/packages/tables/scenario_reader.h"
 #include "../../state/activity/bubble_authority/definition.h"
 #include "../../state/activity/definition.h"
+#include "../../state/activity/entity_slots/runtime.h"
 #include "../../state/activity/mission/definition.h"
 #include "../../state/activity_sdk/runtime.h"
 #include "../../state/build_data/scenarios/definition.h"
 #include "../../state/gameplay/external/squad_entity_retirement.h"
 #include "../../state/runtime/runtime.h"
+#include "../../state/social/steam_roster.h"
 #include "../activity/host_runtime.h"
 #include "activity_authority_query_owner.h"
 #include "activity_authority_reset_owner.h"
+#include "activity_bubble_handoff.h"
+#include "activity_link_selection.h"
+#include "encrypted/activity_host_manager/activity_startup_reservations.h"
+#include "encrypted/push/activity/activity_roster_grant.h"
 #include "encrypted/queuez/definition.h"
+#include "encrypted/queuez/public_subscriptions.h"
+#include "investment_operations.h"
+#include "nat_relay_service.h"
 #include "runtime.h"
 
 namespace sunrise::state::investment::store {
@@ -33,6 +43,7 @@ namespace sunrise::server::bap {
 
 /** One session per transport peer slot, so a connection id indexes this array directly. */
 inline constexpr std::size_t kSessionCount = client::network::kBapConnectionCount;
+static_assert(state::matchmaking::kContextCapacity >= kSessionCount);
 /**
  * A delivered activity frame defers the next silence-prevention write.
  * This is the host's own period. It is not the floor handed to the client, which is a separate
@@ -43,6 +54,9 @@ inline constexpr std::uint64_t kActivityKeepaliveIntervalMs = 2'000;
 /** Counts matching authenticated links while the caller already owns the BAP lock. */
 [[nodiscard]] std::size_t
 activity_link_count_locked(const state::activity::SessionBinding& binding) noexcept;
+/** Counts the exact authenticated recipient generation for read-only content projection. */
+[[nodiscard]] std::size_t activity_link_count_locked(const state::activity::SessionBinding& binding,
+                                                     std::uint64_t recipientGeneration) noexcept;
 
 // Top-level groups the client can hold; the largest installed scenario has 78 in every state.
 inline constexpr std::size_t kScenarioWideGroupCapacity =
@@ -50,6 +64,11 @@ inline constexpr std::size_t kScenarioWideGroupCapacity =
 
 /** Fixed scratch storage owned by the lock, kept off the Client thread's stack. */
 struct Scratch {
+    /** Reused account image and distinct decode staging; callers hold the BAP session lock. */
+    state::AccountState accountImage{};
+    state::AccountState accountDecode{};
+    /** Copy the live directory before mutation and commit only after the reply fits. */
+    state::social::Hub socialDirectory{};
     std::array<std::byte, client::network::kBapFrameCapacity> plaintext{};
     std::array<std::byte, client::network::kBapFrameCapacity> responseBody{};
     std::array<std::byte, client::network::kBapFrameCapacity> responsePayload{};
@@ -89,12 +108,19 @@ struct Scratch {
                    middleware::bap::activity_message::sensor_auth_update::kBubbleKeyCapacity>,
         state::build_data::scenarios::kBubbleCapacity>
         rosterSubBlockKeys{};
+    /** Keys a public link's body publishes for the mission of the private link beside it. */
+    std::array<std::uint32_t,
+               middleware::bap::activity_message::sensor_auth_update::kPublishedGroupCapacity>
+        rosterOwnerKeys{};
+    std::size_t rosterOwnerKeyCount{};
 };
 
 /** One registry key and its package object tag copied from an exact msg-5 roster snapshot. */
 struct RosterDecodeEntry final {
     std::uint32_t registryKey{};
     std::uint32_t objectTag{};
+    /** The group belongs to the map's owner mission, so its reports are that mission's input. */
+    bool ownerPublished{};
 };
 
 /** Complete msg-5 roster identity map retained for one exact ActivityClient generation. */
@@ -103,6 +129,9 @@ struct RosterDecodeMap final {
                middleware::bap::activity_message::sensor_auth_update::kPublishedGroupCapacity>
         entries{};
     std::uint64_t bindingGeneration{};
+    /** Private link whose mission the owner-published entries belong to; empty when none. */
+    state::activity::SessionBinding ownerBinding{};
+    std::uint64_t ownerGeneration{};
     std::uint16_t count{};
     bool valid{};
 };
@@ -125,6 +154,18 @@ struct RosterGroupLease {
 inline constexpr std::size_t kRosterGroupLeaseCapacity =
     middleware::bap::activity_message::sensor_auth_update::kPublishedGroupCapacity;
 
+/** Squads one grant body hands to its recipient; more than this keep their native start. */
+inline constexpr std::size_t kHandoverSquadCapacity = 128;
+
+/** The squad Sense a body granting a released bubble carries from the bubble's releaser. */
+struct HandoverSquadSense final {
+    std::array<activity::host::SenseObservationKey, kHandoverSquadCapacity> keys{};
+    std::size_t count{};
+    std::uint64_t releaser{};
+    /** The bubble the body grants. */
+    std::uint8_t bubble{};
+};
+
 /**
  * What one staged roster body owes State, and the counters to put back if it is discarded.
  * A bubble is offered once, and each group revision may rebuild that registry key. Counters and
@@ -132,11 +173,18 @@ inline constexpr std::size_t kRosterGroupLeaseCapacity =
  */
 struct RosterPublication {
     state::activity::bubble_authority::Grant grant{};
+    /** Unheld native indices supplied before a roster that can instantiate mission objects. */
+    state::activity::entity_slots::PendingMutation entitySlotAllocation{};
     state::gameplay::squad_entity_retirement::RetirementPlan entityRetirement{};
     /** Epochs remain staged until both retirement and roster frames reach the caller. */
+    std::uint64_t retirementSequence{};
     std::uint8_t retirementPriorEpoch{};
     std::uint8_t retirementBaseEpoch{};
     std::uint8_t retirementEpoch{};
+    /** Released entities this body's shared grant claims from the bubble's previous holder. */
+    encrypted::push::activity::HandoverClaim handoverClaim{};
+    /** Squad Sense this body's grant hands over, seeded as the recipient's own on delivery. */
+    HandoverSquadSense handedSquads{};
     bool priorRosterOwedForEpoch{};
     /** Exact decode identities carried by this staged complete roster snapshot. */
     RosterDecodeMap decodeMap{};
@@ -162,14 +210,24 @@ struct RosterPublication {
     std::uint8_t squadStateSequence{};
     /** Activity Host state revision carried by this body. */
     std::uint64_t hostStateRevision{};
+    /** Retained-estate revision this body carried; the link's cursor moves to it on commit. */
+    std::uint64_t estateRevision{};
+    /** Set when this body was built against a live Activity Host estate revision. */
+    bool hasEstateRevision{};
+    /** Newest retained dialogue pulse this body could carry; the cursor moves to it on commit. */
+    std::uint64_t dialogueRevision{};
     /** SDK selected-state roster lease revision carried by this body. */
     std::uint64_t missionSeedRevision{};
+    /** This staged frame contains the complete selected-state definition set. */
+    bool missionSeedFullSet{};
     /** Type-17 lifetime state carried for that revision. */
     std::uint8_t hostLifetimeState{};
     /** Exact authored region that owns the staged state-local group. */
     std::int32_t stateLocalRegion{-1};
     /** Set when the staged body carried a bubble grant that State has not recorded yet. */
     bool hasGrant{};
+    /** Set when that grant releases the held token instead of issuing a new one. */
+    bool releasesBubble{};
     /** Set when this body carries a pending Activity Host state revision. */
     bool hasHostState{};
     /** Set when this body carries a not-yet-published SDK selected-state roster lease revision. */
@@ -180,6 +238,24 @@ struct RosterPublication {
     bool activatesSquadOverride{};
     /** Set when the staged squad body carries its own per-group revision. */
     bool hasSquadStateSequence{};
+    /** Private link whose mission content this public link's body carried; empty when none. */
+    state::activity::SessionBinding ownerBinding{};
+    /** That private link's generation when the body was built. */
+    std::uint64_t ownerGeneration{};
+    /** Owner estate revision the body carried. */
+    std::uint64_t ownerEstateRevision{};
+    /** Newest owner dialogue pulse the body could carry. */
+    std::uint64_t ownerDialogueRevision{};
+    /** Owner selection revision the body carried. */
+    std::uint64_t ownerSeedRevision{};
+    /** Set when the body carried the owner's estate. */
+    bool hasOwnerEstateRevision{};
+    /** Set when the body carried an unpublished owner selection revision. */
+    bool hasOwnerSeedRevision{};
+    /** The body carried the owner selection's complete definition set. */
+    bool ownerSeedFullSet{};
+    /** The typed body above is the owner's, published here because its bubble is public. */
+    bool ownerScriptable{};
     /** Set when this body is the leave delta answering activity msg 15. */
     bool peerLeave{};
     /** Set when this body carries the team wait bit, built before the client's arrival report. */
@@ -233,9 +309,15 @@ struct SquadOverrideLease {
  * generation. */
 struct MissionSeedLease {
     ActivityMissionSeedPlan plan{};
+    /** Release of the held bubble that a selection inside it waits for. */
+    BubbleHandoff bubbleHandoff{};
     std::uint64_t bindingGeneration{};
     std::uint64_t revision{};
     std::uint64_t publishedRevision{};
+    /** Last selection whose complete definition set reached this recipient's transport. */
+    std::uint64_t fullSetTransportRevision{};
+    /** Revision whose roster body was refused. The next selection is owed again. */
+    std::uint64_t refusedRevision{};
     /**
      * Every authored region this lease has selected, in selection order. The peer's registered set
      * only grows: a group is torn down by a changed state byte, never by being left out, and every
@@ -265,6 +347,22 @@ struct MissionSeedLease {
 static_assert(middleware::bap::activity_message::sensor_auth_update::kAuthOverrideCapacity
               == state::build_data::scenarios::kRosterSlotCapacity);
 
+/**
+ * Mission content a public link publishes for the private link beside it: the state-local groups
+ * the mission places in a bubble its world authors public. The client counts a player in such a
+ * bubble only on the link that hosts it.
+ */
+struct PublicOwnerPublication {
+    /** The owner's activity; a different one restarts everything below. */
+    state::activity::SessionBinding binding{};
+    /** The owner's selection as this link publishes it, pinned to this link's generation. */
+    MissionSeedLease seed{};
+    /** Owner estate revision this link last carried. */
+    std::uint64_t estateRevision{};
+    /** Newest owner dialogue pulse this link carried. */
+    std::uint64_t dialogueRevision{};
+};
+
 /** ActivityClient role owned by one authenticated BAP link. */
 enum class ActivityClientRole : std::uint8_t {
     none,
@@ -282,7 +380,9 @@ struct ActivityClientBinding {
     std::uint64_t hostGeneration{};
     /** Changes on every bind and rejoin, even when the session id stays the same. */
     std::uint64_t bindingGeneration{};
-    /** Epoch this host authored in the accepted join result. */
+    /** Last sequence queued on this ordered connection, not proof of client application. */
+    std::uint64_t replicationSequence{};
+    /** Low byte of the last sequence queued on this connection. */
     std::uint8_t replicationEpoch{};
     /** Private: last citizen region. Public: immutable region captured by the host binding. */
     std::int32_t advertisedRegion{-1};
@@ -330,26 +430,36 @@ struct ReplicationEpochPublication {
 /** Logs one refused reward stage with its native index and a specific reason. */
 void report_reward_refusal(const char* stage, std::uint16_t index, const char* reason) noexcept;
 
-/** Which inventory one world reward lands in. */
-enum class WorldRewardKind : std::uint8_t {
-    item,
-    profileItem,
-};
-
 /** One reward earned in world, held until a Family-4 peer can publish it. */
 struct WorldRewardRequest {
     std::uint64_t id{};
     std::uint32_t definitionHash{};
     std::int32_t quantity{};
     std::uint16_t itemDefinitionIndex{};
-    WorldRewardKind kind{};
 };
 /** The changed character projections still owed after their source state commits. */
 enum class CharacterRefreshScope : std::uint8_t { none, records, recordsAndRoster };
 
+/** What one world reward pass reads; while it is unchanged, the pass repeats its refusals. */
+struct WorldRewardGate {
+    std::uint64_t revision{};
+    bool catalogsSettled{};
+    [[nodiscard]] bool operator==(const WorldRewardGate&) const noexcept = default;
+};
+
+/** Item-values refreshes one peer can owe: one for every unequipped row of a character. */
+inline constexpr std::size_t kItemValuesRefreshCapacity =
+    state::account::inventory::kCharacterItemCapacity;
+
 /** Mutable transport state owned by one BAP connection. */
 struct Session {
+    /** Actual BAP TCP source; never accepted from published native address bytes. */
+    std::uint32_t remoteAddress{};
+    nat_relay::State relay{};
+    state::AccountHandle accountHandle{state::kInvalidAccount};
     std::uint64_t acquisitionPresentationUntilTick{};
+    /** Gate the last world reward pass ran under. */
+    WorldRewardGate worldRewardGate{};
     std::array<encrypted::queuez::AcquisitionPresentationRow,
                encrypted::queuez::kAcquisitionPresentationRowCapacity>
         acquisitionPresentationRows{};
@@ -357,9 +467,11 @@ struct Session {
     std::int32_t pendingSeasonalExperienceAmount{};
     std::uint32_t pendingSeasonalExperienceMutationSerial{};
     bool authenticated{};
-    /** Owes one family-five snapshot for the unlock overrides an artifact change moved. */
+    /** Owes one family-five snapshot for the overrides an artifact change or a held item moved. */
     bool artifactRefreshArmed{};
+    /** Owes one Family-4 copy of the selected character once the due tick has passed. */
     bool artifactFamily4RefreshArmed{};
+    /** Tick count after which the owed Family-4 character copy may go out. */
     std::uint64_t artifactFamily4RefreshDueTick{};
     state::ArtifactResetResult artifactResetRefresh{};
     std::size_t artifactResetRefreshCursor{};
@@ -376,8 +488,15 @@ struct Session {
     std::uint64_t activityKeepaliveDueTick{};
     /** Client member key from the join request. It seeds the membership id. */
     std::uint64_t activityMemberKey{};
+    /** Sparse native transport report owned by this exact activity binding. */
+    middleware::bap::activity_message::TransportReport activityTransport{};
+    encrypted::activity_host_manager::PendingStartupReservations activityStartupReservations{};
     /** Binding generation whose entity-slot join committed, including a zero member key. */
     std::uint64_t activityJoinGeneration{};
+    /** Original native join correlation used for member-set rejoin notifications. */
+    std::uint32_t activityJoinCorrelation{};
+    std::array<std::uint64_t, state::activity::entity_slots::kMemberLeaseRowCount>
+        activityMemberSet{};
     /**
      * Character the join request named, or zero when it carried none.
      * The roster's participation key must be the character the client signed in on. The client
@@ -441,16 +560,20 @@ struct Session {
     std::uint8_t activityRosterState{};
     /** Latest Activity Host revision staged into this connection's transport output. */
     std::uint64_t activityHostStateRevision{};
+    /** Retained-estate revision this connection last carried; a newer one owes it a roster. */
+    std::uint64_t activityEstateRevision{};
+    /** Newest retained dialogue pulse this connection carried; its rosters skip older ones. */
+    std::uint64_t activityDialogueRevision{};
     /** The delivered roster carries the team wait bit; the arrival report is answered while set. */
     bool activityRosterAwaitClientSync{};
+    /** A raised host-teleport spawn state has yet to ride a membership body. */
+    bool activityTeleportSpawnOwed{};
     /** One bounded authority-mask readback owned by this exact ActivityClient generation. */
     authority_query::Owner activityAuthorityQuery{};
     /** One bounded authority-mask reset owned by this exact ActivityClient generation. */
     authority_reset::Owner activityAuthorityReset{};
     /** Operator incident held until the complete encrypted frame reaches the transport caller. */
     IncidentPublication activityIncidentStaged{};
-    /** Earliest tick at which a refused incident frame may be rebuilt. */
-    std::uint64_t activityIncidentRetryDueTick{};
     /** Host rows retained by the last delivered host directory. */
     AdvertisementRetains activityAdvertisementHeld{};
     /** Host rows retained by a staged membership body until publication is known. */
@@ -465,8 +588,11 @@ struct Session {
     SquadOverrideLease activitySquadOverride{};
     /** Generated selected-state roster lease. Disabled until an operator enables its SDK row. */
     MissionSeedLease activityMissionSeed{};
+    /** A public link's publication of the mission content its private link cannot host. */
+    PublicOwnerPublication activityPublicOwner{};
     /** Queuez versions and residents published only through this authenticated peer. */
     encrypted::queuez::SessionState queuez{};
+    encrypted::public_queuez::Subscriptions publicSubscriptions{};
     /** Tick count after which the owed Family-4 re-push may go out. */
     std::uint64_t family4RepushDueTick{};
     /** Root the owed re-push must use. */
@@ -479,14 +605,37 @@ struct Session {
     std::uint64_t bannerRepushRoot{};
     /** True while one banner re-push is still owed to this peer. */
     bool bannerRepushArmed{};
-    /** Root the last family-two subscribe was answered against, and the re-push must reuse. */
+    /** Root of the last family-two subscribe, which the re-push reuses. Zero once unsubscribed. */
     std::uint64_t socialRosterRepushRoot{};
     /** True while one family-two re-push is still owed to this peer. */
     bool socialRosterRepushArmed{};
+    /** Social registration this link owns. Zero until a sync request registers it. */
+    std::uint64_t socialSerial{};
+    /** This link is a guest's own Sunrise link, keyed by the co-op handshake. */
+    bool sunriseLink{};
+    /** Publication stamp this link has already been told about, for feed and notice alike. */
+    state::social::Stamp socialSentStamp{};
     /** Set by encrypted processing only after one account mutation commits and is copied out. */
     bool accountMutationPublished{};
     /** True while another peer's account mutation still needs a full local refresh. */
     bool accountResyncArmed{};
+    /**
+     * Held items whose own values changed outside this peer's requests, oldest first and each
+     * once. Each is owed one item-values refresh; a published account resync carries them all.
+     */
+    std::array<std::uint64_t, kItemValuesRefreshCapacity> itemValuesRefreshSoids{};
+    std::size_t itemValuesRefreshCount{};
+    /** Set when State refused every saved world reward, or none was saved, under the gate. */
+    bool worldRewardsAwaitChange{};
+    /** A finished automatic pursuit sweep stays current until saved state or contracts change. */
+    std::uint64_t pursuitInvestmentRevision{};
+    std::uint64_t pursuitDefinitionsRevision{};
+    /** Selected character's inventory row the next sweep resumes at. */
+    std::size_t pursuitCompletionCursor{};
+    /** Family-4 version a refused automatic publication was reported under. */
+    std::int32_t pursuitPublicationVersion{};
+    bool pursuitCompletionScanned{};
+    bool pursuitPublicationFailureReported{};
     /**
      * Tick count after which the owed ability-icon refresh may go out. A subclass selection
      * invalidates the published ability buckets and the rebuild runs off the Client
@@ -530,27 +679,61 @@ unique_activity_link_locked(const state::activity::SessionBinding& binding,
 session_scenario_layout(const Session& session,
                         state::build_data::scenarios::Definition& output) noexcept;
 
-/** Commits saved world rewards with no presentation until one must wait. */
+/** Commits every saved world reward that can settle with no presentation; the rest stay saved. */
 void drain_world_rewards() noexcept;
 
 /** Arms every other Family-4 peer after the origin publishes a complete account mutation. */
 void arm_account_resync_elsewhere(Session& origin) noexcept;
 
+/**
+ * Settles what one committed account publication owes beyond its own frame: every other peer's
+ * resync, and the origin's Family-5 refresh when the profile's held items supply other presence
+ * flags than Family 5 last set.
+ */
+void publish_account_mutation(Session& origin) noexcept;
+
 /** Arms every Family-4 peer, including the origin, for a full account resync. */
 void arm_account_resync_everywhere() noexcept;
+
+/**
+ * Queues one item-values refresh per item on every Family-4 peer, for values changed outside any
+ * peer's request. An item already queued is not queued again, and a peer with an armed resync
+ * queues nothing. A peer whose queue is full resyncs the account instead.
+ * @param instanceSoids Held items of the selected character whose own values changed.
+ */
+void arm_item_values_refresh_everywhere(std::span<const std::uint64_t> instanceSoids) noexcept;
 
 /** Holds this peer's full Family-4 refreshes until its acquisition flyout has finished. */
 void arm_acquisition_presentation_hold(Session& session) noexcept;
 
-/** Queues one character item for normal acquisition feedback. */
+/**
+ * Schedules this peer's Family-5 refresh, for the overrides an artifact change or a held item
+ * moved, then the delayed Family-4 character copy the client rebuilds its unlock state on.
+ */
+void arm_artifact_refresh(Session& session) noexcept;
+
+/**
+ * Schedules the Family-4 character copy alone, after the same delay, for an account published
+ * without its character. The client rebuilds what its sockets offer only on a character update.
+ */
+void arm_unlock_character_refresh(Session& session) noexcept;
+
+/** Queues one item for normal acquisition feedback. */
 [[nodiscard]] bool arm_world_item_acquisition(std::uint16_t itemDefinitionIndex) noexcept;
 
-/** Queues one profile material for normal acquisition feedback. */
+/** Queues a positive quantity of one item for normal acquisition feedback. */
 [[nodiscard]] bool arm_world_profile_item_acquisition(std::uint16_t itemDefinitionIndex,
                                                       std::int32_t quantity) noexcept;
 
-/** Reads the oldest saved world reward that can still be granted, retiring rows that cannot. */
-[[nodiscard]] bool current_world_reward(WorldRewardRequest& request) noexcept;
+/**
+ * Reads the oldest grantable saved world reward after one row, retiring rows that never can be.
+ * @param request Receives the reward.
+ * @param afterId Row id to read past; zero starts at the oldest reward.
+ * @param exhausted On a false return, set when every saved row after afterId was read.
+ * @return False when no grantable reward follows that row.
+ */
+[[nodiscard]] bool
+current_world_reward(WorldRewardRequest& request, std::uint64_t afterId, bool* exhausted) noexcept;
 
 /** Removes the world reward returned by current_world_reward. */
 [[nodiscard]] bool complete_world_reward(std::uint64_t id) noexcept;
@@ -560,11 +743,67 @@ void arm_acquisition_presentation_hold(Session& session) noexcept;
                                        const WorldRewardRequest& request,
                                        const char* reason) noexcept;
 
-/** Grants the oldest saved reward with no flyout, retiring rewards that can never be granted. */
+/** Grants every saved reward that can settle with no flyout, retiring those never grantable. */
 void settle_world_reward() noexcept;
+
+/** Arms every subscribed peer's social roster, whose member record carries Power, for a re-push. */
+void arm_social_roster_repush_everywhere() noexcept;
 
 /** Queues one transient XP item update so the native HUD presents a seasonal XP gain. */
 [[nodiscard]] bool arm_seasonal_experience_presentation(std::int32_t amount) noexcept;
+
+/** One change to an editor operation's receipt. */
+struct InvestmentTransition {
+    InvestmentReceiptState state{};
+    InvestmentWait wait{};
+    /** Static label, required for a refusal and for a committed operation left unpublished. */
+    const char* reason{""};
+    /** Quantity one grant step published. A grant still queued leaves the rest to later polls. */
+    std::uint32_t grantedQuantity{};
+};
+
+/** @return A refusal carrying one static label. */
+[[nodiscard]] inline InvestmentTransition refused_transition(const char* reason) noexcept {
+    return {.state = InvestmentReceiptState::refused, .reason = reason};
+}
+
+/** @return A deferral waiting on one condition. */
+[[nodiscard]] inline InvestmentTransition deferred_transition(InvestmentWait wait) noexcept {
+    return {.state = InvestmentReceiptState::deferred, .wait = wait};
+}
+
+/**
+ * Maps the refusal of a State edit that reports only a label. A typed result decides for itself.
+ * @param reason State's label. A null label refuses as `transaction`.
+ * @return A catalog wait for `not_ready`, otherwise a refusal carrying the label.
+ */
+[[nodiscard]] InvestmentTransition state_refusal_transition(const char* reason) noexcept;
+
+/**
+ * Checks an operation against the live account, the catalogs and its kind's rules, without
+ * drawing.
+ * @return Queued when it may run now, deferred while a catalog loads, or refused with a label.
+ */
+[[nodiscard]] InvestmentTransition
+check_investment_operation(const InvestmentOperation& operation) noexcept;
+
+/**
+ * Copies the oldest pending operation submitted against one account. A grant's quantity is
+ * reduced by what its earlier steps already published. Caller owns the session lock.
+ * @return False when that account has no pending operation.
+ */
+[[nodiscard]] bool next_investment_operation_locked(std::uint64_t accountSoid,
+                                                    InvestmentOperation& operation) noexcept;
+
+/**
+ * Applies a transition to a pending receipt, accumulating a grant's steps. A finished receipt is
+ * left unchanged. Caller owns the session lock.
+ */
+void record_investment_transition_locked(std::uint64_t operationId,
+                                         const InvestmentTransition& transition) noexcept;
+
+/** Forgets every retained operation and receipt. Caller owns the session lock. */
+void release_investment_operations_locked() noexcept;
 
 /**
  * Finds one unambiguous registry identity in a committed connection-local roster map.
@@ -628,6 +867,10 @@ namespace encrypted {
                                     std::span<std::byte> response,
                                     std::size_t& written,
                                     bool& touchesScratch) noexcept;
+
+/** @return The peer's retained acquisition rows, or empty once its presentation hold expires. */
+[[nodiscard]] std::span<const queuez::AcquisitionPresentationRow>
+active_acquisition_presentation_rows(const Session& session) noexcept;
 
 } // namespace encrypted
 

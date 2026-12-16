@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "activity_sdk_authored_scene_inventory.h"
+#include "activity_sdk_incident_inventory.h"
 #include "activity_sdk_native_pack_pipeline.h"
 #include "activity_sdk_squad_inventory.h"
 #include "activity_sdk_topology_enrichment.h"
@@ -28,6 +32,24 @@ struct PackageContext final {
             reader::close_files(*scratch);
         }
     }
+};
+
+/** Reads one unaligned value. @return False when it does not fit the bytes. */
+template <typename Value>
+[[nodiscard]] bool
+read_value(std::span<const std::byte> bytes, std::size_t offset, Value& output) noexcept {
+    output = {};
+    if (offset > bytes.size() || sizeof output > bytes.size() - offset) {
+        return false;
+    }
+    std::memcpy(&output, bytes.data() + offset, sizeof output);
+    return true;
+}
+
+/** One package tag read once per pass, with its physical class. */
+struct CachedTag final {
+    std::vector<std::byte> bytes{};
+    std::uint32_t classId{};
 };
 
 /** @return True when the caller asked this pass to stop. */
@@ -63,6 +85,19 @@ struct PackageContext final {
                                               const squads::Facts& facts,
                                               PackageContext& packageContext,
                                               topology_enrichment::Snapshot& enrichment);
+
+/** Extracts the eased output count from each channel sensor's exact target object. */
+[[nodiscard]] bool attach_object_channel_counts(const topology_inventory::Snapshot& topology,
+                                                const squads::Facts& facts,
+                                                PackageContext& packageContext,
+                                                topology_enrichment::Snapshot& enrichment);
+
+/**
+ * Reads the SObject table's notification rows and names each one by the English text its name
+ * hash keys in an installed string bank. Rows without text are left out.
+ */
+[[nodiscard]] bool build_incident_definitions(PackageContext& packageContext,
+                                              incident_inventory::Snapshot& output);
 
 /** Marks the SDK slot row of every type-43 scene whose descriptor names no resource. */
 [[nodiscard]] bool attach_unresourced_scenes(const topology_inventory::Snapshot& topology,

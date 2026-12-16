@@ -3,6 +3,10 @@
 #include <cstring>
 #include <optional>
 
+#include "../../../../middleware/content/packages/schema/generated/tag_classes_808075.h"
+#include "../../../../middleware/content/packages/schema/generated/tag_classes_80807c.h"
+#include "../../../../middleware/content/packages/tables/field_reader.h"
+#include "../../../../middleware/content/packages/tables/reward_table.h"
 #include "../../../../state/account/account_state.h"
 #include "../../../../state/runtime/runtime.h"
 #include "internal.h"
@@ -72,24 +76,29 @@ namespace domain = state::build_data::items::details;
     return detail;
 }
 
-/** The constants blob's own 8-byte prefix comes before every offset the client quotes. */
-constexpr std::size_t kConstantsPrefix = 8;
-/** Client offset of the stat row the banner's power number is searched by. */
-constexpr std::size_t kLightStatRowOffset = 592;
-/** Client offset of the stat row a weapon's power number is read from. */
-constexpr std::size_t kWeaponPowerStatRowOffset = 606;
-/**
- * Client offsets of the 6 character stat rows, in the two runs the blob stores them in.
- * The client reads these as 6 separate scalars, not as one array, so each is named here.
- */
-constexpr std::size_t kCharacterStatRowOffsets[]{593, 594, 595, 622, 623, 624};
+/** The root's constants slot names this tag; the constants struct sits inside it. */
+using ConstantsTag = generated::C808075c0;
+/** Stat row the banner's power number is searched by. */
+constexpr std::size_t kLightStatRowOffset = offsetof(ConstantsTag, constants.lightStatRow);
+/** Stat row a weapon's power number is read from. */
+constexpr std::size_t kWeaponPowerStatRowOffset =
+    offsetof(ConstantsTag, constants.weaponPowerStatRow);
+/** The 6 character stat rows sit in two runs; the client reads each as its own scalar. */
+constexpr std::size_t kCharacterStatRowOffsets[]{
+    offsetof(ConstantsTag, constants.characterStatRow0),
+    offsetof(ConstantsTag, constants.characterStatRow1),
+    offsetof(ConstantsTag, constants.characterStatRow2),
+    offsetof(ConstantsTag, constants.characterStatRow3),
+    offsetof(ConstantsTag, constants.characterStatRow4),
+    offsetof(ConstantsTag, constants.characterStatRow5),
+};
 
 } // namespace
 
 /** Collects the authored equipment and plug hashes every configured character names. */
 bool collect_authored_hashes(AuthoredHashes& output) noexcept {
     output = {};
-    const state::AccountState account = state::account_snapshot();
+    const state::AccountState account = state::bound_account_snapshot();
     if (!state::account::valid(account)) {
         return false;
     }
@@ -235,21 +244,80 @@ bool read_investment_constants(const reader::Source& source,
         || !reader::read_tag(source, scratch, tag, blob)) {
         return false;
     }
-    const std::size_t last =
-        kConstantsPrefix + kCharacterStatRowOffsets[std::size(kCharacterStatRowOffsets) - 1];
+    const std::size_t last = kCharacterStatRowOffsets[std::size(kCharacterStatRowOffsets) - 1];
     if (blob.size() <= last) {
         return false;
     }
-    output.lightStatRow =
-        std::to_integer<std::uint8_t>(blob[kConstantsPrefix + kLightStatRowOffset]);
-    output.weaponPowerStatRow =
-        std::to_integer<std::uint8_t>(blob[kConstantsPrefix + kWeaponPowerStatRowOffset]);
+    output.lightStatRow = std::to_integer<std::uint8_t>(blob[kLightStatRowOffset]);
+    output.weaponPowerStatRow = std::to_integer<std::uint8_t>(blob[kWeaponPowerStatRowOffset]);
     for (std::size_t row = 0; row < std::size(kCharacterStatRowOffsets); ++row) {
         output.characterStatRows[row] =
-            std::to_integer<std::uint8_t>(blob[kConstantsPrefix + kCharacterStatRowOffsets[row]]);
+            std::to_integer<std::uint8_t>(blob[kCharacterStatRowOffsets[row]]);
     }
     output.extracted = output.weaponPowerStatRow < state::build_data::constants::kStatRowCount;
     return output.extracted;
+}
+
+/** Finds the character value-block row holding one unlock value: its slot by hash, then its row. */
+bool read_character_value_row(const reader::Source& source,
+                              reader::Scratch& scratch,
+                              std::span<const std::byte> root,
+                              std::vector<std::byte>& blob,
+                              std::uint32_t valueHash,
+                              std::uint16_t& row) noexcept {
+    using Binding = generated::UnlockValueBinding;
+    using MapRow = generated::UnlockValueMapRow;
+    row = state::build_data::constants::kUnboundValueRow;
+    std::uint32_t tag = 0;
+    tables::Array bindings{};
+    if (!tables::slot_tag(root, tables::rewards::RootSlots::kValueSlots, tag) || tag == 0
+        || !reader::read_tag(source, scratch, tag, blob)
+        || !tables::read_array(blob,
+                               offsetof(generated::UnlockValueTable, table),
+                               Binding::kClass,
+                               sizeof(Binding),
+                               bindings)) {
+        return false;
+    }
+    std::size_t slot = 0;
+    std::uint32_t hash = 0;
+    for (; slot < bindings.count; ++slot) {
+        if (!tables::read(blob,
+                          bindings.dataOffset + slot * sizeof(Binding)
+                              + offsetof(Binding, unlockHash),
+                          hash)) {
+            return false;
+        }
+        if (hash == valueHash) {
+            break;
+        }
+    }
+    tables::Array rows{};
+    if (slot == bindings.count || !tables::slot_tag(root, tables::kUnlockValueMapTableSlot, tag)
+        || tag == 0 || !reader::read_tag(source, scratch, tag, blob)
+        || !tables::read_array(blob,
+                               tables::kCharacterBlockValueMapDescriptor,
+                               MapRow::kClass,
+                               sizeof(MapRow),
+                               rows)) {
+        return false;
+    }
+    for (std::size_t index = 0; index < rows.count
+                                && index < state::build_data::constants::kCharacterValueRowCount;
+         ++index) {
+        std::int16_t destination = 0;
+        if (!tables::read(blob,
+                          rows.dataOffset + index * sizeof(MapRow)
+                              + offsetof(MapRow, destinationSlot),
+                          destination)) {
+            return false;
+        }
+        if (destination >= 0 && static_cast<std::size_t>(destination) == slot) {
+            row = static_cast<std::uint16_t>(index);
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace sunrise::client::content::items::packages

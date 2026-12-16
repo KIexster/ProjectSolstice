@@ -6,19 +6,21 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
+#include <cstdio>
 #include <new>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "../../../client/content/activity/scriptable_catalog_worker.h"
 #include "../../../core/logging/log.h"
 #include "../../../middleware/crypto/sha256.h"
 #include "../../../state/activity/membership/activity_membership_query.h"
 #include "../../../state/activity/mission/runtime.h"
 #include "../../../state/activity/runtime.h"
 #include "../../../state/activity_sdk/runtime.h"
+#include "../../../state/investment/store.h"
 #include "../../../state/mods/config/mod_config.h"
 #include "../../bap/runtime.h"
 #include "../activity_sdk_mission_runtime.h"
@@ -26,16 +28,104 @@
 #include "mission_script_runtime.h"
 #include "mission_script_runtime_internal.h"
 #include "mission_script_sdk_bridge.h"
+#include "mission_script_variable_log.h"
 #include "mission_script_vm.h"
 
 namespace sunrise::server::activity::mission {
-namespace {
+
+namespace save = state::investment::store;
+
+/** @return The save a flag reaches: `file`, or `session` when the run uses a memory copy. */
+[[nodiscard]] const char* flag_save_name() noexcept {
+    return save::session_copy_active() ? "session" : "file";
+}
+
+/**
+ * Logs one flag read, write or refusal.
+ * A session-copy write is a warning: it never reaches the save file.
+ */
+void log_save_flag(core::log::Level level,
+                   const char* result,
+                   std::string_view modId,
+                   const lua_vm::SaveFlag& flag,
+                   const char* reason) noexcept {
+    const std::string_view mod = modId.empty() ? std::string_view("-") : modId;
+    std::array<char, core::log::kLineCapacity> line{};
+    const int written = std::snprintf(line.data(),
+                                      line.size(),
+                                      "ev=mission_script stage=flag result=%s name=%.*s mod=%.*s "
+                                      "present=%d value=%lld save=%s reason=%s",
+                                      result,
+                                      static_cast<int>(flag.name.length),
+                                      flag.name.bytes.data(),
+                                      static_cast<int>(mod.size()),
+                                      mod.data(),
+                                      flag.present ? 1 : 0,
+                                      static_cast<long long>(flag.value),
+                                      flag_save_name(),
+                                      reason);
+    if (written > 0) {
+        core::log::write(
+            core::log::Channel::server,
+            level,
+            {line.data(), (std::min)(static_cast<std::size_t>(written), line.size() - 1)});
+    }
+}
+
+/** Reads one per-save flag of a mod from the save. */
+[[nodiscard]] bool read_save_flag(std::string_view modId,
+                                  const state::activity::mission::StateKey& name,
+                                  lua_vm::SaveFlag& output) noexcept {
+    output = {};
+    output.name = name;
+    save::MissionFlag stored{};
+    if (!save::read_mission_flag(modId, {name.bytes.data(), name.length}, stored)) {
+        log_save_flag(core::log::Level::error, "refused", modId, output, "read_failed");
+        return false;
+    }
+    output.value = stored.value;
+    output.boolean = stored.boolean;
+    output.present = stored.present;
+    log_save_flag(core::log::Level::debug, "read", modId, output, "none");
+    return true;
+}
+
+/** Writes one callback's flag changes to the save in one transaction. */
+[[nodiscard]] bool write_save_flags(std::string_view modId,
+                                    std::span<const lua_vm::SaveFlag> flags) noexcept {
+    std::array<save::MissionFlag, lua_vm::kSaveFlagWriteCapacity> rows{};
+    const bool fits = flags.size() <= rows.size();
+    for (std::size_t index = 0; fits && index < flags.size(); ++index) {
+        const lua_vm::SaveFlag& flag = flags[index];
+        rows[index] = {.name = {flag.name.bytes.data(), flag.name.length},
+                       .value = flag.value,
+                       .boolean = flag.boolean,
+                       .present = flag.present};
+    }
+    const bool written =
+        fits && save::write_mission_flags(modId, std::span(rows).first(flags.size()));
+    // A session copy holds the write for this run only.
+    const core::log::Level level = !written                      ? core::log::Level::error
+                                   : save::session_copy_active() ? core::log::Level::warn
+                                                                 : core::log::Level::debug;
+    for (const lua_vm::SaveFlag& flag : flags) {
+        log_save_flag(level,
+                      !written       ? "refused"
+                      : flag.present ? "set"
+                                     : "removed",
+                      modId,
+                      flag,
+                      written ? "none" : "write_failed");
+    }
+    return written;
+}
 
 /** True when the link, the SDK view and the world view still match what the instance bound. */
-[[nodiscard]] bool still_exact(const RuntimeInstance& instance) noexcept {
+bool still_exact(const RuntimeInstance& instance) noexcept {
     server::bap::ActivityLinkView link{};
     lua_vm::WorldGenerationIdentity worldGeneration{};
-    return server::bap::activity_link_view(instance.view.binding, link)
+    return server::bap::activity_link_view(
+               instance.view.binding, instance.view.activityClientGeneration, link)
            && link.publicTarget == instance.publicTarget
            && sdk::revalidate(instance.view,
                               instance.view.binding,
@@ -49,18 +139,23 @@ namespace {
            && sdk_bridge::world_generation_identity(instance.worldView, worldGeneration);
 }
 
+namespace {
+
 /**
- * Re-points one open program at the current ActivityClient generation.
+ * Rebuilds one open program view for its exact owning ActivityClient generation.
  * @return True when the instance holds an exact view of the same program.
  */
 [[nodiscard]] bool rebind_instance(RuntimeInstance& instance) noexcept {
     server::bap::ActivityLinkView link{};
-    if (!server::bap::activity_link_view(instance.view.binding, link) || !link.joined) {
+    if ((!server::bap::activity_link_view(
+             instance.view.binding, instance.view.activityClientGeneration, link)
+         || !link.joined)
+        && (!server::bap::mission_activity_link_view(instance.view.binding, link)
+            || !link.joined)) {
         return false;
     }
     const sdk::Snapshot catalog = sdk::snapshot();
-    // A different SDK build is a different module, so that program opens again.
-    if (catalog == nullptr || catalog != instance.view.catalog) {
+    if (catalog == nullptr) {
         return false;
     }
     sdk::BoundView view{};
@@ -69,13 +164,22 @@ namespace {
         .matchingLinks = link.matchingLinks,
         .activityClientGeneration = link.activityClientGeneration,
     };
+    // Compare the catalog the resolve chose, which may be a mod's. Another SDK build reopens.
     if (sdk::resolve(catalog, selection, view) != sdk::Status::ready
-        || view.activityRow != instance.view.activityRow) {
+        || view.catalog != instance.view.catalog || view.activityRow != instance.view.activityRow) {
         return false;
     }
-    generated::GeneratedWorldView worldView{};
-    if (generated::resolve(view, worldView) != generated::BindStatus::ready) {
+    generated_world::GeneratedWorldView worldView{};
+    if (generated_world::resolve(view, worldView) != generated_world::BindStatus::ready) {
         return false;
+    }
+    // The pin bubbles depend only on the catalog and scenario, and the catalog is the same here.
+    if (view.scenarioRow != instance.view.scenarioRow) {
+        std::vector<PinBubbleRow> pinBubbles{};
+        if (!bind_pin_bubbles(view, pinBubbles)) {
+            return false;
+        }
+        instance.pinBubbles = std::move(pinBubbles);
     }
     const bool sourceChanged =
         view.activityClientGeneration != instance.view.activityClientGeneration;
@@ -92,13 +196,17 @@ namespace {
         return false;
     }
     if (sourceChanged) {
-        clear_sense_levels(instance);
+        // The next native report establishes its own baseline, not a delta from another client.
+        reset_shared_observations(instance);
+        publish_objective_levels(instance);
+        instance.activeRegion = link.sliceSetIndex;
     }
     mission_state::Snapshot snapshot{};
     if (!mission_state::state_snapshot(instance.view.binding, snapshot)) {
         return false;
     }
     accept_mission_state(instance, snapshot);
+    note_owner_readiness();
     return true;
 }
 
@@ -108,9 +216,9 @@ namespace {
                                     std::span<const char> source,
                                     mission_state::ProgramKey& output) noexcept {
     output = {};
-    if (instance.view.catalog == nullptr
-        || activity.activityIndex
-               > static_cast<std::uint32_t>((std::numeric_limits<std::int16_t>::max)())) {
+    // A mod row carries no index, so the key takes the merged one the live binding names.
+    const std::int16_t activityIndex = instance.view.binding.destination.activityIndex;
+    if (instance.view.catalog == nullptr || activityIndex < 0) {
         return false;
     }
     const std::span<const std::byte> digest = instance.view.catalog->sdk_build_sha256();
@@ -129,7 +237,7 @@ namespace {
         return false;
     }
     output.activityDefinition = activity.definitionHash;
-    output.activityIndex = static_cast<std::int16_t>(activity.activityIndex);
+    output.activityIndex = activityIndex;
     output.publicTarget = instance.publicTarget;
     return true;
 }
@@ -261,26 +369,34 @@ enum class InitialStateGate : std::uint8_t {
     if (status == activity_sdk_mission::Status::outputBusy) {
         return InitialStateGate::pending;
     }
-    if (status != activity_sdk_mission::Status::ready || !seed.configured
+    // A body the roster could not build never publishes, so waiting for it would never end.
+    if (status != activity_sdk_mission::Status::ready || !seed.configured || seed.publicationRefused
         || seed.plan.effectiveRegion != static_cast<std::uint32_t>(instance.initialStateRegion)) {
         log_line(core::log::Level::warn,
                  &instance,
                  "initial_state",
-                 activity_sdk_mission::status_name(status));
+                 seed.publicationRefused ? "publication_refused"
+                                         : activity_sdk_mission::status_name(status));
         fault_instance(instance, "program initial_state mission-seed selection was refused");
         return InitialStateGate::failed;
     }
     instance.initialStateSelected = true;
+    // The launch lands in the declared initial region, so the selection owes no move, and a
+    // player who walks out of that region afterwards is not moved back.
     // `plan.effectiveRegion` is the authored-state key; several authored states share one client
     // slice-set region, so the client link cannot report it. The lease revision reaching the
     // transport is the publication acknowledgement.
     return seed.publicationPending || seed.revision == 0 || seed.publishedRevision != seed.revision
+                   || !server::bap::mission_seed_publication_ready(
+                       instance.view.binding, instance.view.activityClientGeneration, true)
                ? InitialStateGate::pending
                : InitialStateGate::ready;
 }
 
 /** Runs and durably commits a fresh program only after its initial-state gate is open. */
 [[nodiscard]] bool start_program(RuntimeInstance& instance, std::uint64_t now) noexcept {
+    // A new run starts an empty history, so a restart shows no rows from the run before.
+    variable_log::reset();
     const lua_vm::CallStatus started = lua_vm::start(instance.vm, now);
     note_vm_status(instance, "start", lua_vm::status_name(started));
     if (started != lua_vm::CallStatus::committed && started != lua_vm::CallStatus::noHandler) {
@@ -319,6 +435,8 @@ enum class InitialStateGate : std::uint8_t {
     instance.identity.playerKey = instance.playerKey;
     instance.identity.readModConfig = &state::mods::config::read;
     instance.identity.readModuleOwner = &module_source_owner;
+    instance.identity.readSaveFlag = &read_save_flag;
+    instance.identity.writeSaveFlags = &write_save_flags;
     std::span<const char> source{};
     switch (read_source(*instance.view.catalog, *activity, source, instance.identity.modId)) {
     case SourceStatus::missing:
@@ -366,16 +484,27 @@ enum class InitialStateGate : std::uint8_t {
         return AttachResult::programError;
     }
     instance.programStatus = ProgramStatus::loaded;
-    std::array<state::activity::SessionRosterRow, state::activity::kSessionCapacity> roster{};
-    std::size_t rosterCount = 0;
-    if (!state::activity::snapshot_session_roster(roster, rosterCount)
-        || rosterCount > roster.size()) {
-        lua_vm::fault(instance.vm, "initial peer snapshot could not be read");
+    // on_load and on_start may read a device request as applied, which needs the live links now.
+    static_cast<void>(read_live_links(instance));
+    if (!publish_device_sources(instance, instance.vm)) {
+        lua_vm::fault(instance.vm, "device request source allocation failed");
         instance.programStatus = ProgramStatus::programError;
-        note_vm_status(instance, "open", "peer_snapshot_refused");
         return AttachResult::programError;
     }
-    push_session_roster_edges(instance, std::span(roster).first(rosterCount));
+    // The first read records the current peers, so a reattach never replays them.
+    push_session_roster_edges(instance);
+    // A player who spawns straight into a zone adopts its seed before the program's first
+    // frame, so the program-wide omissions reach the seed path ahead of any script request.
+    std::array<sdk::MissionSeedOmission, sdk::kMissionSeedOmitCapacity> seedOmissions{};
+    std::size_t seedOmissionCount = 0;
+    if (!lua_vm::program_seed_omissions(instance.vm, seedOmissions, seedOmissionCount)) {
+        lua_vm::fault(instance.vm, "program seed_omit list could not be read");
+        instance.programStatus = ProgramStatus::programError;
+        note_vm_status(instance, "open", "seed_omit_refused");
+        return AttachResult::programError;
+    }
+    state::activity::membership::note_declared_seed_omissions(
+        instance.view.binding.sessionId, std::span(seedOmissions).first(seedOmissionCount));
     instance.initialStateDeclared =
         lua_vm::initial_state_region(instance.vm, instance.initialStateRegion);
     if (instance.initialStateDeclared) {
@@ -389,6 +518,7 @@ enum class InitialStateGate : std::uint8_t {
         state::activity::membership::note_declared_spawn_set(instance.view.binding.sessionId,
                                                              spawnSet);
     }
+    note_owner_readiness();
     if (!bind_mission_state(instance, now)) {
         instance.programStatus = ProgramStatus::programError;
         return AttachResult::programError;
@@ -418,6 +548,7 @@ enum class InitialStateGate : std::uint8_t {
 
 /** Binds one host instance to a free slot once its link, SDK view and world view all resolve. */
 void attach_instance(const host::InstanceSnapshot& hostInstance,
+                     std::span<const state::activity::SessionRosterRow> roster,
                      const sdk::Snapshot& catalog,
                      std::uint64_t now) noexcept {
     if (find_instance(hostInstance.binding) != nullptr) {
@@ -429,7 +560,17 @@ void attach_instance(const host::InstanceSnapshot& hostInstance,
         return;
     }
     server::bap::ActivityLinkView link{};
-    if (!server::bap::activity_link_view(hostInstance.binding, link)) {
+    // Host snapshots are session-scoped and have no client owner yet. The lowest joined native
+    // member owns the session-wide program: the primary while present, so a guest sharing its
+    // binding cannot replace it, and the first remaining peer once the primary has left.
+    std::uint64_t memberKey{};
+    for (const auto& row : roster) {
+        if (row.joined && state::activity::same_binding(row.binding, hostInstance.binding)) {
+            memberKey = row.presentMemberKey;
+            break;
+        }
+    }
+    if (!server::bap::activity_link_view_for_member(hostInstance.binding, memberKey, link)) {
         report_attach_result(
             hostInstance.binding, AttachResult::noActivityLink, "no_activity_link");
         return;
@@ -450,35 +591,47 @@ void attach_instance(const host::InstanceSnapshot& hostInstance,
         report_attach_result(hostInstance.binding,
                              AttachResult::sdkStatus,
                              sdk::status_name(status),
-                             format::kAbsentIndex,
+                             nullptr,
                              status);
         return;
     }
-    generated::GeneratedWorldView worldView{};
-    const generated::BindStatus worldStatus = generated::resolve(view, worldView);
-    if (worldStatus != generated::BindStatus::ready) {
+    generated_world::GeneratedWorldView worldView{};
+    const generated_world::BindStatus worldStatus = generated_world::resolve(view, worldView);
+    if (worldStatus != generated_world::BindStatus::ready) {
+        // A mod ships no shard: its world is the live extraction, so ask for this scenario's.
+        const format::Scenario* const scenario = sdk::bound_scenario(view);
+        if (worldStatus == generated_world::BindStatus::shardMissing && view.catalog->from_mod()
+            && scenario != nullptr) {
+            (void)client::content::activity::scriptables::request(
+                scenario->tag, view.catalog->string(scenario->name));
+        }
         report_attach_result(hostInstance.binding,
                              AttachResult::generatedWorldStatus,
-                             generated::status_name(worldStatus),
-                             view.activityRow,
+                             generated_world::status_name(worldStatus),
+                             &view,
                              sdk::Status::notReady,
                              worldStatus);
         return;
     }
     RuntimeInstance* const instance = free_instance();
     if (instance == nullptr) {
+        report_attach_result(hostInstance.binding, AttachResult::capacity, "capacity", &view);
+        return;
+    }
+    std::vector<PinBubbleRow> pinBubbles{};
+    if (!bind_pin_bubbles(view, pinBubbles)) {
         report_attach_result(
-            hostInstance.binding, AttachResult::capacity, "capacity", view.activityRow);
+            hostInstance.binding, AttachResult::capacity, "pin_bubble_capacity", &view);
         return;
     }
     instance->view = std::move(view);
+    instance->pinBubbles = std::move(pinBubbles);
     instance->worldView = std::move(worldView);
     instance->publicTarget = link.publicTarget;
     instance->playerKey = link.playerKey;
     instance->occupied = true;
     const AttachResult opened = open_program(*instance, now);
-    report_attach_result(
-        hostInstance.binding, opened, attach_result_name(opened), instance->view.activityRow);
+    report_attach_result(hostInstance.binding, opened, attach_result_name(opened), &instance->view);
 }
 
 } // namespace
@@ -500,6 +653,8 @@ lua_vm::OpenStatus prepare_reload_program(const RuntimeInstance& instance,
     identity.playerKey = instance.playerKey;
     identity.readModConfig = &state::mods::config::read;
     identity.readModuleOwner = &module_source_owner;
+    identity.readSaveFlag = &read_save_flag;
+    identity.writeSaveFlags = &write_save_flags;
     copy_text(identity.modId, modId);
     return lua_vm::open(
         vm, identity, sdk_bridge::definition_api(instance.view, instance.worldView), source);
@@ -523,6 +678,8 @@ bool rebind_reload_program(const RuntimeInstance& instance,
     rebound.playerKey = instance.playerKey;
     rebound.readModConfig = identity.readModConfig;
     rebound.readModuleOwner = identity.readModuleOwner;
+    rebound.readSaveFlag = identity.readSaveFlag;
+    rebound.writeSaveFlags = identity.writeSaveFlags;
     rebound.modId = identity.modId;
     if (!lua_vm::rebind(
             vm, rebound, sdk_bridge::definition_api(instance.view, instance.worldView))) {
@@ -543,7 +700,7 @@ void synchronize_instances(std::uint64_t now) noexcept {
             instance.occupied && is_active(diagnostics, instance.view.binding);
         const bool bindingRetained =
             instance.occupied && state::activity::binding_matches(instance.view.binding);
-        // A generation change only stales the view, so rebind and keep the program.
+        // Rebuild a stale SDK/world view only while the exact client owner remains live.
         if (instance.occupied && bindingActive && bindingRetained && !still_exact(instance)
             && rebind_instance(instance)) {
             log_line(core::log::Level::debug, &instance, "rebind", "generation");
@@ -557,19 +714,20 @@ void synchronize_instances(std::uint64_t now) noexcept {
             clear_instance(instance, !bindingRetained);
         }
     }
+    for (RuntimeInstance& instance : g_instances) {
+        if (instance.occupied) {
+            push_session_roster_edges(instance);
+        }
+    }
     std::array<state::activity::SessionRosterRow, state::activity::kSessionCapacity> roster{};
     std::size_t rosterCount = 0;
     static_cast<void>(state::activity::snapshot_session_roster(roster, rosterCount));
-    for (RuntimeInstance& instance : g_instances) {
-        if (instance.occupied) {
-            push_session_roster_edges(instance, {roster.data(), rosterCount});
-        }
-    }
     const sdk::Snapshot catalog = sdk::snapshot();
     publish_fireteam_life(now);
     for (std::size_t index = 0; index < diagnostics.instanceCount; ++index) {
         if (diagnostics.instances[index].active) {
-            attach_instance(diagnostics.instances[index], catalog, now);
+            attach_instance(
+                diagnostics.instances[index], {roster.data(), rosterCount}, catalog, now);
         }
     }
 }

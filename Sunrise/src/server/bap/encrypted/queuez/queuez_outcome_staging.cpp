@@ -24,7 +24,7 @@ namespace {
     std::copy(existing.begin(), existing.end(), output.begin());
     std::size_t used = existing.size();
 
-    const state::AccountState account = state::account_snapshot();
+    const state::AccountState account = state::bound_account_snapshot();
     middleware::datagen::family4::loadout::ResolvedLoadout loadout{};
     if (!mutation.prepared || mutation.characterIndex >= account.characterCount
         || account.characters[mutation.characterIndex].soid != mutation.characterSoid
@@ -103,6 +103,7 @@ bool stage_service_outcome(Scratch& scratch,
     const auto* changeCharacter = transaction_if<ChangeCharacter>(outcome);
     const auto* selectCharacter = transaction_if<SelectCharacter>(outcome);
     const auto* equipment = transaction_if<EquipmentSwapTransaction>(outcome);
+    const auto* postmasterClaim = transaction_if<PostmasterClaimTransaction>(outcome);
     const auto* subclassSelection = transaction_if<SubclassSelectionTransaction>(outcome);
     const auto* itemState = transaction_if<ItemStateTransaction>(outcome);
     const auto* artifactPurchase = transaction_if<ArtifactPurchaseTransaction>(outcome);
@@ -111,12 +112,11 @@ bool stage_service_outcome(Scratch& scratch,
     const auto presentationRows = preserveAcquisitionPresentation
                                       ? acquisitionPresentationRows
                                       : std::span<const AcquisitionPresentationRow>{};
-    // Set before the branch chain rather than inside the equipment arm. That arm returns early
-    // when the staged after-image fails validation, and the equip has already moved State by
-    // then -- so the published record is stale on exactly the path the arm never finishes.
+    // The member record carries the Triumph score, and the selected character's Power and emblem.
     publication.rearmsSocialRosterRepush =
-        equipment != nullptr && equipment->pending != nullptr
-        && moves_social_roster(equipment->pending->equipmentSlotIndex);
+        outcome.hasRecordClaim || outcome.selectionMoved
+        || (equipment != nullptr && equipment->pending != nullptr
+            && moves_social_roster(equipment->pending->equipmentSlotIndex));
     if (outcome.hasSubscription) {
         push::append_queuez_notification(scratch,
                                          before,
@@ -129,7 +129,7 @@ bool stage_service_outcome(Scratch& scratch,
                                          armsRepush,
                                          outcome.subscriptionAnswered);
         // The subscribe is the only moment a family-two root arrives. Recorded rather than acted
-        // on: the inline answer to this subscribe lands, so nothing is owed until an equip makes
+        // on: the inline answer to this subscribe lands, so nothing is owed until a change makes
         // what it published stale.
         if (outcome.subscription.familyType == kSocialRosterFamilyType) {
             socialRosterRoot = outcome.subscription.familyRootSoid;
@@ -139,6 +139,9 @@ bool stage_service_outcome(Scratch& scratch,
                              outcome.unsubscription.familyType,
                              outcome.unsubscription.familyRootSoid,
                              after);
+        if (outcome.unsubscription.familyType == kSocialRosterFamilyType) {
+            publication.socialRosterReleaseRoot = outcome.unsubscription.familyRootSoid;
+        }
     } else if (outcome.hasChangeCharacter) {
         // The reply already carries the version this patch promises. A patch that cannot be built
         // leaves the ladder where it is, instead of holding back that reply.
@@ -152,6 +155,35 @@ bool stage_service_outcome(Scratch& scratch,
         }
         middleware::secure_channel::advance_nonce(nonce);
         after = changeCharacter->after;
+    } else if (postmasterClaim != nullptr) {
+        const auto& update = postmasterClaim->update;
+        // A claim moves existing rows, so it carries no acquisition presentation of its own.
+        if (!postmasterClaim->pending || !valid(update.after)
+            || update.characterSoid != postmasterClaim->pending->grant.characterSoid
+            || update.after.family4RootSoid != before.family4RootSoid
+            || before.family4Version == (std::numeric_limits<std::int32_t>::max)()
+            || update.after.family4Version != before.family4Version + 1
+            || !push::append_record_reward_notification(scratch,
+                                                        before,
+                                                        update,
+                                                        postmasterClaim->pending->grant,
+                                                        {},
+                                                        key,
+                                                        nonce,
+                                                        response,
+                                                        written)) {
+            core::log::write(core::log::Channel::server,
+                             core::log::Level::warn,
+                             "ev=queuez stage=postmaster_claim result=fail");
+            return false;
+        }
+        middleware::secure_channel::advance_nonce(nonce);
+        after = update.after;
+        // The claim revision carries no presentation rows, so a running acquisition hold ends.
+        if (preserveAcquisitionPresentation) {
+            publication.updatesAcquisitionPresentationRows = true;
+            publication.acquisitionPresentationRowCount = 0;
+        }
     } else if (equipment != nullptr) {
         // Body processing already staged this exact after-image so the correlated opcode-403
         // response could promise its version. Reuse it here; staging a second revision would make
@@ -310,7 +342,7 @@ bool stage_service_outcome(Scratch& scratch,
         }
         middleware::secure_channel::advance_nonce(nonce);
         after = selection.after;
-        // Family zero and Family three no longer fit beside the enlarged upstream Family-four
+        // Family zero and Family three do not fit beside the enlarged upstream Family-four
         // selection notification in this bounded reply. Publish them through the already-proven
         // deferred refresh channel after the primary mutation commits.
         armsAbilityRefresh = true;
@@ -361,7 +393,7 @@ bool stage_service_outcome(Scratch& scratch,
             return false;
         }
     } else if (outcome.hasArtifactReset) {
-        const state::AccountState account = state::account_snapshot();
+        const state::AccountState account = state::bound_account_snapshot();
         std::uint64_t selectedCharacter = 0;
         for (std::size_t index = 0; index < account.characterCount; ++index) {
             if (account.characters[index].selected) {
@@ -391,7 +423,7 @@ bool stage_service_outcome(Scratch& scratch,
             return true;
         }
     } else if (itemDismantle != nullptr) {
-        // The character after-image and the empty release descriptor must fit together or the
+        // The character after-image and any empty release descriptor must fit together or the
         // State removal is not committed.
         if (itemDismantle->pending == nullptr) {
             return false;
@@ -403,11 +435,12 @@ bool stage_service_outcome(Scratch& scratch,
             removedCount += static_cast<std::size_t>(before.family4Residents[index].objectSoid
                                                      == dismantle.dismantledInstanceSoid);
         }
-        if (!valid(dismantle.after) || removedCount != 1U
+        if (!valid(dismantle.after)
+            || removedCount != static_cast<std::size_t>(dismantle.dismantledInstanceSoid != 0)
             || dismantle.accountSoid != pending.accountSoid
             || dismantle.characterSoid != pending.characterSoid
             || dismantle.dismantledInstanceSoid != pending.dismantledInstanceSoid
-            || dismantle.updatesAccount != pending.profileChanged
+            || dismantle.updatesAccount != pending.updates_account()
             || dismantle.accountSoid != before.family4RootSoid || before.family4ResidentCount == 0
             || dismantle.accountDefinitionId != before.family4Residents.front().definitionId
             || dismantle.after.family4RootSoid != before.family4RootSoid

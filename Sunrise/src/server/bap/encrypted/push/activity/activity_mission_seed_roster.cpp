@@ -9,9 +9,12 @@
 
 #include "../../../../../core/logging/log.h"
 #include "../../../../../middleware/content/packages/tables/region_reader.h"
+#include "../../../../../state/activity/member_context.h"
+#include "../../../../../state/activity/membership/activity_membership_query.h"
 #include "../../../../../state/activity/runtime.h"
 #include "../../../../../state/activity_sdk/generated_world/runtime.h"
 #include "../../../../../state/activity_sdk/runtime.h"
+#include "../../../activity_mission_seed_lease.h"
 
 namespace sunrise::server::bap::encrypted::push::activity {
 namespace {
@@ -42,8 +45,8 @@ namespace sdk = state::activity_sdk;
  * resolve. @return False only when the session's activity index is valid and absent from the pack.
  */
 [[nodiscard]] bool installed_sdk_activity(const sdk::Catalog& catalog,
-                                          const Session& session) noexcept {
-    const auto index = session.activity.session.destination.activityIndex;
+                                          const state::activity::SessionBinding& binding) noexcept {
+    const auto index = binding.destination.activityIndex;
     if (index < 0) {
         return true;
     }
@@ -372,25 +375,37 @@ struct SceneSeedRefusal final {
     return true;
 }
 
-} // namespace
+/** Whose selection one seed publication carries, and the lease that records its receipt. */
+struct SeedSource final {
+    MissionSeedLease& lease;
+    /** Activity whose authored world the selection names. */
+    sdk::Selection selection{};
+    /** Generation the lease is pinned to: the publishing link's own. */
+    std::uint64_t leaseGeneration{};
+    /** Region the client holds in that activity's world. */
+    std::int32_t heldRegion{};
+    /** True when the lease adopts the destination's default plan. */
+    bool adopting{};
+    /** True when a public link publishes the mission of the private link beside it. */
+    bool ownerPass{};
+};
 
-/** Adds the destination's generated selected-state roster to the initial publication. */
-MissionSeedRosterResult append_initial_mission_seed(Session& session,
-                                                    Scratch& scratch,
-                                                    message::Snapshot& snapshot,
-                                                    std::uint32_t effectiveRegion,
-                                                    std::uint64_t hostedBubbles,
-                                                    std::size_t canonicalGroupCount,
-                                                    const RefreshReport* refresh) noexcept {
-    MissionSeedLease& lease = session.activityMissionSeed;
-    if (lease.configured && lease.bindingGeneration != session.activity.bindingGeneration) {
-        lease = {};
-    }
-
-    const bool adopting = !lease.configured;
-    if (adopting && session.activityRosterSends != 0) {
-        return MissionSeedRosterResult::inactive;
-    }
+/**
+ * Publishes one lease's selected state into the body.
+ * @param effectiveRegion Region an adopted plan starts in.
+ * @param hostedBubbles One bit per bubble the publishing link carries for this activity.
+ * @param canonicalGroupCount Groups already in the body; the seed reuses an exact one.
+ */
+[[nodiscard]] MissionSeedRosterResult
+publish_selected_seed(const SeedSource& seed,
+                      Scratch& scratch,
+                      message::Snapshot& snapshot,
+                      std::uint32_t effectiveRegion,
+                      std::uint64_t hostedBubbles,
+                      std::size_t canonicalGroupCount) noexcept {
+    MissionSeedLease& lease = seed.lease;
+    const bool adopting = seed.adopting;
+    const std::int32_t heldRegion = seed.heldRegion;
     if (canonicalGroupCount > scratch.rosterGroups.size()
         || canonicalGroupCount != snapshot.roster.groupCount) {
         return refuse_seed("canonical_count");
@@ -398,18 +413,16 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
 
     const sdk::Snapshot catalog = sdk::snapshot();
     sdk::BoundView view{};
-    // This builder already owns one exact lock-held ActivityClient. Global binding multiplicity is
-    // a panel-action concern; it must not stop each peer connection from publishing its roster.
-    const sdk::Selection selection{session.activity.session, 1, session.activity.bindingGeneration};
-    if (catalog == nullptr || sdk::resolve(catalog, selection, view) != sdk::Status::ready) {
+    if (catalog == nullptr || sdk::resolve(catalog, seed.selection, view) != sdk::Status::ready) {
         // A mod-added activity publishes its canonical scenario-layout roster without a mission
         // seed, instead of refusing the roster and leaving the client loading forever (Claude).
-        if (catalog != nullptr && adopting && !installed_sdk_activity(*catalog, session)) {
+        if (catalog != nullptr && adopting
+            && !installed_sdk_activity(*catalog, seed.selection.binding)) {
             core::log::writef(core::log::Channel::server,
                               core::log::Level::info,
                               "ev=activity stage=mission_seed result=skipped reason=mod_activity "
                               "activity=%d",
-                              session.activity.session.destination.activityIndex);
+                              seed.selection.binding.destination.activityIndex);
             return MissionSeedRosterResult::inactive;
         }
         return refuse_seed("sdk_resolve");
@@ -418,11 +431,7 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     // A region-changing selection publishes nothing of its new region until the client's current
     // leg names it, or the registration races the old world's teardown. The roster epoch is not
     // advanced here; it follows the bubble the client holds.
-    const state::activity::membership::ClientPlacement placement =
-        client_placement(session, refresh);
-    const std::int32_t heldRegion = state::activity::membership::instantiated_region(placement);
-    // The public link keeps its own bubble loaded and never instantiates the selected region,
-    // so the window also closes on the link that reports one.
+    // The reporting link's region is logged only; it never closes this link's window.
     const std::int32_t liveRegion = state::activity::membership::instantiated_region(
         state::activity::membership::reported_placement(
             state::activity::membership::live_region_session(state::activity::kAbsentSessionId)));
@@ -493,9 +502,14 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     const auto materialized =
         std::span(scratch.rosterGroups).subspan(canonicalGroupCount, available);
     // Every re-materialization uses the lease's own omissions, or the published plan stops
-    // matching the lease and the whole seed is refused.
+    // matching the lease and the whole seed is refused. An adopted seed takes the program's
+    // declared omissions, which the adopted plan then carries.
+    std::array<sdk::MissionSeedOmission, sdk::kMissionSeedOmitCapacity> declaredOmissions{};
     const std::span<const sdk::MissionSeedOmission> omissions =
-        std::span(activePlan.omissions).first(lease.configured ? activePlan.omissionCount : 0);
+        lease.configured ? std::span(activePlan.omissions).first(activePlan.omissionCount)
+                         : std::span(declaredOmissions)
+                               .first(state::activity::membership::declared_seed_omissions(
+                                   seed.selection.binding.sessionId, declaredOmissions));
     sdk::MissionSeedSummary summary{};
     if (sdk::materialize_initial_mission_seed(
             view, static_cast<std::int32_t>(selectedRegion), omissions, materialized, summary)
@@ -590,12 +604,9 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     // once the client reports holding it, and the published set never shrinks afterward.
     bool publicRegion = false;
     {
-        sdk::generated_world::GeneratedWorldView worldView{};
         bool isPublic = false;
-        if (sdk::generated_world::resolve(view, worldView)
-                == sdk::generated_world::BindStatus::ready
-            && sdk::generated_world::region_is_public(
-                worldView, static_cast<std::int32_t>(selectedRegion), isPublic)) {
+        if (sdk::generated_world::region_is_public(
+                view, static_cast<std::int32_t>(selectedRegion), isPublic)) {
             publicRegion = isPublic;
         }
     }
@@ -615,6 +626,14 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
             scenarioWide = false;
         }
         if (transitionPublication && !scenarioWide) {
+            continue;
+        }
+        // The private link registers a group of every state in its top-level list.
+        bool ownerWide = false;
+        if (seed.ownerPass
+            && sdk::mission_seed_group_is_scenario_wide(
+                view, candidate.objectTag, candidate.registryKey, ownerWide)
+            && ownerWide) {
             continue;
         }
         bool priorCandidate = false;
@@ -656,6 +675,9 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
             managedKeys[managedCount] = candidate.registryKey;
             managedActive[managedCount++] = groupActive[source];
         }
+        if (seed.ownerPass && !note_owner_key(scratch, candidate.registryKey)) {
+            return refuse_seed("owner_key_capacity");
+        }
         if (canonicalPosition == canonicalGroupCount) {
             if (appendCount >= appendRows.size()) {
                 return refuse_seed("append_capacity");
@@ -677,6 +699,8 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     // Canonical assembly can inherit the previous state's active key. Replace every mission-owned
     // key in place before adding the selected set; retaining definitions must not retain
     // activation.
+    std::array<std::uint32_t, message::kBubbleKeyCapacity> retiredKeys{};
+    std::size_t retiredCount = 0;
     for (std::size_t blockIndex = 0; blockIndex < snapshot.roster.bubbleSubBlocks.size();
          ++blockIndex) {
         const message::BubbleSubBlock& sourceBlock = snapshot.roster.bubbleSubBlocks[blockIndex];
@@ -695,12 +719,10 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
                 }
             }
             if (managed && !active) {
-                // Removal is a cleared presence bit at the old key ordinal, not omission.
-                for (std::size_t group = 0; group < snapshot.roster.groupCount; ++group) {
-                    if (snapshot.roster.groups[group].key == key) {
-                        snapshot.roster.groups[group].retired = true;
-                    }
+                if (retiredCount >= retiredKeys.size()) {
+                    return refuse_seed("managed_key_capacity");
                 }
+                retiredKeys[retiredCount++] = key;
             }
             if (retainedCount >= scratch.rosterSubBlockKeys[blockIndex].size()) {
                 return refuse_seed("managed_key_capacity");
@@ -774,6 +796,15 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
         }
         snapshot.roster.groups[position].missionSeedOnly = true;
     }
+    // Removal is a cleared presence bit at the old key ordinal, not omission. Mark after the
+    // append, so a retired key whose group was not canonical is cleared too.
+    for (std::size_t group = 0; group < snapshot.roster.groupCount; ++group) {
+        for (std::size_t index = 0; index < retiredCount; ++index) {
+            if (snapshot.roster.groups[group].key == retiredKeys[index]) {
+                snapshot.roster.groups[group].retired = true;
+            }
+        }
+    }
     for (std::size_t index = 0; index < activationCount; ++index) {
         if (!append_bubble_key(
                 activationBubbles[index], activationKeys[index], scratch, snapshot.roster)) {
@@ -788,7 +819,7 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     if (adopting) {
         lease = {};
         lease.plan = plan;
-        lease.bindingGeneration = session.activity.bindingGeneration;
+        lease.bindingGeneration = seed.leaseGeneration;
         lease.revision = revision;
         // The peer registers this state's groups now, so a later selection must keep carrying them.
         lease.registeredRegions[0] = plan.effectiveRegion;
@@ -814,6 +845,89 @@ MissionSeedRosterResult append_initial_mission_seed(Session& session,
     }
     lease.fullSetPublished = lease.fullSetPublished || !transitionPublication;
     return MissionSeedRosterResult::ready;
+}
+
+} // namespace
+
+/** Adds the destination's generated selected-state roster to the initial publication. */
+MissionSeedRosterResult append_initial_mission_seed(Session& session,
+                                                    Scratch& scratch,
+                                                    message::Snapshot& snapshot,
+                                                    std::uint32_t effectiveRegion,
+                                                    std::uint64_t hostedBubbles,
+                                                    std::size_t canonicalGroupCount,
+                                                    const RefreshReport* refresh) noexcept {
+    MissionSeedLease& lease = session.activityMissionSeed;
+    if (lease.configured && lease.bindingGeneration != session.activity.bindingGeneration) {
+        lease = {};
+    }
+
+    const state::activity::membership::ClientPlacement placement =
+        client_placement(session, refresh);
+    const std::int32_t heldRegion = state::activity::membership::instantiated_region(placement);
+    if (!inherit_mission_seed_locked(session, heldRegion)) {
+        return refuse_seed("shared_selection");
+    }
+    const bool adopting = !lease.configured;
+    if (adopting && session.activityRosterSends != 0) {
+        return MissionSeedRosterResult::inactive;
+    }
+    // This builder already owns one exact lock-held ActivityClient. Global binding multiplicity is
+    // a panel-action concern; it must not stop each peer connection from publishing its roster.
+    const SeedSource source{
+        .lease = lease,
+        .selection = {session.activity.session, 1, session.activity.bindingGeneration},
+        .leaseGeneration = session.activity.bindingGeneration,
+        .heldRegion = heldRegion,
+        .adopting = adopting};
+    return publish_selected_seed(
+        source, scratch, snapshot, effectiveRegion, hostedBubbles, canonicalGroupCount);
+}
+
+MissionSeedRosterResult append_owner_mission_seed(Session& link,
+                                                  const Session& owner,
+                                                  Scratch& scratch,
+                                                  message::Snapshot& snapshot,
+                                                  std::uint64_t ownerBubbles) noexcept {
+    const MissionSeedLease& selected = owner.activityMissionSeed;
+    // Only a script selection is mission content; an adopted default plan stays private.
+    if (!selected.configured || !selected.scriptSelected
+        || selected.bindingGeneration != owner.activity.bindingGeneration) {
+        return MissionSeedRosterResult::inactive;
+    }
+    const std::uint32_t bubble =
+        selected.plan.effectiveRegion / middleware::content::packages::tables::kSliceSetIndexFactor;
+    if (bubble >= layouts::kBubbleCapacity || ((ownerBubbles >> bubble) & 1U) == 0) {
+        return MissionSeedRosterResult::inactive;
+    }
+    // The plan names regions of the owner's world, so its arrival reads the region the client
+    // reports there.
+    std::int32_t heldRegion = state::activity::membership::kAbsentRegionIndex;
+    {
+        const state::activity::ScopedMemberContext memberScope(owner.activity.session.sessionId,
+                                                               owner.activityMemberKey);
+        heldRegion =
+            state::activity::membership::instantiated_region(client_placement(owner, nullptr));
+    }
+    MissionSeedLease& lease = link.activityPublicOwner.seed;
+    MissionSeedLease next{};
+    if (!prepare_mission_seed_lease(
+            lease, selected.plan, link.activity.bindingGeneration, heldRegion, next)) {
+        return refuse_seed("owner_selection");
+    }
+    lease = next;
+    const SeedSource source{
+        .lease = lease,
+        .selection = {owner.activity.session, 1, owner.activity.bindingGeneration},
+        .leaseGeneration = link.activity.bindingGeneration,
+        .heldRegion = heldRegion,
+        .ownerPass = true};
+    return publish_selected_seed(source,
+                                 scratch,
+                                 snapshot,
+                                 selected.plan.effectiveRegion,
+                                 ownerBubbles,
+                                 snapshot.roster.groupCount);
 }
 
 } // namespace sunrise::server::bap::encrypted::push::activity

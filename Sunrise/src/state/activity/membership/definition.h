@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <limits>
+
+#include "../mission/definition.h"
 
 namespace sunrise::state::activity::membership {
 
@@ -14,7 +17,9 @@ inline constexpr std::uint32_t kMaximumMembershipRevision =
     (std::numeric_limits<std::uint32_t>::max)();
 /** A steady zero epoch keeps the client peer table across unchanged refreshes. */
 inline constexpr std::uint32_t kStableEpoch = 0;
-/** Derives the membership epoch of one activity record generation. */
+/** Peer-table generations stop before wrap so retired reservation requests stay stale. */
+inline constexpr std::uint32_t kMaximumPeerTableEpoch = (std::numeric_limits<std::uint32_t>::max)();
+/** Seeds the peer-table generation; server-side departures advance surviving recipients. */
 [[nodiscard]] inline std::uint32_t session_epoch(std::uint64_t createdRevision) noexcept {
     return static_cast<std::uint32_t>(createdRevision);
 }
@@ -38,6 +43,14 @@ inline constexpr std::int8_t kHostTeleportArmedState = 1;
  * reads 3. Step 0 refuses to re-latch on 3, so holding it there is inert once the spawn has run.
  */
 inline constexpr std::int8_t kHostTeleportSpawnState = 3;
+/**
+ * Teleport state published while a latched move is under way and its spawn is not yet due.
+ * Step 0 does not latch on it, so an activity client that starts during the move (the public
+ * link's, which reads the same player block) cannot run the move a second time.
+ */
+inline constexpr std::int8_t kHostTeleportMovingState = 0;
+/** FNV-1 of the empty name: a spawn set field that names no set, so the client uses `default`. */
+inline constexpr std::uint32_t kEmptyNameHash = 0x811C9DC5U;
 /** The client resets its teleport byte to zero when the spawn call finishes. */
 inline constexpr std::int8_t kClientTeleportResetState = 0;
 /** The mirrored 10-bit slice-set field reaches logical 1022. */
@@ -56,6 +69,7 @@ struct Identity final {
     std::uint64_t opaqueSoid{};
     /** The role of this second type-23 scalar is not verified. */
     std::uint64_t secondaryOpaque{};
+    bool operator==(const Identity&) const noexcept = default;
 };
 
 /** Spawn state kept for the current activity host, in no wire form. */
@@ -180,6 +194,10 @@ struct MembershipState final {
      */
     TeleportState hostTeleport{};
     bool hasHostTeleport{};
+    /** Region the last host teleport that named a spawn set moved to; -1 while none did. */
+    std::int32_t hostSpawnRegion{kAbsentRegionIndex};
+    /** Spawn set that teleport named. The roster's spawn override carries it in that region. */
+    std::uint32_t hostSpawnSetHash{};
     HardWipeState hardWipe{};
     /** Region of the slice set the client holds; -1 while it holds none. */
     RegionState currentRegion{};
@@ -188,16 +206,23 @@ struct MembershipState final {
     /** Set once the client has reported each leg, so message 12 mirrors only reported legs. */
     bool currentReported{};
     bool pendingReported{};
+    /** Distinguish native reports from host-owned initial fallback tokens. */
+    bool transitionReported{};
+    std::uint8_t nativeTransitionToken{};
+    bool teleportReported{};
     /** Bubble the client's last message-18 refresh named as current; -1 before one arrives. */
     std::int32_t bubble{kMinimumRefreshBubble};
     /** Membership revision that refresh said the client had applied. */
     std::uint32_t bubbleRevision{kAbsentRevision};
-    /** The client's last character write-back (ws 702) reported the in-world state. */
-    bool clientInWorld{};
     /** Region the attached mission program declared as its initial state; -1 when none. */
     std::int32_t declaredInitialRegion{kAbsentRegionIndex};
     /** Spawn set the attached mission program declared with that state; zero when none. */
     std::uint32_t declaredSpawnSetHash{};
+    /** Objects the attached program keeps out of every seed, the adopted arrival seed included. */
+    std::array<mission::MissionSeedOmission, mission::kMissionSeedOmitCapacity>
+        declaredSeedOmissions{};
+    /** Valid entries in declaredSeedOmissions, copied with the attached VM ownership. */
+    std::uint8_t declaredSeedOmissionCount{};
     /** The mission program holds the spawn: the player has no body until it releases. */
     bool programSpawnHold{};
     std::uint32_t revision{};

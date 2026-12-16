@@ -1,9 +1,12 @@
 #include <Windows.h>
 
 #include <array>
+#include <cstddef>
 #include <limits>
 
 #include "../../middleware/bap/activity_message/sensor_auth_update.h"
+#include "../../middleware/content/packages/schema/generated/tag_classes_80804f.h"
+#include "../../middleware/content/packages/schema/generated/tag_classes_808062.h"
 #include "../../state/activity/runtime.h"
 #include "activity_sdk_behavior_scope.h"
 #include "activity_sdk_mission_internal.h"
@@ -15,12 +18,17 @@ namespace sunrise::server::activity::activity_sdk_mission::detail {
 namespace layouts = state::build_data::scenarios;
 namespace message = middleware::bap::activity_message::sensor_auth_update;
 namespace sdk = state::activity_sdk;
+namespace generated = middleware::content::packages::schema::generated;
 namespace sdk_route = server::activity::activity_sdk_scriptables;
 
 namespace {
 
 SRWLOCK g_materializeLock{SRWLOCK_INIT};
 std::array<layouts::RosterGroup, message::kPublishedGroupCapacity> g_materializedGroups{};
+
+/** A scene resource row names the descriptor's resource field. */
+constexpr std::uint32_t kSceneResourceOffset =
+    offsetof(generated::AuthoredSceneSlotDescriptor, resource);
 
 /** Maps the SDK materializer's closed set of semantic failures. */
 [[nodiscard]] Status mission_status(sdk::MissionSeedStatus status) noexcept {
@@ -105,10 +113,15 @@ plan_from(const sdk::MissionSeedSummary& summary) noexcept {
 
 namespace {
 
-/** Checks the exact enabled and published mission-seed lease for one scene state. */
+/**
+ * Checks the exact enabled and published mission-seed lease for one scene state.
+ * @param unheld The client's bubble does not place the object, so the occurrence's own state takes
+ * the write.
+ */
 [[nodiscard]] SceneStatus scene_lease_status(const sdk::BoundView& view,
                                              const server::bap::ActivityLinkView& link,
-                                             std::uint32_t stateRow) noexcept {
+                                             std::uint32_t stateRow,
+                                             bool unheld) noexcept {
     server::bap::ActivityMissionSeedLeaseView lease{};
     switch (server::bap::activity_mission_seed_lease(
         view.binding, view.scenarioRow, link.activityClientGeneration, lease)) {
@@ -132,13 +145,16 @@ namespace {
     if (!lease.configured || lease.revision == 0 || lease.plan.scenarioRow != view.scenarioRow) {
         return SceneStatus::missionSeedUnavailable;
     }
-    if (lease.plan.stateRow != stateRow
+    if (lease.plan.stateRow != stateRow && !unheld
         && !behavior_scope::live_state(view.catalog->states(),
                                        view.catalog->bubbles(),
                                        view.scenarioRow,
                                        stateRow,
                                        link.effectiveRegion)) {
         return SceneStatus::wrongState;
+    }
+    if (lease.publicationRefused) {
+        return SceneStatus::missionSeedUnavailable;
     }
     if (lease.publicationPending || lease.publishedRevision != lease.revision) {
         return SceneStatus::missionSeedPending;
@@ -147,7 +163,9 @@ namespace {
 }
 
 /**
- * Checks the state's lease, then routes one validated slot to its live state-local target.
+ * Checks the state's lease, then routes one validated slot to its state-local target: in the
+ * client's region, or in the occurrence's own state when the client's bubble does not place the
+ * object.
  * @param expectedSlotType Slot type the routed target must carry.
  * @param expectedAuthSchema Auth schema the routed target must carry.
  * @param output Receives the target and its route; other fields are left as they are.
@@ -162,10 +180,25 @@ namespace {
                                          std::uint32_t expectedSlotType,
                                          std::uint32_t expectedAuthSchema,
                                          PreparedScene& output) noexcept {
-    const SceneStatus lease = scene_lease_status(view, link, occurrence.stateIndex);
+    // An object the client's bubble does not place takes the write in this occurrence's own state,
+    // and the client applies it when it next holds that bubble.
+    const behavior_scope::Selection outside =
+        behavior_scope::select_unheld(view.catalog->occurrences(),
+                                      view.catalog->states(),
+                                      view.scenarioRow,
+                                      occurrence.objectIndex,
+                                      link.effectiveRegion);
+    if (outside.ambiguous) {
+        return SceneStatus::ambiguousTarget;
+    }
+    const bool unheld = outside.row != sdk::format::kAbsentIndex;
+    const SceneStatus lease = scene_lease_status(view, link, occurrence.stateIndex, unheld);
     if (lease != SceneStatus::ready) {
         return lease;
     }
+    const std::int32_t region =
+        unheld ? behavior_scope::state_region(view.catalog->states()[occurrence.stateIndex])
+               : link.effectiveRegion;
     sdk_route::SourceIdentity source{};
     source.scenarioTag = scenario.tag;
     source.objectTag = object.objectTag;
@@ -176,7 +209,7 @@ namespace {
     source.slotIndex = static_cast<std::uint16_t>(slot.slotIndex);
     source.slotType = static_cast<std::uint8_t>(slot.slotType);
     sdk_route::Resolution resolved{};
-    switch (sdk_route::resolve(view, source, link.effectiveRegion, resolved)) {
+    switch (sdk_route::resolve(view, source, region, resolved)) {
     case sdk_route::Status::ready:
         break;
     case sdk_route::Status::invalidView:
@@ -189,7 +222,7 @@ namespace {
         return SceneStatus::ambiguousTarget;
     }
     if (resolved.scenarioRow != view.scenarioRow || resolved.stateRow != occurrence.stateIndex
-        || resolved.region != link.effectiveRegion || !resolved.target.stateLocalRoster
+        || resolved.region != region || !resolved.target.stateLocalRoster
         || resolved.target.slotType != expectedSlotType
         || resolved.target.authSchema != expectedAuthSchema) {
         return SceneStatus::invalidSlot;
@@ -199,7 +232,7 @@ namespace {
     output.activityClientGeneration = link.activityClientGeneration;
     output.scenarioRow = resolved.scenarioRow;
     output.stateRow = resolved.stateRow;
-    output.effectiveRegion = resolved.region;
+    output.effectiveRegion = link.effectiveRegion;
     return SceneStatus::ready;
 }
 
@@ -247,7 +280,7 @@ namespace {
     if (!state::activity::binding_matches(view.binding)) {
         return Status::staleBinding;
     }
-    (void)server::bap::activity_link_view(view.binding, link);
+    (void)server::bap::activity_link_view(view.binding, view.activityClientGeneration, link);
     switch (
         sdk::revalidate(view, view.binding, link.matchingLinks, link.activityClientGeneration)) {
     case sdk::Status::ready:
@@ -401,10 +434,9 @@ namespace {
         || resource.resourceTag == sdk::format::kAbsentIndex
         || resource.resourceClass != sdk::format::kAuthoredSceneResourceClass
         || resource.flags != sdk::format::kAuthoredSceneResourceExact
-        || resource.descriptorOffset > (std::numeric_limits<std::uint32_t>::max)()
-                                           - sdk::format::kAuthoredSceneResourceRelativeOffset
-        || resource.resourceFieldOffset
-               != resource.descriptorOffset + sdk::format::kAuthoredSceneResourceRelativeOffset) {
+        || resource.descriptorOffset
+               > (std::numeric_limits<std::uint32_t>::max)() - kSceneResourceOffset
+        || resource.resourceFieldOffset != resource.descriptorOffset + kSceneResourceOffset) {
         return SceneStatus::missingResource;
     }
 

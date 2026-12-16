@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 #include "host_runtime.h"
@@ -36,6 +38,7 @@ struct ScriptableRequest final {
     bool objectiveRefreshAwareness{};
     middleware::bap::activity_message::sensor_auth_update::AuthoredSceneDependencies
         sceneDependencies{};
+    /** The input an event request sends, or the one an activation starts with; zero is none. */
     std::uint32_t sceneEventKey{};
     std::uint32_t sequenceHash{};
     state::gameplay::squad_entity_retirement::Eligibility squadRetirement{};
@@ -54,9 +57,12 @@ struct ScriptableRequest final {
     std::uint16_t authByteCount{};
     std::uint16_t dialogueCue{};
     middleware::bap::activity_message::scriptable_auth::Type2LaneClientRef dialogueFilter{};
+    /** The slot an authored object entry spawns at; absent keeps the package transform. */
+    middleware::bap::activity_message::scriptable_auth::Type2LaneClientRef objectLocation{};
     std::optional<std::uint32_t> nameHash{};
     std::optional<middleware::bap::activity_message::squad_auth::Destination> squadDestination{};
     std::optional<middleware::bap::activity_message::squad_auth::SpawnRule> squadSpawnRule{};
+    std::optional<middleware::bap::activity_message::squad_auth::Temperaments> squadTemperaments{};
     std::uint64_t expectedActivityClientGeneration{};
     /** Exact reserved revision, or zero for an ordinary operator request. */
     std::uint64_t expectedRevision{};
@@ -73,8 +79,17 @@ struct ScriptableRequest final {
     ScriptableOverrideKind kind{ScriptableOverrideKind::type23};
     /** Activity lifetime state for a lifetime request; ignored by every other kind. */
     std::uint8_t lifetimeState{kDefaultLifetimeState};
+    /** A lifetime request's flag change; a zero key changes no flag. */
+    middleware::bap::activity_message::sensor_auth_update::ActivityFlagChange activityFlag{};
+    /** A sequence request's choices; a retained one keeps the running sequence. */
+    middleware::bap::activity_message::scriptable_auth::Type5Selection sequenceSelection{};
     bool snap{};
+    /** The kind's on input: an object or cinematic turns on, a program or binding spawns. */
     bool active{};
+    /** An object request also carries the no-change capture-plate component Auth. */
+    bool capturePlate{};
+    /** An object request also carries the state-machine position lane (in place). */
+    middleware::bap::activity_message::scriptable_auth::Type4PositionChild position{};
 };
 
 /** One owned client envelope without a richer typed mission reducer. */
@@ -152,7 +167,11 @@ struct ScriptableGuard final {
     std::uint32_t authoredSceneGeneration{};
     std::uint32_t type2AtomGeneration{};
     std::uint32_t type2SpawnGeneration{};
+    std::uint32_t type2DeliveryRevision{};
     std::uint32_t damageRevision{};
+    std::uint32_t hopOnRevision{};
+    std::uint32_t objectChannelsRevision{};
+    std::uint32_t engagementRevision{};
     GhostLinkScan ghostLink{};
     bool occupied{};
 };
@@ -181,6 +200,21 @@ struct SceneSenseTrace final {
 struct SquadSenseRecord final {
     SenseObservationKey key{};
     middleware::bap::activity_message::squad_sense::State state{};
+    std::uint64_t sourceGeneration{};
+    /** Mission attempt the state was reported in; a checkpoint restart re-places every squad. */
+    std::uint64_t attemptGeneration{};
+    /** Instance-wide merge order, so a holder change replays the newest simulating report. */
+    std::uint64_t mergeSequence{};
+    /**
+     * Bubbles the source held when it last merged a valid state. Only while it held the squad's
+     * bubble did it simulate the squad; otherwise the state is its replica's view.
+     */
+    std::uint64_t heldBubbles{};
+    /**
+     * The source withdrew its state. Its last valid state stays only as the baseline the link that
+     * takes over the squad's bubble is reconciled to; it is never replayed to its own source.
+     */
+    bool withdrawn{};
 };
 
 /** Mutable per-instance storage kept behind the runtime lock. */
@@ -188,7 +222,7 @@ struct Instance final {
     InstanceSnapshot view{};
     SenseObservationSnapshot senseObservations{};
     std::vector<SquadSenseRecord> squadSense{};
-    std::uint64_t squadSenseSourceGeneration{};
+    std::uint64_t squadSenseSequence{};
     SceneSenseTrace sceneSenseTrace{};
     std::array<ScriptableGuard, kScriptableGuardCapacity> scriptableGuards{};
     /** Latest delivered body for every full ClientRef, re-emitted by every later msg-5 body. */
@@ -203,15 +237,19 @@ struct Instance final {
     bool occupied{};
 };
 
-/** Clears one instance member by member; a whole-value assignment puts 1 MiB on the stack. */
+/** Clears generation-owned data while retaining vector storage and avoiding a whole-record
+ * temporary. */
 inline void clear_instance(Instance& instance) noexcept {
     instance.view = {};
-    instance.senseObservations = {};
-    std::vector<SquadSenseRecord>{}.swap(instance.squadSense);
-    instance.squadSenseSourceGeneration = 0;
-    instance.sceneSenseTrace = {};
+    std::destroy_at(&instance.senseObservations);
+    std::construct_at(&instance.senseObservations);
+    // Inactive records reuse this capacity without allocating on the game service path.
+    instance.squadSense.clear();
+    instance.squadSenseSequence = 0;
+    std::destroy_at(&instance.sceneSenseTrace);
+    std::construct_at(&instance.sceneSenseTrace);
     instance.scriptableGuards.fill({});
-    std::vector<PendingScriptableOverride>{}.swap(instance.scriptableAuthEstate);
+    instance.scriptableAuthEstate.clear();
     instance.pendingScriptable = {};
     instance.pendingScriptableTail.fill({});
     instance.pendingScriptableTailCount = 0;
@@ -222,7 +260,8 @@ inline void clear_instance(Instance& instance) noexcept {
 }
 
 extern SRWLOCK g_lock;
-extern std::array<Instance, kInstanceCapacity> g_instances;
+/** Lifetime-owned records, reused for inactive generations before allocating a new slot. */
+extern std::array<std::unique_ptr<Instance>, kInstanceCapacity> g_instances;
 /** Ordered reducer work grows with real input and fails only when allocation fails. */
 extern std::vector<PendingInput> g_pending;
 extern std::size_t g_pendingRead;
@@ -396,5 +435,21 @@ valid_state_local_group(const ScriptableTarget& target,
 void cancel_pending(Instance& instance,
                     const state::activity::SessionBinding& binding,
                     std::uint64_t expectedRevision) noexcept;
+
+/**
+ * Merges one link's complete squad Sense deltas into that link's recovery records, without
+ * discarding fields a later report omits.
+ */
+void retain_squad_sense(Instance& instance, const SenseInput& input) noexcept;
+
+/**
+ * Logs one encoded squad body and the inputs it was built from, at debug level.
+ * @param body The written bytes only.
+ * @param bits The written bit count.
+ */
+void log_squad_body(const ScriptableTarget& target,
+                    const middleware::bap::activity_message::squad_auth::Preset& preset,
+                    std::span<const std::byte> body,
+                    std::size_t bits) noexcept;
 
 } // namespace sunrise::server::activity::host::detail

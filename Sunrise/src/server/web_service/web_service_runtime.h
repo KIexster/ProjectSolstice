@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -13,11 +14,14 @@
 #include "../../middleware/web_service/web_service_envelope.h"
 #include "../../state/account/inventory/seen_state.h"
 #include "../../state/runtime/runtime.h"
+#include "../../state/runtime/state_vendor_reputation_runtime.h"
 
 namespace sunrise::server::web_service {
 
 /** Optional Server action produced while answering one Web Service request. */
 struct Outcome {
+    /** Public writeback is published only after the owning BAP request commits. */
+    std::optional<state::social::NativePresence> nativePresence;
     bool hasSubscription{};
     middleware::queuez::Subscription subscription{};
     /** A claim changed the account flag bank, so a fresh account image has to follow. */
@@ -27,6 +31,10 @@ struct Outcome {
     /** An opcode-501 creation or opcode-504 pick selected a character for a Family-4 update. */
     bool hasSelectedCharacter{};
     std::uint64_t selectedCharacterSoid{};
+    /** A pick or a delete changed the selection, so the family-two Power and emblem moved. */
+    bool selectionMoved{};
+    /** The pick earned perks into the account flag bank, which the account image must carry. */
+    bool selectionEarnedPerks{};
     /** An opcode-501 create or 502 delete saved a roster change; the account resync follows. */
     bool hasRosterChange{};
     /** The character an opcode-501 create added, which its reply names. */
@@ -38,6 +46,7 @@ struct Outcome {
     bool profileSetupRefused{};
     /** A request prepares at most one State mutation and allocates only that exact payload. */
     using Mutation = std::variant<std::monostate,
+                                  std::unique_ptr<state::PendingPostmasterClaim>,
                                   std::unique_ptr<state::PendingEquipmentSwap>,
                                   std::unique_ptr<state::PendingSubclassSelection>,
                                   std::unique_ptr<state::PendingItemAcquisition>,
@@ -48,7 +57,8 @@ struct Outcome {
                                   std::unique_ptr<state::PendingArtifactPurchase>,
                                   std::unique_ptr<state::PendingRecordRewardGrant>,
                                   std::unique_ptr<state::PendingSeasonPassReward>,
-                                  std::unique_ptr<state::PendingSettingsUpdate>>;
+                                  std::unique_ptr<state::PendingSettingsUpdate>,
+                                  std::unique_ptr<state::PendingVendorReputation>>;
     Mutation mutation{};
 };
 

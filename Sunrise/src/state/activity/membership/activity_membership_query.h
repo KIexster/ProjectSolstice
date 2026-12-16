@@ -2,14 +2,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "../definition.h"
+#include "member_directory.h"
+
+namespace sunrise::state::activity::entity_slots {
+struct PendingMutation;
+}
 
 namespace sunrise::state::activity::membership {
 
 /** Snapshot and revision guards for one deferred membership operation. */
 struct PendingMutation final {
     Snapshot snapshot{};
+    reservations::Roster peerSnapshot{};
+    MemberDirectory memberDirectory{};
     /** A second copy, so a changed identity plan is caught before commit. */
     Identity identityGuard{};
     /** Sparse client-state input, kept whether or not a delivery snapshot exists. */
@@ -20,6 +28,8 @@ struct PendingMutation final {
     std::uint64_t expectedStateRevision{};
     std::uint64_t expectedRecordRevision{};
     std::uint64_t expectedPrimarySoid{};
+    std::uint64_t expectedMemberKey{};
+    std::size_t memberRow{entity_slots::kMemberLeaseRowCount};
     std::uint64_t refreshRequestGuard{};
     std::uint32_t requestedRevision{};
     std::uint32_t acknowledgement{};
@@ -41,6 +51,10 @@ struct PendingMutation final {
     bool movesTransitionToken{};
     bool prepared{};
 };
+
+/** Exact membership after-image of a validated native join and its deferred lease transaction. */
+[[nodiscard]] bool prepare_join_snapshot(const entity_slots::PendingMutation& join,
+                                         PendingMutation& mutation) noexcept;
 
 /**
  * Prepares one exact identity for a joined activity session.
@@ -78,6 +92,17 @@ struct PendingMutation final {
                                    PendingMutation& mutation) noexcept;
 
 /**
+ * Captures a private source session's member table for its public target's link.
+ * The target gets this body once per binding, so the host teleport arm is left out: no later body
+ * would retire it there.
+ * @param sourceSessionId Joined private session the target copies.
+ * @param mutation Cleared output; hasSnapshot is false before the first identity.
+ * @return True when the source session is joined.
+ */
+[[nodiscard]] bool prepare_public_copy(std::uint64_t sourceSessionId,
+                                       PendingMutation& mutation) noexcept;
+
+/**
  * Tests whether the client has applied the current membership revision.
  * Every membership push makes the client rebuild its region table and its player snapshots, so an
  * acknowledged snapshot is re-sent only when something changes it.
@@ -85,6 +110,12 @@ struct PendingMutation final {
  * @return True when the published revision has been acknowledged.
  */
 [[nodiscard]] bool acknowledged(std::uint64_t sessionId) noexcept;
+
+/** Current recipient's publishable revision, or zero for an absent/replaced binding. */
+[[nodiscard]] std::uint32_t current_revision(const SessionBinding& binding) noexcept;
+
+/** @return The spawn set the last host teleport named for this region, or zero. */
+[[nodiscard]] std::uint32_t host_spawn_set(std::uint64_t sessionId, std::int32_t region) noexcept;
 
 /**
  * Arms or clears the host-named region the client teleports to.
@@ -99,26 +130,19 @@ struct PendingMutation final {
                                      std::int32_t sliceSetIndex,
                                      std::uint32_t spawnSetHash) noexcept;
 
-/**
- * Arms one native hard wipe on an exact session generation. Arming the same request key again
- * is accepted; another key is refused while a wipe or a host teleport is active.
- * @param requestKey Script request that owns the wipe. @param region Region the party is in.
- * @param spawnSetHash Authored spawn set the party respawns at.
- */
-[[nodiscard]] bool arm_hard_wipe(const SessionBinding& binding,
-                                 std::uint64_t requestKey,
-                                 std::int32_t region,
-                                 std::uint32_t spawnSetHash) noexcept;
+/** Arms the same teleport on every member of the session. @return True when any arm changed. */
+[[nodiscard]] bool arm_party_host_teleport(std::uint64_t sessionId,
+                                           std::int32_t sliceSetIndex,
+                                           std::uint32_t spawnSetHash) noexcept;
+
+/** @return True while any member of the session has a hard wipe armed. */
+[[nodiscard]] bool hard_wipe_active(std::uint64_t sessionId) noexcept;
 
 /** @return True while an armed wipe's spawn block still has to reach the client. */
 [[nodiscard]] bool hard_wipe_needs_publish(std::uint64_t sessionId) noexcept;
 
 /** @return True while the client has not yet mirrored an armed wipe's start block. */
 [[nodiscard]] bool hard_wipe_start_unseen(std::uint64_t sessionId) noexcept;
-
-/** Releases the wipe the request key armed, so the client's wait is answered. */
-[[nodiscard]] bool release_hard_wipe(const SessionBinding& binding,
-                                     std::uint64_t requestKey) noexcept;
 
 /** @return The spawn set the armed wipe named for this region, or zero. */
 [[nodiscard]] std::uint32_t checkpoint_spawn_hash(std::uint64_t sessionId,
@@ -129,6 +153,20 @@ void note_declared_initial_region(std::uint64_t sessionId, std::int32_t region) 
 
 /** Records the spawn set the attached mission program declared with its initial state. */
 void note_declared_spawn_set(std::uint64_t sessionId, std::uint32_t spawnSetHash) noexcept;
+
+/** Records the objects the attached mission program keeps out of every seed it adopts. */
+void note_declared_seed_omissions(
+    std::uint64_t sessionId,
+    std::span<const activity::mission::MissionSeedOmission> omissions) noexcept;
+
+/**
+ * Copies the declared seed omissions of one joined session.
+ * @param output Caller storage of at least kMissionSeedOmitCapacity entries.
+ * @return The copied count; zero while no program declared any or the output is too small.
+ */
+[[nodiscard]] std::size_t
+declared_seed_omissions(std::uint64_t sessionId,
+                        std::span<activity::mission::MissionSeedOmission> output) noexcept;
 
 /** Holds or releases the mission program's spawn hold for one joined session. */
 void set_program_spawn_hold(std::uint64_t sessionId, bool held) noexcept;
@@ -150,6 +188,18 @@ void set_program_spawn_hold(std::uint64_t sessionId, bool held) noexcept;
  * @return True while a host-named teleport is armed and unspent.
  */
 [[nodiscard]] bool host_teleport_armed(std::uint64_t sessionId) noexcept;
+
+/** @return True from the arm of a host-named teleport until the client's spawn retires it. */
+[[nodiscard]] bool host_teleport_in_flight(std::uint64_t sessionId) noexcept;
+
+/**
+ * Raises an armed host teleport to its spawn state once the client holds the region it names.
+ * The client refuses the spawn until it has applied a roster whose lifetime state passes the spawn
+ * gate, so the caller raises only after that roster is delivered.
+ * @param sessionId Joined activity session the teleport moved.
+ * @return True when the state changed, so a membership body owes it to the client.
+ */
+[[nodiscard]] bool raise_host_teleport_spawn(std::uint64_t sessionId) noexcept;
 
 /**
  * Prepares a membership-revision advance so an already-applied snapshot can be corrected.
@@ -197,17 +247,7 @@ struct ClientPlacement final {
     std::int32_t bubble{kMinimumRefreshBubble};
     /** Membership revision the refresh that named the bubble had applied. */
     std::uint32_t bubbleRevision{kAbsentRevision};
-    /** The client's last character write-back reported the in-world state. */
-    bool clientInWorld{};
 };
-
-/**
- * Records the world state the client's character write-back (ws 702) reports.
- * The field at objB `+12068` reads 8 in the world and 1 through a load, so the value decides
- * entry, not the send's timing. The region is a separate report, read where entry is tested.
- * @param inWorld True when the field carries the in-world value.
- */
-void note_client_writeback(bool inWorld) noexcept;
 
 /**
  * Reads the client's region legs and current bubble together.

@@ -12,17 +12,25 @@
 
 #include "../../../../../core/logging/log.h"
 #include "../../../../../middleware/bap/activity_message/activity_host_control.h"
+#include "../../../../../middleware/bap/activity_message/entity_slots.h"
+#include "../../../../../middleware/bap/activity_message/scriptable_auth_body.h"
 #include "../../../../../middleware/bap/activity_message/sensor_auth_update.h"
 #include "../../../../../middleware/secure_channel/runtime.h"
 #include "../../../../../state/activity/bubble_authority/runtime.h"
 #include "../../../../../state/activity/membership/activity_membership_query.h"
 #include "../../../../../state/activity/runtime.h"
+#include "../../../../activity/activity_clock.h"
 #include "../../../../activity/host_runtime.h"
 #include "../../../../gameplay/peer/peer_transport.h"
 #include "../../../../gameplay/squad_entity_retirement.h"
+#include "../../../activity_mission_seed_lease.h"
+#include "activity_member_departure_push.h"
+#include "activity_member_roster.h"
 #include "activity_notification_frame.h"
 #include "activity_roster_device_publication.h"
+#include "activity_roster_grant.h"
 #include "internal.h"
+#include "mission_entity_allocation.h"
 
 namespace sunrise::server::bap::encrypted::push::activity {
 namespace {
@@ -65,6 +73,130 @@ host_output_status(RosterOutcome outcome) noexcept {
     return false;
 }
 
+/**
+ * Records a refused body against each output it carried, so no due flag rebuilds it.
+ * A typed body may be the cause, so the other outputs are tried again without it. Every body
+ * carries the Host revision, so the Host records the link's refusal of that revision, which
+ * also stops an arrival answer or a retirement that rode on it.
+ * @param session Connection whose seed lease is marked.
+ * @param hostState Host revision the body carried.
+ * @param hasHostState True when the activity has a Host instance.
+ * @param scriptable Typed body the body carried.
+ * @param scriptableSource The link the typed body was authorized for: this one, or the private
+ * link a public link publishes it for.
+ * @param ownsPending True when the body carried the typed body.
+ * @param status Refusal; only a missing epoch leaves the outputs owed.
+ */
+void refuse_roster_outputs(Session& session,
+                           const server::activity::host::AuthState& hostState,
+                           bool hasHostState,
+                           const server::activity::host::PendingScriptableOverride& scriptable,
+                           const Session& scriptableSource,
+                           bool ownsPending,
+                           server::activity::host::OutputStatus status) noexcept {
+    const std::uint64_t generation = session.activity.bindingGeneration;
+    if (ownsPending) {
+        server::activity::host::note_scriptable_attempt(scriptableSource.activity.session,
+                                                        scriptableSource.activity.bindingGeneration,
+                                                        scriptable,
+                                                        status);
+        return;
+    }
+    if (hasHostState) {
+        server::activity::host::note_auth_attempt(
+            session.activity.session,
+            generation,
+            hostState.revision,
+            hostState.lifetimeState,
+            status,
+            activity_link_count_locked(session.activity.session) == 1);
+    }
+    if (status == server::activity::host::OutputStatus::waitingForEpoch) {
+        return;
+    }
+    MissionSeedLease& seed = session.activityMissionSeed;
+    const bool seedOwed = seed.configured && seed.bindingGeneration == generation
+                          && seed.revision != seed.publishedRevision && !seed.regionArrivalPending;
+    if (seedOwed) {
+        seed.refusedRevision = seed.revision;
+    }
+    MissionSeedLease& ownerSeed = session.activityPublicOwner.seed;
+    if (mission_seed_publication_pending(ownerSeed, generation)) {
+        ownerSeed.refusedRevision = ownerSeed.revision;
+    }
+    core::log::writef(core::log::Channel::server,
+                      core::log::Level::warn,
+                      "ev=activity stage=roster_push result=refused host_rev=%llu seed_rev=%llu",
+                      static_cast<unsigned long long>(hostState.revision),
+                      static_cast<unsigned long long>(seedOwed ? seed.revision : 0));
+}
+
+/**
+ * @return True when this link's body carries the typed body: an owner's body in a bubble this
+ * public link publishes for it, else any body its private link does not leave to the public one.
+ * @param owner The private link a public link publishes for, or null for the link's own body.
+ */
+[[nodiscard]] bool
+body_carried_here(const Session& link,
+                  const Session* owner,
+                  const server::activity::host::PendingScriptableOverride& pending) noexcept {
+    if (owner == nullptr) {
+        return link.activity.role != ActivityClientRole::privateCurrent
+               || !publishes_on_public(link, pending.target);
+    }
+    const std::uint32_t bubble = static_cast<std::uint32_t>(pending.target.stateLocalRegion)
+                                 / middleware::content::packages::tables::kSliceSetIndexFactor;
+    return publishes_on_public(*owner, pending.target)
+           && ((owner_public_bubbles(link, *owner) >> bubble) & 1U) != 0;
+}
+
+/** Flags the decode entries of groups this body published for the owner's mission. */
+void mark_owner_entries(const Scratch& scratch,
+                        const Session& owner,
+                        RosterDecodeMap& decodeMap) noexcept {
+    bool marked = false;
+    for (RosterDecodeEntry& entry : std::span(decodeMap.entries).first(decodeMap.count)) {
+        entry.ownerPublished = owner_key(scratch, entry.registryKey);
+        marked = marked || entry.ownerPublished;
+    }
+    if (marked) {
+        decodeMap.ownerBinding = owner.activity.session;
+        decodeMap.ownerGeneration = owner.activity.bindingGeneration;
+    }
+}
+
+/** Records the owner content a public link's staged body carried, settled at its commit. */
+void stage_owner_publication(Session& link,
+                             const Session& owner,
+                             const server::activity::host::AuthState& ownerState,
+                             bool hasOwnerState,
+                             bool peerLeave) noexcept {
+    RosterPublication& staged = link.activityRosterStaged;
+    const MissionSeedLease& seed = link.activityPublicOwner.seed;
+    staged.ownerBinding = owner.activity.session;
+    staged.ownerGeneration = owner.activity.bindingGeneration;
+    staged.hasOwnerEstateRevision = hasOwnerState && !peerLeave;
+    staged.ownerEstateRevision = hasOwnerState ? ownerState.estateRevision : 0;
+    staged.ownerDialogueRevision = hasOwnerState ? ownerState.dialogueRevision : 0;
+    staged.ownerSeedRevision = seed.revision;
+    staged.hasOwnerSeedRevision =
+        !peerLeave && mission_seed_publication_pending(seed, link.activity.bindingGeneration);
+    staged.ownerSeedFullSet = !peerLeave && seed.fullSetPublished;
+}
+
+/**
+ * Reads the owner's pending typed body a public link publishes: one whose target lies in a bubble
+ * the owner's world authors public and this link hosts.
+ */
+[[nodiscard]] bool
+owner_pending_scriptable(const Session& link,
+                         const Session& owner,
+                         server::activity::host::PendingScriptableOverride& output) noexcept {
+    return server::activity::host::pending_scriptable_override_for_activity_client(
+               owner.activity.session, owner.activity.bindingGeneration, output)
+           && body_carried_here(link, &owner, output);
+}
+
 } // namespace
 
 /** Copies the decode identities from one complete, already-encoded msg-5 roster snapshot. */
@@ -91,6 +223,23 @@ bool build_roster_decode_map(const message::Roster& roster,
     candidate.valid = true;
     output = candidate;
     return true;
+}
+
+/** Without a second link the client's bubble is its own, so its departed release is owed. */
+bool prepare_departed_purge_locked(
+    const Session& session,
+    std::int32_t heldRegion,
+    server::gameplay::squad_entity_retirement::RetirementPlan& output) noexcept {
+    output = {};
+    return heldRegion >= 0
+           && activity_link_count_locked(session.activity.session)
+                  < state::activity::bubble_authority::kSharedLinkCount
+           && server::gameplay::squad_entity_retirement::prepare_departed_retirement(
+               session.activity.session,
+               session.activity.bindingGeneration,
+               static_cast<std::uint8_t>(
+                   heldRegion >> state::activity::bubble_authority::kSliceSetToBubbleShift),
+               output);
 }
 
 /** Appends one `sensor_auth_update` svc9 notification carrying the destination's roster. */
@@ -123,20 +272,65 @@ bool append_roster_notification(
         server::gameplay::squad_entity_retirement::placed_transition_pending(
             session.activity.session, session.activity.bindingGeneration);
     server::activity::host::AuthState hostState{};
-    const bool hasHostState =
-        server::activity::host::auth_state(session.activity.session, hostState);
+    const bool hasHostState = server::activity::host::auth_state(
+        session.activity.session, session.activity.bindingGeneration, hostState);
+    // A public link also publishes its private link's mission content in public bubbles.
+    const Session* const owner = public_mission_owner_locked(session);
+    server::activity::host::AuthState ownerState{};
+    const bool hasOwnerState =
+        owner != nullptr
+        && server::activity::host::auth_state(
+            owner->activity.session, owner->activity.bindingGeneration, ownerState);
+    // A link's first roster since it joined carries no line said before it: the cursor starts at
+    // the newest pulse, so only the pulses retained after this body are owed to the link.
+    if (hasHostState && session.activityRosterSends == 0) {
+        session.activityDialogueRevision = hostState.dialogueRevision;
+    }
     const bool hostStatePending = hasHostState && hostState.revision != 0
                                   && hostState.revision != session.activityHostStateRevision;
     server::activity::host::PendingScriptableOverride scriptablePending{};
-    const bool hasScriptablePending =
+    bool hasScriptablePending =
         server::activity::host::pending_scriptable_override_for_activity_client(
             session.activity.session, session.activity.bindingGeneration, scriptablePending);
+    // The owner's body is this link's alone: no other link publishes its public bubbles.
+    const bool ownerScriptable = !hasScriptablePending && owner != nullptr
+                                 && owner_pending_scriptable(session, *owner, scriptablePending);
+    hasScriptablePending = hasScriptablePending || ownerScriptable;
+    const Session& scriptableSource = ownerScriptable ? *owner : session;
     const bool singleScriptableLink =
-        !hasScriptablePending || activity_link_count_locked(session.activity.session) == 1;
+        !hasScriptablePending || ownerScriptable
+        || activity_link_count_locked(session.activity.session, session.activity.bindingGeneration)
+               == 1;
+    // A private link leaves a target in a public bubble to the public link that hosts it; the
+    // body waits while no such link exists, since publishing it here registers its key twice.
+    const bool publicScriptable = hasScriptablePending
+                                  && session.activity.role == ActivityClientRole::privateCurrent
+                                  && publishes_on_public(session, scriptablePending.target);
+    if (publicScriptable && !peerLeave
+        && public_publisher_locked(session, scriptablePending.target) == nullptr) {
+        server::activity::host::note_scriptable_attempt(
+            session.activity.session,
+            session.activity.bindingGeneration,
+            scriptablePending,
+            server::activity::host::OutputStatus::waitingForPublisher);
+    }
     // A leave delta retires every group, so it carries no host state and no typed body. Both stay
     // owed and neither is spent on it.
-    const bool ownsPending = hasScriptablePending && singleScriptableLink && !peerLeave;
+    const bool ownsPending =
+        hasScriptablePending && singleScriptableLink && !peerLeave && !publicScriptable;
     const bool ownsHostState = hostStatePending && !peerLeave;
+    // The estate this body carries holds a body another link's push staged, and the client
+    // behind this link applies it itself; only a push lets that client see it. The push that
+    // staged it carried it as the pending body, so that link's cursor moves with its commit. The
+    // term owes the push, not a resend: a body identical to the last delivered one is still
+    // skipped, and the cursors move with the skip.
+    const bool estatePending = hasHostState && !peerLeave
+                               && session.activity.role == ActivityClientRole::privateCurrent
+                               && hostState.estateRevision != session.activityEstateRevision;
+    // The same for the owner's estate on a public link.
+    const bool ownerEstatePending =
+        hasOwnerState && !peerLeave
+        && ownerState.estateRevision != session.activityPublicOwner.estateRevision;
     const bool squadPending =
         ownsPending
         && scriptablePending.kind == server::activity::host::ScriptableOverrideKind::squad;
@@ -144,6 +338,8 @@ bool append_roster_notification(
     const bool lifetimePending =
         ownsPending
         && scriptablePending.kind == server::activity::host::ScriptableOverrideKind::lifetime;
+    // A flag change carries the committed lifetime, so it never stands in for the loading one.
+    const bool lifetimeRequested = lifetimePending && scriptablePending.activityFlag.key == 0;
     // State 4 shows the loading screen and releases once the region is instantiated. The spawn
     // hold is `awaiting_client_sync`, not the lifetime. An explicit lifetime request still wins.
     const bool clientLoading = !client_region_ready(session, refresh);
@@ -165,13 +361,26 @@ bool append_roster_notification(
     std::array<TailAuthOverride, server::activity::host::kPendingScriptableTailCapacity>
         tailOverrides{};
     std::size_t tailCount = 0;
+    // Owner keys are gathered while the body is built, from the typed bodies first.
+    scratch.rosterOwnerKeyCount = 0;
+    if (ownerScriptable && !note_owner_key(scratch, scriptablePending.target.registryKey)) {
+        return false;
+    }
     if (bodyPending) {
         const std::size_t queued = server::activity::host::pending_scriptable_tail(
-            session.activity.session, std::span(tailPending));
+            scriptableSource.activity.session, std::span(tailPending));
         for (std::size_t index = 0; index < queued; ++index) {
             const server::activity::host::PendingScriptableOverride& source = tailPending[index];
             if (source.byteCount == 0 || source.byteCount > source.body.size()) {
                 continue;
+            }
+            // A queued body for the other link's bubbles stages with the head and reaches its
+            // client through that link's projection of the estate.
+            if (!body_carried_here(session, ownerScriptable ? owner : nullptr, source)) {
+                continue;
+            }
+            if (ownerScriptable && !note_owner_key(scratch, source.target.registryKey)) {
+                return false;
             }
             TailAuthOverride& target = tailOverrides[tailCount];
             std::copy(source.body.begin(), source.body.end(), target.value.body.begin());
@@ -206,12 +415,19 @@ bool append_roster_notification(
         authOverride.sdkCompiled = scriptablePending.sdkCompiled;
         authOverride.present = true;
         authOverride.originatingHostRevision = scriptablePending.revision;
-    } else if (hasScriptablePending && !singleScriptableLink && !peerLeave) {
+    } else if (hasScriptablePending && !singleScriptableLink && !peerLeave && !publicScriptable) {
         server::activity::host::note_scriptable_attempt(
             session.activity.session,
             session.activity.bindingGeneration,
             scriptablePending,
             server::activity::host::OutputStatus::ambiguousLinks);
+    }
+    // The committed flags, with a pending flag change applied as this body will commit it.
+    message::ActivityFlags activityFlags =
+        hasHostState ? hostState.activityFlags : message::ActivityFlags{};
+    if (lifetimePending && scriptablePending.activityFlag.key != 0) {
+        static_cast<void>(
+            message::apply_activity_flag(activityFlags, scriptablePending.activityFlag));
     }
     message::Snapshot snapshot{};
     std::array<char, kDestinationCapacity> destination{};
@@ -234,10 +450,11 @@ bool append_roster_notification(
             destination,
             destinationLength,
             epoch,
-            lifetimePending ? scriptablePending.lifetimeState
-            : clientLoading ? server::activity::host::kLoadingLifetimeState
-            : hasHostState  ? hostState.lifetimeState
-                            : server::activity::host::kDefaultLifetimeState,
+            lifetimeRequested ? scriptablePending.lifetimeState
+            : clientLoading   ? server::activity::host::kLoadingLifetimeState
+            : hasHostState    ? hostState.lifetimeState
+                              : server::activity::host::kDefaultLifetimeState,
+            activityFlags,
             bodyPending ? &authOverride : nullptr,
             scriptablePending.target.rosterGroupIndex,
             scriptablePending.target.rosterSlotOffset,
@@ -253,18 +470,14 @@ bool append_roster_notification(
     const std::string_view name(destination.data(), destinationLength);
     if (outcome != RosterOutcome::published) {
         report_roster_push(session, snapshot, name, 0, kNoGrant, outcome, 0, 0);
-        if (ownsHostState) {
-            server::activity::host::note_auth_attempt(session.activity.session,
-                                                      session.activity.bindingGeneration,
-                                                      hostState.revision,
-                                                      hostState.lifetimeState,
-                                                      host_output_status(outcome));
-        }
-        if (ownsPending) {
-            server::activity::host::note_scriptable_attempt(session.activity.session,
-                                                            session.activity.bindingGeneration,
-                                                            scriptablePending,
-                                                            host_output_status(outcome));
+        if (!peerLeave) {
+            refuse_roster_outputs(session,
+                                  hostState,
+                                  hasHostState,
+                                  scriptablePending,
+                                  scriptableSource,
+                                  ownsPending,
+                                  host_output_status(outcome));
         }
         return false;
     }
@@ -273,47 +486,101 @@ bool append_roster_notification(
     // then deactivates each row while its owner is still valid and unregisters it cleanly.
     std::size_t retiredGroups = 0;
     if (peerLeave) {
-        for (std::size_t index = 0; index < snapshot.roster.groupCount; ++index) {
-            snapshot.roster.groups[index].retired = true;
-        }
+        retire_member_roster(snapshot);
         retiredGroups = snapshot.roster.groupCount;
-        snapshot.authOverrides = {};
-        snapshot.senseOverrides = {};
     }
     // The grant is picked here and committed only once the frame reaches the caller, so a
     // discarded body leaves the bubble ungranted and the next push retries it.
     state::activity::bubble_authority::Grant grant{};
-    // Authority is granted for the bubble the client is heading to, so it is in place before the
-    // slice-set switch, and for the one it is in otherwise. The wire bubble is unsigned, then
-    // checked as signed; an out-of-range value becomes negative and fails.
-    const std::int32_t pendingRegion =
-        state::activity::membership::reported_region(session.activity.session.sessionId);
     const bool enteringBubble = session.activityRosterRegionBubble >= 0
                                 && session.activityRosterRegionBubble != initialRegionBubble;
-    const std::int32_t grantRegion =
-        enteringBubble
-            ? static_cast<std::int32_t>(snapshot.region)
-            : (pendingRegion >= 0 ? pendingRegion : static_cast<std::int32_t>(snapshot.region));
-    if (!peerLeave && !placedRetirementPending
-        && state::activity::bubble_authority::select_grant(
-            session.activity.session.sessionId,
-            grantRegion,
-            grant,
-            enteringBubble || client_region_ready(session, refresh))) {
+    // The held region comes from the report being answered, because a switch report's body
+    // publishes the region behind the player. The wire bubble is unsigned, then checked as signed;
+    // an out-of-range value becomes negative and fails.
+    const bool sharedBubbles = activity_link_count_locked(session.activity.session)
+                               >= state::activity::bubble_authority::kSharedLinkCount;
+    const std::int32_t pendingRegion =
+        state::activity::membership::reported_region(session.activity.session.sessionId);
+    const bool regionReady = client_region_ready(session, refresh);
+    const std::int32_t heldRegion =
+        state::activity::membership::instantiated_region(client_placement(session, refresh));
+    const GrantRequest grantRequest =
+        grant_request({.sharedBubbles = sharedBubbles,
+                       .regionReady = regionReady,
+                       .heldRegion = heldRegion,
+                       .enteringBubble = enteringBubble,
+                       .bodyRegion = static_cast<std::int32_t>(snapshot.region),
+                       .pendingRegion = pendingRegion});
+    // The client has loaded the state this body publishes.
+    const bool resident = regionReady && heldRegion == static_cast<std::int32_t>(snapshot.region);
+    const auto bodyBubble = static_cast<std::uint8_t>(
+        snapshot.region >> state::activity::bubble_authority::kSliceSetToBubbleShift);
+    // A bubble released for a state selection stays released until the client has loaded the
+    // selected state, so the load pass cannot create placements the seed pass would repeat.
+    BubbleHandoff& handoff = session.activityMissionSeed.bubbleHandoff;
+    const std::uint64_t generation = session.activity.bindingGeneration;
+    if (handoff.active(generation)
+        && ((handoff.stage == BubbleHandoff::Stage::acknowledged && resident
+             && static_cast<std::uint32_t>(heldRegion) == handoff.destination)
+            || (regionReady && handoff.source_left(heldRegion)))) {
+        handoff = {};
+    }
+    const bool handoffActive = handoff.active(generation);
+    // Links that share a session also ask who released the bubble; a sole link keeps its rule.
+    const std::uint64_t sessionId = session.activity.session.sessionId;
+    // Read before the grant commits, which clears the bubble's releaser.
+    std::uint64_t releaser = 0;
+    HandoverSquadSense handedSquads{};
+    state::activity::bubble_authority::EntitySlotMask released{};
+    if (!peerLeave && handoffActive && handoff.stage == BubbleHandoff::Stage::requested
+        && !placedRetirementPending && resident && handoff.source == snapshot.region) {
+        grant = {handoff.bubble(), handoff.token};
+        snapshot.hasGrant = true;
+        snapshot.grant = {.bubble = grant.bubble, .token = grant.token, .release = true};
+    } else if (!peerLeave && !placedRetirementPending
+               && (sharedBubbles
+                       ? state::activity::bubble_authority::select_shared_grant(
+                             sessionId,
+                             session.activity.bindingGeneration,
+                             grantRequest.region,
+                             pendingRegion,
+                             enteringBubble,
+                             grant)
+                       : state::activity::bubble_authority::select_grant(
+                             sessionId, grantRequest.region, grant, grantRequest.renewReleased))
+               // Only the released bubble waits for the selected state; others keep their grants.
+               && !(handoffActive && grant.bubble == handoff.bubble())
+               // A sole client renewing a bubble it stays in reclaims what it released, so that
+               // renewal waits for the loaded state. Entering a bubble keeps the retirement rule.
+               && (sharedBubbles || enteringBubble
+                   || session.activity.role != ActivityClientRole::privateCurrent
+                   || !state::activity::bubble_authority::snapshot_released_entities(
+                       sessionId, grant.bubble, released)
+                   || (resident && grant.bubble == bodyBubble))) {
         snapshot.hasGrant = true;
         snapshot.grant.bubble = grant.bubble;
         snapshot.grant.token = grant.token;
+        // A released bubble, abdicated or left, resumes from its newest squad Sense: the previous
+        // holder's, or this link's own when it walks back into an encounter it cleared.
+        state::activity::bubble_authority::GrantHolders releasers{};
+        state::activity::bubble_authority::grant_releasers(sessionId, releasers);
+        releaser = grant.bubble < releasers.size() ? releasers[grant.bubble] : 0;
+        if (releaser != 0) {
+            append_handover_squad_sense(
+                session, scratch, snapshot, grant.bubble, releaser, handedSquads);
+        }
     }
 
     const std::size_t initialWritten = written;
     auto initialNonce = nonce;
     server::gameplay::squad_entity_retirement::RetirementPlan entityRetirement{};
+    std::uint64_t retirementSequence{};
+    const bool epochCurrent =
+        state::activity::replication_sequence(session.activity.session, retirementSequence)
+        && retirementSequence == session.activity.replicationSequence
+        && retirementSequence != (std::numeric_limits<std::uint64_t>::max)();
     const auto retirementPriorEpoch = session.activity.replicationEpoch;
-    const auto& epochRequest = session.activityReplicationEpoch;
-    const auto retirementBaseEpoch =
-        epochRequest.staged && epochRequest.bindingGeneration == session.activity.bindingGeneration
-            ? epochRequest.generation
-            : retirementPriorEpoch;
+    const auto retirementBaseEpoch = retirementPriorEpoch;
     const auto retirementEpoch = static_cast<std::uint8_t>(retirementBaseEpoch + 1U);
     std::size_t messageSize = 0;
     RosterDecodeMap decodeMap{};
@@ -321,28 +588,92 @@ bool append_roster_notification(
     // During the region-arrival window the pending revision's content is deliberately not in
     // this body, so the pending revision neither forces a send nor commits as published.
     const bool missionSeedPending =
-        stagedMissionSeed.configured
-        && stagedMissionSeed.bindingGeneration == session.activity.bindingGeneration
-        && stagedMissionSeed.revision != stagedMissionSeed.publishedRevision
-        && !stagedMissionSeed.regionArrivalPending;
-    bool encoded = message::encode_sensor_auth_update(snapshot, scratch.responseBody, messageSize);
-    const bool hasRetirement =
-        encoded && allowEntityRetirement
-        && (placedRetirementPending || (snapshot.hasGrant && enteringBubble))
-        && server::gameplay::squad_entity_retirement::prepare_retirement(
-            session.activity.session,
-            session.activity.bindingGeneration,
-            static_cast<std::uint8_t>(snapshot.region
-                                      >> state::activity::bubble_authority::kSliceSetToBubbleShift),
-            entityRetirement);
+        mission_seed_publication_pending(stagedMissionSeed, session.activity.bindingGeneration)
+        || mission_seed_publication_pending(session.activityPublicOwner.seed,
+                                            session.activity.bindingGeneration);
+    state::activity::entity_slots::PendingMutation entitySlotAllocation{};
+    const bool allocationOwed = mission_entity_allocation_owed(session, squadPending);
+    // Client reports commit their own State revision after this builder. Publish the dependent
+    // allocation and roster together on the next host push, against committed client state.
+    if (allocationOwed && solicited) {
+        session.activityRosterGroupLeases = initialLeases;
+        session.activityRosterSends = initialRosterSends;
+        session.activityRosterState = initialRosterState;
+        session.activityRosterRegionEpoch = initialRegionEpoch;
+        session.activityRosterRegionBubble = initialRegionBubble;
+        SecureZeroMemory(&initialNonce, sizeof initialNonce);
+        return false;
+    }
+    // Ticks since this public session's join result; a private session's clock never starts, so
+    // its value stays zero, the only value the heartbeat-carrying private link has accepted.
+    bool encoded =
+        server::activity::activity_clock_wire_ticks(session.activity.session.sessionId,
+                                                    session.activity.session.createdRevision,
+                                                    GetTickCount64(),
+                                                    false,
+                                                    snapshot.activityTime)
+        && message::encode_sensor_auth_update(snapshot, scratch.responseBody, messageSize);
+
+    // Only a body that cannot be built is refused. A full frame or a held purge is tried again.
+    bool bodyRefused = !encoded;
+    encoded =
+        encoded
+        && (!allocationOwed || prepare_mission_entity_allocation(session, entitySlotAllocation));
+    // A renewal retires what this link released in the bubble it renews. That is the granted
+    // bubble, which a switch report's body region does not name once links share a session.
+    const auto retirementBubble =
+        snapshot.hasGrant
+            ? grant.bubble
+            : static_cast<std::uint8_t>(
+                  snapshot.region >> state::activity::bubble_authority::kSliceSetToBubbleShift);
+    // Only a client entering the bubble it renews retires there. A switch report's body renews the
+    // bubble behind the player, whose release is a departed one.
+    const bool entersRenewedBubble = snapshot.hasGrant && !snapshot.grant.release && enteringBubble
+                                     && grant.bubble == session.activityRosterRegionBubble;
+    bool hasRetirement = encoded && (placedRetirementPending || entersRenewedBubble)
+                         && server::gameplay::squad_entity_retirement::prepare_retirement(
+                             session.activity.session,
+                             session.activity.bindingGeneration,
+                             retirementBubble,
+                             entityRetirement);
+    const bool retirementCarried = allowEntityRetirement && epochCurrent;
+    // A retirement-bearing roster waits until the keepalive can advance the shared epoch first.
+    if (hasRetirement && !retirementCarried) {
+        encoded = false;
+    }
     if (placedRetirementPending && allowEntityRetirement && !hasRetirement && !solicited) {
         encoded = false;
     }
-    // An unsolicited body identical to the last delivered one is skipped. A solicited one never
+    // A sole client's release in a bubble it has left rides the first body that can carry its
+    // purge, whatever that body grants. A body that cannot carry it leaves it owed.
+    if (encoded && !hasRetirement && !placedRetirementPending && retirementCarried) {
+        hasRetirement = prepare_departed_purge_locked(session, heldRegion, entityRetirement);
+    }
+    // A private link granted a bubble another link released adopts what that link simulated
+    // there, which would otherwise stay frozen as replicas nobody runs. A sole link takes back
+    // what it released itself once it has loaded the state it renews the bubble in.
+    HandoverClaim handoverClaim{};
+    if (encoded && snapshot.hasGrant && !snapshot.grant.release
+        && session.activity.role == ActivityClientRole::privateCurrent
+        && state::activity::bubble_authority::snapshot_released_entities(
+            sessionId, grant.bubble, released)) {
+        handoverClaim =
+            handover_claim({.sharedBubbles = sharedBubbles,
+                            .granted = true,
+                            .bubble = grant.bubble,
+                            .recipient = session.activity.bindingGeneration,
+                            .releasedBy = releaser,
+                            .resident = resident && !enteringBubble && grant.bubble == bodyBubble,
+                            .released = &released,
+                            .purged = hasRetirement ? &entityRetirement.entities : nullptr,
+                            .heldEpoch = session.activity.replicationEpoch});
+    }
+    // Unchanged content is skipped even when its clock advances. A solicited body never
     // is. The repeat check knows only this host's own history, and a slice-set teardown clears
     // the client's mirror without telling us, which is exactly when it asks again.
     const bool suppressible = encoded && !solicited && !snapshot.hasGrant && !ownsHostState
-                              && !ownsPending && !missionSeedPending && !placedRetirementPending;
+                              && !ownsPending && !missionSeedPending && !placedRetirementPending
+                              && !hasRetirement;
     // Which terms held is in the log line, because a repeat that one of them forced reaches the
     // client as a fresh apply.
     const std::uint8_t forced = static_cast<std::uint8_t>(
@@ -367,11 +698,20 @@ bool append_roster_notification(
         session.activityRosterState = initialRosterState;
         session.activityRosterRegionEpoch = initialRegionEpoch;
         session.activityRosterRegionBubble = initialRegionBubble;
+        if (estatePending) {
+            // The client holds this exact body already, so it has what the estate owed it.
+            session.activityEstateRevision = hostState.estateRevision;
+            session.activityDialogueRevision = hostState.dialogueRevision;
+        }
+        if (ownerEstatePending) {
+            session.activityPublicOwner.estateRevision = ownerState.estateRevision;
+            session.activityPublicOwner.dialogueRevision = ownerState.dialogueRevision;
+        }
         report_roster_push(
             session, snapshot, name, 0, kNoGrant, RosterOutcome::unchanged, bodyHash, forced);
         return false;
     }
-    if (hasRetirement) {
+    if (encoded && hasRetirement) {
         namespace control = middleware::bap::activity_message::host_control;
         const control::PurgeAuthorityBody retirement{
             .slots = entityRetirement.entities, .epoch = retirementEpoch, .reason = 0};
@@ -390,6 +730,25 @@ bool append_roster_notification(
             middleware::secure_channel::advance_nonce(nonce);
         }
     }
+    if (encoded && entitySlotAllocation.prepared) {
+        namespace slotWire = middleware::bap::activity_message::entity_slots;
+        // Keep the encoded roster intact: both native notifications share the same ordered batch.
+        std::array<std::byte, slotWire::kEncodedSize> allocationBytes{};
+        std::size_t allocationSize{};
+        encoded = slotWire::encode_entity_slots(
+                      entitySlotAllocation.mask, allocationBytes, allocationSize)
+                  && append_notification_frame(scratch,
+                                               session.activity.session.sessionId,
+                                               slotWire::kNotificationMessageType,
+                                               std::span(allocationBytes).first(allocationSize),
+                                               key,
+                                               nonce,
+                                               response,
+                                               written);
+        if (encoded) {
+            middleware::secure_channel::advance_nonce(nonce);
+        }
+    }
     encoded = encoded
               && append_notification_frame(scratch,
                                            session.activity.session.sessionId,
@@ -399,13 +758,37 @@ bool append_roster_notification(
                                            nonce,
                                            response,
                                            written);
+    // The claim follows the grant it belongs to; the nonce advance below covers the last frame.
+    if (encoded && handoverClaim.pending) {
+        namespace control = middleware::bap::activity_message::host_control;
+        middleware::secure_channel::advance_nonce(nonce);
+        const control::ClaimAuthorityBody claim{.slots = handoverClaim.slots,
+                                                .epoch = handoverClaim.epoch,
+                                                .reason = kClaimAuthorityReason};
+        std::array<std::byte, control::kClaimAuthorityByteCount> claimBytes{};
+        std::size_t claimSize{};
+        encoded = control::encode_claim_authority(claim, claimBytes, claimSize)
+                  && append_notification_frame(scratch,
+                                               session.activity.session.sessionId,
+                                               control::kClaimAuthorityMessageType,
+                                               std::span(claimBytes).first(claimSize),
+                                               key,
+                                               nonce,
+                                               response,
+                                               written);
+    }
     // The frame contains a complete roster, not a delta against this host map. Capture the exact
     // group order only after both encoders accept it. A malformed identity map refuses the whole
     // attempt, and the rollback below removes the staged bytes and counters.
+    const bool framed = encoded;
     encoded =
         encoded
         && build_roster_decode_map(snapshot.roster, session.activity.bindingGeneration, decodeMap);
+    if (encoded && owner != nullptr) {
+        mark_owner_entries(scratch, *owner, decodeMap);
+    }
     encoded = encoded && stage_roster_device_publications(session, scratch, snapshot);
+    bodyRefused = bodyRefused || (framed && !encoded);
     if (encoded) {
         middleware::secure_channel::advance_nonce(nonce);
         // The deferred answer is discharged by the body that carries it.
@@ -414,10 +797,14 @@ bool append_roster_notification(
         // discarded, so they are held here and settled by `commit_staged_roster` or
         // `discard_staged_roster`.
         session.activityRosterStaged.grant = grant;
+        session.activityRosterStaged.entitySlotAllocation = entitySlotAllocation;
         session.activityRosterStaged.entityRetirement = entityRetirement;
+        session.activityRosterStaged.retirementSequence = retirementSequence;
         session.activityRosterStaged.retirementPriorEpoch = retirementPriorEpoch;
         session.activityRosterStaged.retirementBaseEpoch = retirementBaseEpoch;
         session.activityRosterStaged.retirementEpoch = retirementEpoch;
+        session.activityRosterStaged.handoverClaim = handoverClaim;
+        session.activityRosterStaged.handedSquads = handedSquads;
         session.activityRosterStaged.decodeMap = decodeMap;
         session.activityRosterStaged.bindingGeneration = session.activity.bindingGeneration;
         session.activityRosterStaged.priorLeases = initialLeases;
@@ -435,17 +822,26 @@ bool append_roster_notification(
         session.activityRosterStaged.missionSeedRevision = missionSeed.revision;
         session.activityRosterStaged.scriptableOverride = scriptablePending;
         session.activityRosterStaged.hasGrant = snapshot.hasGrant;
+        session.activityRosterStaged.releasesBubble = snapshot.hasGrant && snapshot.grant.release;
         session.activityRosterStaged.hasHostState = ownsHostState;
+        session.activityRosterStaged.estateRevision = hasHostState ? hostState.estateRevision : 0;
+        session.activityRosterStaged.dialogueRevision =
+            hasHostState ? hostState.dialogueRevision : 0;
+        session.activityRosterStaged.hasEstateRevision = hasHostState && !peerLeave;
         session.activityRosterStaged.peerLeave = peerLeave;
         // A retired body publishes no seed content, so its revision stays owed.
         session.activityRosterStaged.hasMissionSeedRevision =
-            !peerLeave && missionSeed.configured
-            && missionSeed.bindingGeneration == session.activity.bindingGeneration
-            && missionSeed.revision != missionSeed.publishedRevision
-            && !missionSeed.regionArrivalPending;
+            !peerLeave
+            && mission_seed_publication_pending(missionSeed, session.activity.bindingGeneration);
+        session.activityRosterStaged.missionSeedFullSet =
+            !peerLeave && missionSeed.fullSetPublished;
         session.activityRosterStaged.hasScriptableOverride = ownsPending;
         session.activityRosterStaged.stateLocalRegion = scriptablePending.target.stateLocalRegion;
         session.activityRosterStaged.activatesSquadOverride = squadPending;
+        if (owner != nullptr) {
+            stage_owner_publication(session, *owner, ownerState, hasOwnerState, peerLeave);
+            session.activityRosterStaged.ownerScriptable = ownerScriptable && ownsPending;
+        }
         if (squadPending && scriptablePending.target.stateLocalRoster
             && snapshot.roster.groupCount != 0) {
             for (std::size_t index = 0; index < snapshot.roster.groupCount; ++index) {
@@ -484,20 +880,14 @@ bool append_roster_notification(
                        forced);
     SecureZeroMemory(scratch.responseBody.data(), messageSize);
     if (!encoded) {
-        if (ownsHostState) {
-            server::activity::host::note_auth_attempt(
-                session.activity.session,
-                session.activity.bindingGeneration,
-                hostState.revision,
-                hostState.lifetimeState,
-                server::activity::host::OutputStatus::frameRefused);
-        }
-        if (ownsPending) {
-            server::activity::host::note_scriptable_attempt(
-                session.activity.session,
-                session.activity.bindingGeneration,
-                scriptablePending,
-                server::activity::host::OutputStatus::frameRefused);
+        if (bodyRefused && !peerLeave) {
+            refuse_roster_outputs(session,
+                                  hostState,
+                                  hasHostState,
+                                  scriptablePending,
+                                  scriptableSource,
+                                  ownsPending,
+                                  server::activity::host::OutputStatus::frameRefused);
         }
         if (written > initialWritten) {
             SecureZeroMemory(response.data() + initialWritten, written - initialWritten);
@@ -514,32 +904,66 @@ bool append_roster_notification(
     return encoded;
 }
 
+namespace {
+
+/** A claim names the epoch its client held when it was built, so a later step makes it stale. */
+[[nodiscard]] bool staged_claim_current(const Session& session) noexcept {
+    const auto& staged = session.activityRosterStaged;
+    return !staged.staged || !staged.handoverClaim.pending
+           || (staged.bindingGeneration == session.activity.bindingGeneration
+               && staged.handoverClaim.heldEpoch == session.activity.replicationEpoch);
+}
+
+/** A staged release is current while its handoff still waits for that exact release. */
+[[nodiscard]] bool staged_release_current(const Session& session) noexcept {
+    const auto& staged = session.activityRosterStaged;
+    const auto& handoff = session.activityMissionSeed.bubbleHandoff;
+    return !staged.staged || !staged.releasesBubble
+           || (staged.bindingGeneration == session.activity.bindingGeneration
+               && handoff.active(staged.bindingGeneration)
+               && handoff.stage == BubbleHandoff::Stage::requested
+               && handoff.bubble() == staged.grant.bubble && handoff.token == staged.grant.token);
+}
+
+} // namespace
+
 bool validate_staged_roster(const Session& session) noexcept {
     const auto& staged = session.activityRosterStaged;
-    return !staged.staged || !staged.entityRetirement.pending
-           || (staged.bindingGeneration == session.activity.bindingGeneration
-               && staged.retirementPriorEpoch == session.activity.replicationEpoch
-               && server::gameplay::squad_entity_retirement::validate_retirement(
-                   session.activity.session,
-                   session.activity.bindingGeneration,
-                   staged.entityRetirement));
+    return staged_claim_current(session) && staged_release_current(session)
+           && (!staged.staged || !staged.entityRetirement.pending
+               || (staged.bindingGeneration == session.activity.bindingGeneration
+                   && staged.retirementPriorEpoch == session.activity.replicationEpoch
+                   && server::gameplay::squad_entity_retirement::validate_retirement(
+                       session.activity.session,
+                       session.activity.bindingGeneration,
+                       staged.entityRetirement)));
 }
 
 /** Retained identities cannot change between final validation and the caller copy. */
 bool begin_staged_roster_publication(
     const Session& session, server::gameplay::entity_identities::PublicationLease& lease) noexcept {
     const auto& staged = session.activityRosterStaged;
-    return !staged.staged || !staged.entityRetirement.pending
-           || (staged.bindingGeneration == session.activity.bindingGeneration
-               && staged.retirementPriorEpoch == session.activity.replicationEpoch
-               && server::gameplay::squad_entity_retirement::begin_retirement_publication(
-                   session.activity.session,
-                   session.activity.bindingGeneration,
-                   staged.entityRetirement,
-                   lease));
+    return staged_claim_current(session) && staged_release_current(session)
+           && (!staged.staged || !staged.entityRetirement.pending
+               || (staged.bindingGeneration == session.activity.bindingGeneration
+                   && staged.retirementPriorEpoch == session.activity.replicationEpoch
+                   && server::gameplay::squad_entity_retirement::begin_retirement_publication(
+                       session.activity.session,
+                       session.activity.bindingGeneration,
+                       staged.entityRetirement,
+                       lease)));
 }
 
 namespace {
+
+/** @return True while the public link still stands beside the owner generation it published for. */
+[[nodiscard]] bool owner_still_current(const Session& link,
+                                       const RosterPublication& published) noexcept {
+    const Session* const owner = public_mission_owner_locked(link);
+    return owner != nullptr
+           && state::activity::same_binding(owner->activity.session, published.ownerBinding)
+           && owner->activity.bindingGeneration == published.ownerGeneration;
+}
 
 /** Tells the mission surface that the arrival answer reached the client, which spawns on it. */
 void note_client_entered(const Session& session) noexcept {
@@ -567,6 +991,58 @@ void note_client_entered(const Session& session) noexcept {
     }
 }
 
+/**
+ * @return True once the bubble the client's mission selection moves it into is valid on the link
+ * that hosts it: the private link itself, or else the public link the same client holds beside it,
+ * once its roster has answered the client's arrival and, where its own world also hosts the
+ * bubble, carried the selection.
+ */
+[[nodiscard]] bool destination_bubble_valid(const Session& privateLink) noexcept {
+    const MissionSeedLease& lease = privateLink.activityMissionSeed;
+    if (!lease.configured || lease.bindingGeneration != privateLink.activity.bindingGeneration
+        || mission_seed_plan_hosted(privateLink, lease.plan)) {
+        return true;
+    }
+    // The public link carries the selection only where its own world also hosts the bubble;
+    // elsewhere its answer alone makes the bubble valid.
+    for (const Session& link : sessions()) {
+        if (mission_seed_public_link(link, privateLink) && !link.activityRosterAwaitClientSync
+            && (!mission_seed_plan_hosted(link, lease.plan)
+                || mission_seed_region_published(link, lease.plan.effectiveRegion))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Raises a host teleport's spawn once the private link answered the arrival and the bubble is
+ * valid on its host link. Either link's roster may come last, so both call this.
+ */
+void raise_teleport_spawn_when_valid(const Session& committed) noexcept {
+    Session* privateLink = nullptr;
+    for (Session& recipient : sessions()) {
+        if (recipient.activity.role != ActivityClientRole::privateCurrent) {
+            continue;
+        }
+        if (&recipient == &committed || mission_seed_public_link(committed, recipient)) {
+            privateLink = &recipient;
+            break;
+        }
+    }
+    // The arrival and the in-flight read are cheap; the bubble check walks every link.
+    if (privateLink == nullptr || privateLink->activityRosterAwaitClientSync
+        || !state::activity::membership::host_teleport_in_flight(
+            privateLink->activity.session.sessionId)
+        || !destination_bubble_valid(*privateLink)) {
+        return;
+    }
+    if (state::activity::membership::raise_host_teleport_spawn(
+            privateLink->activity.session.sessionId)) {
+        privateLink->activityTeleportSpawnOwed = true;
+    }
+}
+
 } // namespace
 
 /** Settles a staged roster body that reached the caller. */
@@ -590,24 +1066,13 @@ void commit_staged_roster(Session& session) noexcept {
         if (answeredArrival) {
             note_client_entered(session);
         }
+        raise_teleport_spawn_when_valid(session);
     }
     if (session.activityRosterStaged.entityRetirement.pending) {
         server::gameplay::squad_entity_retirement::commit_retirement(
             session.activityRosterStaged.entityRetirement);
         const auto& staged = session.activityRosterStaged;
-        session.activity.replicationEpoch = staged.retirementEpoch;
-        if (staged.retirementBaseEpoch != staged.retirementPriorEpoch) {
-            static_cast<void>(
-                server::gameplay::peer::commit_replication_epoch(session.activity.session,
-                                                                 session.activity.bindingGeneration,
-                                                                 staged.retirementPriorEpoch,
-                                                                 staged.retirementBaseEpoch));
-        }
-        static_cast<void>(
-            server::gameplay::peer::commit_replication_epoch(session.activity.session,
-                                                             session.activity.bindingGeneration,
-                                                             staged.retirementBaseEpoch,
-                                                             staged.retirementEpoch));
+        commit_replication_steps(session, staged.retirementSequence + 1);
         state::activity::bubble_authority::record_purge(session.activity.session.sessionId,
                                                         staged.entityRetirement.entities);
         auto& request = session.activityReplicationEpoch;
@@ -618,9 +1083,37 @@ void commit_staged_roster(Session& session) noexcept {
             request.staged = false;
         }
     }
-    if (session.activityRosterStaged.hasGrant) {
-        state::activity::bubble_authority::record_grant(session.activity.session.sessionId,
-                                                        session.activityRosterStaged.grant);
+    if (const auto& claim = session.activityRosterStaged.handoverClaim; claim.pending) {
+        // Delivered entities are no longer released, and the previous holder's captured trees
+        // for them are this link's live entities now, so its renewal must not purge them.
+        state::activity::bubble_authority::record_claim(
+            session.activity.session.sessionId, claim.bubble, claim.slots);
+        server::gameplay::squad_entity_retirement::returned_slots(
+            session.activity.session, claim.releasedBy, claim.slots);
+    }
+    if (const auto& handed = session.activityRosterStaged.handedSquads; handed.count != 0) {
+        // The recipient's next delta is relative to the state it was just handed.
+        static_cast<void>(server::activity::host::seed_handover_squad_sense(
+            session.activity.session,
+            session.activity.bindingGeneration,
+            handed.releaser,
+            handed.bubble,
+            std::span(handed.keys).first(handed.count)));
+    }
+    if (const auto& staged = session.activityRosterStaged; staged.releasesBubble) {
+        // The client keeps the bubble until its message 33 abdicates it.
+        if (session.activityMissionSeed.bubbleHandoff.publish(
+                staged.bindingGeneration, staged.grant.bubble, staged.grant.token)) {
+            core::log::writef(core::log::Channel::server,
+                              core::log::Level::info,
+                              "ev=activity stage=bubble_handoff result=release_published "
+                              "bubble=%u token=%u",
+                              static_cast<unsigned>(staged.grant.bubble),
+                              static_cast<unsigned>(staged.grant.token));
+        }
+    } else if (staged.hasGrant) {
+        state::activity::bubble_authority::record_grant(
+            session.activity.session.sessionId, session.activity.bindingGeneration, staged.grant);
     }
     if (session.activityRosterStaged.hasHostState) {
         session.activityHostStateRevision = session.activityRosterStaged.hostStateRevision;
@@ -630,29 +1123,59 @@ void commit_staged_roster(Session& session) noexcept {
             session.activityRosterStaged.hostStateRevision,
             session.activityRosterStaged.hostLifetimeState);
     }
-    if (session.activityRosterStaged.hasMissionSeedRevision) {
-        MissionSeedLease& missionSeed = session.activityMissionSeed;
-        if (missionSeed.configured
-            && missionSeed.bindingGeneration == session.activity.bindingGeneration
-            && missionSeed.revision == session.activityRosterStaged.missionSeedRevision) {
-            missionSeed.publishedRevision = missionSeed.revision;
-        }
-    }
-    bool scriptableCommitReady = session.activityRosterStaged.hasScriptableOverride;
-    if (scriptableCommitReady && session.activityRosterStaged.activatesSquadOverride) {
+    commit_mission_seed_publication(session, session.activityRosterStaged);
+    commit_owner_seed_publication(session, session.activityRosterStaged);
+    const RosterPublication& published = session.activityRosterStaged;
+    // An owner body is settled under the owner's identity, and only while that owner is the one
+    // it was built for; another generation leaves it pending for its own link to publish.
+    const bool ownerCurrent = !published.ownerScriptable || owner_still_current(session, published);
+    const state::activity::SessionBinding& scriptableBinding =
+        published.ownerScriptable ? published.ownerBinding : session.activity.session;
+    const std::uint64_t scriptableGeneration =
+        published.ownerScriptable ? published.ownerGeneration : session.activity.bindingGeneration;
+    bool scriptableCommitReady = published.hasScriptableOverride && ownerCurrent;
+    if (scriptableCommitReady && published.activatesSquadOverride) {
         scriptableCommitReady = activate_staged_squad_override(session);
     }
     if (scriptableCommitReady) {
         server::activity::host::note_scriptable_transport_staged(
+            scriptableBinding,
+            scriptableGeneration,
+            published.scriptableOverride,
             session.activity.session,
-            session.activity.bindingGeneration,
-            session.activityRosterStaged.scriptableOverride);
-    } else if (session.activityRosterStaged.hasScriptableOverride) {
+            session.activity.bindingGeneration);
+    } else if (published.hasScriptableOverride && ownerCurrent) {
         server::activity::host::note_scriptable_attempt(
-            session.activity.session,
-            session.activity.bindingGeneration,
-            session.activityRosterStaged.scriptableOverride,
+            scriptableBinding,
+            scriptableGeneration,
+            published.scriptableOverride,
             server::activity::host::OutputStatus::noOverrideTarget);
+    }
+    if (published.hasOwnerEstateRevision
+        && state::activity::same_binding(session.activityPublicOwner.binding,
+                                         published.ownerBinding)) {
+        // As below: a pending owner body this frame carried joined the owner's estate.
+        server::activity::host::AuthState ownerState{};
+        const bool staged = scriptableCommitReady && published.ownerScriptable
+                            && server::activity::host::auth_state(
+                                published.ownerBinding, published.ownerGeneration, ownerState);
+        session.activityPublicOwner.estateRevision =
+            staged ? ownerState.estateRevision : published.ownerEstateRevision;
+        session.activityPublicOwner.dialogueRevision =
+            staged ? ownerState.dialogueRevision : published.ownerDialogueRevision;
+    }
+    if (session.activityRosterStaged.hasEstateRevision) {
+        // The body carried the estate as read when it was built. A pending body it also carried
+        // joined the estate just above, delivered by this same body, so the cursors take that.
+        server::activity::host::AuthState hostState{};
+        const bool staged =
+            scriptableCommitReady && !published.ownerScriptable
+            && server::activity::host::auth_state(
+                session.activity.session, session.activity.bindingGeneration, hostState);
+        session.activityEstateRevision =
+            staged ? hostState.estateRevision : session.activityRosterStaged.estateRevision;
+        session.activityDialogueRevision =
+            staged ? hostState.dialogueRevision : session.activityRosterStaged.dialogueRevision;
     }
     commit_roster_device_publications(session);
     if (session.activityRosterStaged.peerLeave) {
@@ -666,23 +1189,8 @@ void discard_staged_roster(Session& session) noexcept {
     if (!session.activityRosterStaged.staged) {
         return;
     }
-    if (session.activityRosterStaged.hasHostState) {
-        server::activity::host::note_auth_attempt(
-            session.activity.session,
-            session.activity.bindingGeneration,
-            session.activityRosterStaged.hostStateRevision,
-            session.activityRosterStaged.hostLifetimeState,
-            server::activity::host::OutputStatus::frameRefused);
-    }
-    if (session.activityRosterStaged.hasScriptableOverride) {
-        server::activity::host::note_scriptable_attempt(
-            session.activity.session,
-            session.activity.bindingGeneration,
-            session.activityRosterStaged.scriptableOverride,
-            server::activity::host::OutputStatus::frameRefused);
-    }
-    // The client never saw this body, so its state byte must not be spent. The next push has to
-    // move the byte again or the client does not rebuild its roster objects.
+    // An unsent body refused nothing, so its outputs stay pending. The client never saw it, so its
+    // state byte must not be spent either, or the client does not rebuild its roster objects.
     discard_roster_body_record(session);
     rollback_staged_roster_state(session);
 }

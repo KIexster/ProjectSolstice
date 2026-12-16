@@ -91,6 +91,7 @@ scene_population_sources(RuntimeInstance& instance,
         }
         auto& population = output[index];
         population.attemptGeneration = intent.attemptGeneration;
+        population.sourceGeneration = source.expectedActivityClientGeneration;
         population.inputSequenceAtStage = staged.missionInputSequenceAtStage;
         population.clientMessageSequenceAtStage = staged.clientMessageSequenceAtStage;
         population.squadRow = intent.burstRows[index];
@@ -130,6 +131,7 @@ scene_population_sources(RuntimeInstance& instance,
             return false;
         }
         population.attemptGeneration = intent.attemptGeneration;
+        population.sourceGeneration = staged.expectedActivityClientGeneration;
         population.inputSequenceAtStage = staged.missionInputSequenceAtStage;
         population.clientMessageSequenceAtStage = staged.clientMessageSequenceAtStage;
         population.squadRow = intent.firstRow;
@@ -161,6 +163,26 @@ scene_population_sources(RuntimeInstance& instance,
         device.sequence = staged.sequence;
         device.value = staged.channelValue;
         deviceJoin = &device;
+    }
+    // A request whose report echoes a Host-owned counter is kept under the counter it staged.
+    const bool hopOn = intent.kind == lua_vm::IntentKind::setHopOn;
+    const bool program = intent.kind == lua_vm::IntentKind::runActorProgram
+                         || intent.kind == lua_vm::IntentKind::retireActor;
+    const bool delivery = intent.kind == lua_vm::IntentKind::deliverPassengers;
+    if (hopOn || program || delivery) {
+        host::PendingScriptableOverride staged{};
+        if (!host::staged_scriptable_override(
+                instance.view.binding, instance.expectedScriptableRevision, staged)) {
+            fault_instance(instance, "staged request has no Host counter");
+            return false;
+        }
+        record_staged_request(instance,
+                              staged.target,
+                              hopOn     ? StagedCounter::hopOn
+                              : program ? StagedCounter::actorProgram
+                                        : StagedCounter::actorDelivery,
+                              staged.generation,
+                              intent.requestKey);
     }
     mission_state::Snapshot snapshot{};
     const mission_state::Status status =
@@ -259,7 +281,9 @@ void clear_delivery(RuntimeInstance& instance) noexcept {
 }
 
 /** Retires one idempotently applied local effect and emits its terminal result. */
-bool complete_local_effect(RuntimeInstance& instance, std::string_view result) noexcept {
+bool complete_local_effect(RuntimeInstance& instance,
+                           std::string_view result,
+                           host::EffectOutcome outcome) noexcept {
     lua_vm::Intent intent{};
     if (!lua_vm::pending_intent(instance.vm, intent)
         || instance.durableIntentSequence == mission_state::kAbsentIntentSequence
@@ -285,7 +309,7 @@ bool complete_local_effect(RuntimeInstance& instance, std::string_view result) n
     lua_vm::consume_intent(instance.vm);
     ++instance.intentsTransportStaged;
     log_line(core::log::Level::info, &instance, "delivery", result);
-    queue_effect_result(instance, intent, host::EffectOutcome::transportStaged);
+    queue_effect_result(instance, intent, outcome);
     clear_delivery(instance);
     return true;
 }
@@ -402,6 +426,11 @@ void complete_delivery(RuntimeInstance& instance) noexcept {
         return;
     }
     lua_vm::consume_intent(instance.vm);
+    // The transported assignment decides which reported costs echo its revision, and no earlier
+    // copy of the bodies holds it.
+    if (intent.kind == lua_vm::IntentKind::assignCombatObjective) {
+        instance.estateCopied = false;
+    }
     const char* result = nullptr;
     switch (intent.kind) {
     case lua_vm::IntentKind::placeSquad:
@@ -429,9 +458,14 @@ void complete_delivery(RuntimeInstance& instance) noexcept {
         result = "device_staged";
         break;
     case lua_vm::IntentKind::applySlotAuth:
+    case lua_vm::IntentKind::setHopOn:
+    case lua_vm::IntentKind::setObjectChannels:
+    case lua_vm::IntentKind::setEngagement:
     case lua_vm::IntentKind::setInteractableObject:
     case lua_vm::IntentKind::setGhostLink:
     case lua_vm::IntentKind::watchDamage:
+    case lua_vm::IntentKind::setActorControls:
+    case lua_vm::IntentKind::deliverPassengers:
     case lua_vm::IntentKind::runActorProgram:
     case lua_vm::IntentKind::assignCombatObjective:
         result = "slot_auth_staged";
@@ -442,11 +476,17 @@ void complete_delivery(RuntimeInstance& instance) noexcept {
     case lua_vm::IntentKind::setLifetime:
         result = "lifetime_staged";
         break;
+    case lua_vm::IntentKind::setActivityFlag:
+        result = "activity_flag_staged";
+        break;
     case lua_vm::IntentKind::restartCheckpoint:
         result = "checkpoint_staged";
         break;
     case lua_vm::IntentKind::holdSpawn:
         result = "spawn_hold_staged";
+        break;
+    case lua_vm::IntentKind::teleport:
+        result = "teleport_staged";
         break;
     case lua_vm::IntentKind::fireTrigger:
         result = "trigger_staged";

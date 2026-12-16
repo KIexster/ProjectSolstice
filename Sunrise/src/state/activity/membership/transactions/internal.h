@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "../../member_context.h"
+#include "../../member_selection.h"
 #include "../activity_membership_query.h"
 
 namespace sunrise::state::activity::membership::transactions {
@@ -79,12 +81,13 @@ inline bool equal(const Snapshot& first, const Snapshot& second) noexcept {
 inline MembershipState merge(const MembershipState& state,
                              const AuthoritativeUpdate& update) noexcept {
     MembershipState merged = state;
-    // While the host is teleporting the client, the host owns the transition token. A stale
-    // client report would revert the arm's advance, and the client would then reject the target
-    // region record. The client owns the token again once the teleport is spent.
-    const bool hostDrivesToken =
-        state.hasHostTeleport && state.hostTeleport.state != kHostTeleportSpawnState;
-    if (update.hasTransitionToken && !hostDrivesToken) {
+    // The client owns its transition count, independently of the host's teleport request token.
+    // An initial load can consume that request without a second transition. Always reflect its
+    // report: retaining the host's predicted advance leaves the region acknowledgment ahead of
+    // the native transition and prevents the client from switching into the loaded region.
+    if (update.hasTransitionToken) {
+        merged.nativeTransitionToken = update.transitionToken;
+        merged.transitionReported = true;
         merged.transitionToken = update.transitionToken;
         merged.hasTransitionToken = true;
     }
@@ -94,6 +97,7 @@ inline MembershipState merge(const MembershipState& state,
     }
     if (update.hasTeleport) {
         merged.teleport = update.teleport;
+        merged.teleportReported = true;
     }
     // Both legs are kept exactly as reported, -1 included, because message 12 mirrors them back.
     // Where the player is comes from `player_region`, which prefers the current leg.
@@ -104,13 +108,6 @@ inline MembershipState merge(const MembershipState& state,
     if (update.hasRegion) {
         merged.region = update.region;
         merged.pendingReported = true;
-    }
-    // The client has reported the region the arm named, so the move is done and the same machine
-    // owes the spawn. Its step 3 runs the spawn only while the host state reads 3, so the arm is
-    // raised rather than dropped. Step 0 refuses to re-latch on 3, so this cannot re-arm.
-    if (merged.hasHostTeleport && merged.region.index >= 0
-        && merged.region.index == merged.hostTeleport.sliceSetIndex) {
-        merged.hostTeleport.state = kHostTeleportSpawnState;
     }
     // Retire the matching teleport before staging the answer so its screen can release.
     if (merged.hasHostTeleport && merged.hostTeleport.state == kHostTeleportSpawnState
@@ -163,7 +160,10 @@ inline bool equal_authoritative(const MembershipState& first,
            && equal(first.hostTeleport, second.hostTeleport)
            && equal(first.currentRegion, second.currentRegion) && equal(first.region, second.region)
            && first.currentReported == second.currentReported
-           && first.pendingReported == second.pendingReported;
+           && first.pendingReported == second.pendingReported
+           && first.transitionReported == second.transitionReported
+           && first.nativeTransitionToken == second.nativeTransitionToken
+           && first.teleportReported == second.teleportReported;
 }
 
 /**
@@ -195,6 +195,13 @@ inline Snapshot make_snapshot(const MembershipState& state,
     // An armed host teleport replaces the mirror, because these are the fields the client's
     // teleport arm reads. Everything else about the block stays the client's own report.
     snapshot.teleport = state.hasHostTeleport ? state.hostTeleport : state.teleport;
+    // Once the client names the target as its pending or current leg it has latched the move.
+    // Until the spawn is due the arm reads as moving, not armed.
+    const std::int32_t target = state.hostTeleport.sliceSetIndex;
+    if (state.hasHostTeleport && state.hostTeleport.state == kHostTeleportArmedState && target >= 0
+        && (state.region.index == target || state.currentRegion.index == target)) {
+        snapshot.teleport.state = kHostTeleportMovingState;
+    }
     snapshot.currentLeg = state.currentRegion;
     snapshot.pendingLeg = state.region;
     snapshot.hasCurrentLeg = state.currentReported;

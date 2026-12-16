@@ -9,6 +9,8 @@
 #include "../../../../../middleware/content/packages/tables/scenario_reader.h"
 #include "../../../../../state/activity/membership/activity_membership_query.h"
 #include "../../../../gameplay/gameplay_advertisement.h"
+#include "../../../../gameplay/group/group_host_sessions.h"
+#include "../../../../gameplay/squad_entity_retirement.h"
 #include "../../../internal.h"
 #include "activity_arrival.h"
 #include "activity_roster_device_publication.h"
@@ -16,6 +18,16 @@
 namespace sunrise::server::bap::encrypted::push::activity {
 
 namespace message = middleware::bap::activity_message::sensor_auth_update;
+
+/** Retail sends 2 seconds. Held at the server push period so both sides share one cadence. */
+inline constexpr std::uint16_t kLocalKeepaliveHintMilliseconds = 2'000;
+/**
+ * Peer-heard window. The client marks a peer heard while `now - lastPeerRecv` is under this, so
+ * zero clears every peer bit forever. Two and a half times the keepalive cadence above.
+ */
+inline constexpr std::uint16_t kLocalPeerHeardWindowMilliseconds = 5'000;
+static_assert(kLocalPeerHeardWindowMilliseconds > kLocalKeepaliveHintMilliseconds,
+              "the window must outlast the cadence it measures, or no peer is ever heard");
 
 /** @return True when current msg 1 selects this exact authored region. */
 [[nodiscard]] constexpr bool
@@ -94,8 +106,15 @@ void discard_roster_body_record(const Session& session) noexcept;
 [[nodiscard]] bool repeats_delivered_membership_body(const Session& session,
                                                      std::span<const std::byte> body) noexcept;
 
-/** Keeps one staged membership body until its frame outcome is known. */
-void stage_membership_body_record(const Session& session, std::span<const std::byte> body) noexcept;
+/**
+ * Keeps one staged membership body until its frame outcome is known.
+ * @param sessionId Activity session whose membership revision this body carries.
+ * @param revision Membership revision encoded in the body.
+ */
+void stage_membership_body_record(const Session& session,
+                                  std::span<const std::byte> body,
+                                  std::uint64_t sessionId,
+                                  std::uint32_t revision) noexcept;
 
 /** Promotes the staged membership body to the delivered record. */
 void commit_membership_body_record(const Session& session) noexcept;
@@ -116,6 +135,20 @@ void report_roster_deferral(const Session& session,
                             std::uint64_t scriptableRevision) noexcept;
 
 /**
+ * Tests whether this connection has itself delivered one membership revision.
+ * The client applies one membership update per revision and the acknowledgement is stored on the
+ * member row, so a revision another link of the same member acknowledged would otherwise close the
+ * publish trigger for a link that never carried it.
+ * @param session Connection to test.
+ * @param sessionId Activity session the revision belongs to.
+ * @param revision Current membership revision of that session.
+ * @return True when this connection still owes the revision.
+ */
+[[nodiscard]] bool connection_owes_membership(const Session& session,
+                                              std::uint64_t sessionId,
+                                              std::uint32_t revision) noexcept;
+
+/**
  * Tests whether the installed packages author one region as private.
  * @param source Exact activity session the generated world is resolved for.
  * @param bindingGeneration Connection generation that binds it.
@@ -127,6 +160,22 @@ void report_roster_deferral(const Session& session,
 
 /** Same test for the connection's own activity session. */
 [[nodiscard]] bool private_region(const Session& session, std::int32_t region) noexcept;
+
+/** True only for an authored public region in this exact activity selection. */
+[[nodiscard]] bool public_region(const state::activity::SessionBinding& source,
+                                 std::uint64_t bindingGeneration,
+                                 std::int32_t region) noexcept;
+
+/**
+ * Chooses how the host row of one advertised region is shared: a private region has its own, a
+ * public one is shared unless the source's mission authors content in its bubble.
+ * @param source Exact activity session the generated world is resolved for.
+ * @param bindingGeneration Connection generation that binds it.
+ */
+[[nodiscard]] server::gameplay::group::RegionHost
+region_host(const state::activity::SessionBinding& source,
+            std::uint64_t bindingGeneration,
+            std::int32_t region) noexcept;
 
 /**
  * Reads the authored publicity of every bubble from the installed packages.
@@ -189,17 +238,18 @@ struct RefreshReport final {
 client_placement(const Session& session, const RefreshReport* refresh) noexcept;
 
 /**
- * Tests whether the client has reported arrival in its instantiated region: its ws-702 world
- * state reached 8 while it holds the region it reported and no host move is waiting. This is
- * the report that releases the native spawn gate.
- * @param session Connection whose activity session the client reports on.
- * @param refresh Refresh being answered, or null.
+ * Prepares the purge of what a sole link released in a bubble its client has left.
+ * @param heldRegion Region the client holds a slice set in; a negative one prepares nothing.
  */
-[[nodiscard]] bool client_in_world(const Session& session, const RefreshReport* refresh) noexcept;
+[[nodiscard]] bool prepare_departed_purge_locked(
+    const Session& session,
+    std::int32_t heldRegion,
+    server::gameplay::squad_entity_retirement::RetirementPlan& output) noexcept;
 
 /**
- * Tests whether the client's destination region is instantiated, before its arrival report.
- * This advances the loading lifetime. The spawn gate itself waits for `client_in_world`.
+ * Tests whether the client holds the region it reported and no host move is waiting.
+ * This committed-region report is the client's arrival fact; it releases the spawn gate and
+ * advances the loading lifetime.
  * @param session Connection whose activity session the client reports on.
  * @param refresh Refresh being answered, or null.
  */
@@ -232,6 +282,22 @@ client_placement(const Session& session, const RefreshReport* refresh) noexcept;
 
 /** The player key this link's message 5 binds: the join character's SOID, or its identity. */
 [[nodiscard]] std::uint64_t published_player_key(const Session& session) noexcept;
+
+/**
+ * Reconciles the link a body grants a released bubble to: each squad of that bubble gets the
+ * newest Sense its releasing holder or this link reported, so the new holder resumes the squad,
+ * and a client walking back into a cleared encounter finds it cleared, instead of placing it
+ * again. The body's own replay of the squad, if any, is replaced.
+ * @param bubble The bubble this body grants.
+ * @param releaser The link that held the bubble before; it may be this link.
+ * @param output Receives the squads handed over.
+ */
+void append_handover_squad_sense(const Session& session,
+                                 Scratch& scratch,
+                                 message::Snapshot& snapshot,
+                                 std::uint8_t bubble,
+                                 std::uint64_t releaser,
+                                 HandoverSquadSense& output) noexcept;
 
 /** Restores the roster counters for a discarded publication without changing its retained lease. */
 void rollback_staged_roster_state(Session& session) noexcept;
@@ -274,6 +340,7 @@ struct TailAuthOverride final {
     std::size_t& destinationLength,
     const middleware::bap::activity_message::patch_epoch::PatchEpoch* epoch = nullptr,
     std::uint8_t lifetimeState = 3,
+    const message::ActivityFlags& activityFlags = {},
     const message::AuthOverride* authOverride = nullptr,
     std::uint16_t rosterGroupIndex = 0,
     std::uint16_t rosterSlotOffset = 0,
@@ -331,6 +398,23 @@ find_existing_group(const state::build_data::scenarios::RosterGroup& candidate,
 
 /** @return One bit per bubble this link hosts; every bubble when no world is bound. */
 [[nodiscard]] std::uint64_t hosted_bubble_mask(const Session& session) noexcept;
+
+/** Records one key a public link publishes for its owner's mission. @return False when full. */
+[[nodiscard]] bool note_owner_key(Scratch& scratch, std::uint32_t key) noexcept;
+
+/** @return True when this body published the key for its owner's mission. */
+[[nodiscard]] bool owner_key(const Scratch& scratch, std::uint32_t key) noexcept;
+
+/**
+ * Adds the owner layout's per-bubble groups in the bubbles a public link publishes for it. The
+ * private link hosts none of those bubbles, so no other link registers them.
+ * @param ownerBubbles Bubbles public in the owner's world that this link hosts.
+ * @return False when a group cannot be read or placed, or its key collides with another group.
+ */
+[[nodiscard]] bool append_owner_layout_groups(const Session& owner,
+                                              std::uint64_t ownerBubbles,
+                                              Scratch& scratch,
+                                              message::Roster& roster) noexcept;
 
 /** @return True when this link registers the destination's top-level groups. */
 [[nodiscard]] bool publishes_top_level_groups(const Session& session) noexcept;
@@ -395,6 +479,33 @@ canonical_group_status(const state::build_data::scenarios::Definition& layout,
 [[nodiscard]] bool
 make_auth_override(const server::activity::host::PendingScriptableOverride& retained,
                    message::AuthOverride& output) noexcept;
+
+/**
+ * Projects a binding's full retained Auth into this recipient; null means success.
+ * A private link leaves out the state-local targets its public link publishes.
+ * @param link The link the body goes out on.
+ * @param owner The private link whose estate a public link projects, or null for the link's own.
+ * @param ownerBubbles Bubbles the public link publishes for the owner; read only with an owner.
+ * @param deliveredDialogueRevision Newest dialogue pulse this link carried; older ones stay out.
+ */
+[[nodiscard]] const char* append_retained_auth_estate(
+    const Session& link,
+    const Session* owner,
+    std::uint64_t ownerBubbles,
+    const state::build_data::scenarios::Definition& layout,
+    const EffectiveRegion& region,
+    Scratch& scratch,
+    message::Snapshot& snapshot,
+    std::span<const server::activity::host::PendingScriptableOverride> estate,
+    std::uint64_t deliveredDialogueRevision) noexcept;
+
+/**
+ * Logs an owner's group whose key a public link already publishes with other wire fields. The
+ * collision refuses the whole body, so it is logged at warning level. Does nothing without an
+ * owner.
+ */
+void report_owner_key_conflict(const Session* owner,
+                               const server::activity::host::ScriptableTarget& target) noexcept;
 
 /** Tracks the bubble the client holds; a change moves no group and only logs the crossing. */
 void advance_region_epoch(Session& session, const RefreshReport* refresh) noexcept;

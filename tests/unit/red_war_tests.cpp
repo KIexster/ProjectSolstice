@@ -29,7 +29,8 @@ static std::array<state::build_data::activities::Definition, 18> rows;
 static int requested = -1;
 
 namespace sunrise::state {
-AccountState account_snapshot() noexcept { return ::account; }
+AccountState bound_account_snapshot() noexcept { return ::account; }
+bool local_account_access() noexcept { return true; }
 
 // The package catalog is unavailable offline. Exercise the real SQLite roster with a single
 // equipment slot per class and the class-specific hashes from character_starter.sql.
@@ -43,12 +44,15 @@ bool find_item_definition_index(std::uint16_t, items::Definition&) noexcept { re
 bool find_starter_set(std::uint8_t, starter_sets::Definition&) noexcept { return true; }
 void invalidate_ability_buckets() noexcept {}
 }
+namespace account::profiles {
+void local_changed() noexcept {}
+}
 namespace runtime::detail {
 bool semantic_equipment_slot(std::uint8_t, std::size_t& slot) noexcept {
     slot = 0;
     return true;
 }
-bool next_item_instance_soid(const AccountState&, std::uint64_t& output) noexcept {
+bool next_item_instance_soid(const AccountState&, std::uint64_t& output, std::uint64_t) noexcept {
     static std::uint64_t next = 1000;
     output = ++next;
     return true;
@@ -121,7 +125,9 @@ static int scalar(const char* sql) {
 
 static void test_migrations(const fs::path& database) {
     const auto root = fs::current_path();
-    for (const int version : {1, 2}) {
+    // 7: an upstream save from before mission flags. 6: a development save that kept the header
+    // validity flag and has none of the starter or introduction tables yet.
+    for (const int version : {7, 6}) {
         const auto folder = root / std::to_string(version);
         fs::create_directory(folder);
         fs::current_path(folder);
@@ -132,32 +138,35 @@ static void test_migrations(const fs::path& database) {
         const auto before = db::account().characters[0];
         assert(before.equipment.slots[0]);
         // Reconstruct the older schema around an actual roster and its inventory.
-        assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
-                           "DROP TABLE starter_items; DROP TABLE starter_character;"
-                           "ALTER TABLE characters DROP COLUMN appearance_header_valid;"
-                           "ALTER TABLE characters DROP COLUMN appearance_header;"
-                           "PRAGMA user_version=2;"));
-        if (version == 1) {
-            assert(db::execute("ALTER TABLE items DROP COLUMN seen; ALTER TABLE profile_items DROP COLUMN seen;"
-                               "DROP TABLE account_key_bindings; DROP TABLE account_social; DROP TABLE account_interface;"
-                               "DROP TABLE account_display; DROP TABLE account_audio; DROP TABLE account_controls;"
-                               "DROP TABLE account_preferences; PRAGMA user_version=1;"));
+        assert(db::execute("DROP TABLE mission_flags; PRAGMA user_version=7;"));
+        if (version == 6) {
+            assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
+                               "DROP TABLE starter_unlocks; DROP TABLE starter_items;"
+                               "DROP TABLE starter_character; DROP TABLE character_objective_values;"
+                               "ALTER TABLE characters ADD COLUMN appearance_header_valid INTEGER "
+                               "NOT NULL DEFAULT 0 CHECK (appearance_header_valid IN (0, 1));"
+                               "PRAGMA user_version=6;"));
         }
         db::shutdown();
         for (int pass = 0; pass < 2; ++pass) {
             open_save(database);
-            assert(scalar("PRAGMA user_version") == 3);
-            assert(db::intro_stage(id) == Stage::none);
+            assert(scalar("PRAGMA user_version") == 8);
+            assert(scalar("SELECT count(*) FROM sqlite_schema WHERE name='mission_flags'") == 1);
+            assert(scalar("SELECT count(*) FROM pragma_table_info('characters') "
+                          "WHERE name='appearance_header_valid'")
+                   == 0);
+            assert(scalar("SELECT count(*) FROM starter_items") == 3);
+            assert(scalar("SELECT count(*) FROM solstice_starter_unlocks") > 0);
+            assert(db::intro_stage(id) == (version == 6 ? Stage::none : Stage::newLight));
             const auto saved = db::account();
             assert(saved.characterCount == 1 && saved.characters[0].soid == id);
-            assert(!saved.characters[0].appearanceHeaderValid);
             assert(saved.characters[0].equipment.slots[0]);
             assert(saved.characters[0].equipment.slots[0]->instanceSoid == before.equipment.slots[0]->instanceSoid);
             db::shutdown();
         }
         fs::current_path(root);
     }
-    std::puts("PASS upgrades from schemas 1 and 2, two opens, veteran identity and inventory");
+    std::puts("PASS upgrades from schemas 7 and 6, two opens, veteran identity and inventory");
 }
 
 static void test_intro(const fs::path& database) {
@@ -181,21 +190,23 @@ static void test_intro(const fs::path& database) {
     }
     db::shutdown();
     open_save(database);
-    assert(state::delete_character(ids[1]));
+    bool selectionMoved = false;
+    assert(state::delete_character(ids[1], selectionMoved));
     assert(db::intro_stage(ids[1]) == Stage::none);
     const auto survivor = db::account().characters[1];
-    assert(survivor.soid == ids[2] && survivor.appearanceHeaderValid && survivor.appearanceHeader[0] == 13);
+    assert(survivor.soid == ids[2] && survivor.appearanceHeader[0] == 13);
     std::uint64_t reused{};
     assert(state::create_character(1, 0, 1, {}, reused));
     assert(reused == ids[1] && db::intro_stage(reused) == Stage::newLight);
     for (const auto id : ids) {
-        assert(state::delete_character(id));
+        assert(state::delete_character(id, selectionMoved));
     }
     assert(db::account().characterCount == 0 && state::banner_account_snapshot().characterCount == 1);
-    // Simulate upgrading an existing v3 character with a non-default 36-byte appearance.
+    // Simulate opening a Sunrise save, without Solstice tables, holding a character with a
+    // non-default 36-byte appearance.
     assert(db::execute("DROP TABLE solstice_intro; DROP TABLE solstice_starter_unlocks;"
                        "INSERT INTO characters VALUES(0,7,2,1,0,50,1,1.0,308080871,1,65535,-1,57,"
-                       "randomblob(36),1); CREATE TABLE old AS SELECT * FROM characters;"));
+                       "randomblob(36)); CREATE TABLE old AS SELECT * FROM characters;"));
     db::shutdown();
     open_save(database);
     assert(scalar("SELECT count(*) FROM (SELECT * FROM old EXCEPT SELECT * FROM characters)") == 0);

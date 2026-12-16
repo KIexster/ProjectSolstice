@@ -115,8 +115,12 @@ template <bool Row> void client_message_row(lua_State* state, const host::Event&
         return "slot.set_channel";
     case ActionKind::runActorProgram:
         return "slot.run_atoms";
+    case ActionKind::setActorControls:
+        return "slot.set_actor_controls";
     case ActionKind::retireActor:
         return "slot.retire_actor";
+    case ActionKind::deliverPassengers:
+        return "slot.deliver_passengers";
     case ActionKind::setInteractableObject:
         return "slot.set_interactable_object";
     case ActionKind::setGhostLink:
@@ -127,6 +131,8 @@ template <bool Row> void client_message_row(lua_State* state, const host::Event&
         return "slot.assign_combat_objective";
     case ActionKind::setLifetime:
         return "lifetime.set";
+    case ActionKind::setActivityFlag:
+        return "mission.set_activity_flag";
     case ActionKind::restartCheckpoint:
         return "mission.restart_checkpoint";
     case ActionKind::fireTrigger:
@@ -146,9 +152,16 @@ template <bool Row> void client_message_row(lua_State* state, const host::Event&
         return "slot.play_dialogue_cue";
     case ActionKind::holdSpawn:
         return "mission.hold_spawn";
+    case ActionKind::sendIncident:
+        return "mission.send_incident";
+    case ActionKind::teleport:
+        return "mission.teleport";
     case ActionKind::selectMissionState:
         return "mission.select_state";
+    case ActionKind::setObjectChannels:
+        return "slot.set_object_channels";
     case ActionKind::applySlotAuth:
+    case ActionKind::setHopOn:
     case ActionKind::bindCombatantToSquad:
     case ActionKind::actorCommand:
         return {};
@@ -168,6 +181,8 @@ template <bool Row> void client_message_row(lua_State* state, const host::Event&
         return "expired";
     case Outcome::canceled:
         return "canceled";
+    case Outcome::queued:
+        return "queued";
     }
     return {};
 }
@@ -355,6 +370,19 @@ constexpr EventBinding kPlayerTrigger[]{
     {"volume_slot_index", nullptr, &integer_field<&E::playerTriggerSlotIndex>},
     {"resolved_object_id", nullptr, &integer_field<&E::playerTriggerResolvedObjectId>},
 };
+constexpr EventBinding kIntegration[]{
+    {"report_value", nullptr, &integer_field<&E::integrationValue>},
+    {"report_kind", nullptr, &integer_field<&E::integrationKind>},
+    {"context", nullptr, &decimal_field<&E::integrationContext>},
+};
+constexpr EventBinding kEngagement[]{
+    {"member_count", nullptr, &integer_field<&E::engagementCount>},
+    {"keys_decoded", nullptr, &integer_field<&E::engagementKeysDecoded>},
+    {"local_member", nullptr, &boolean_field<&E::engagementLocalMember>},
+    {"value", nullptr, &integer_field<&E::engagementValue>},
+    {"complete", nullptr, &boolean_field<&E::engagementComplete>},
+    {"first_report", nullptr, &boolean_field<&E::engagementFirstReport>},
+};
 constexpr EventBinding kCinematic[]{
     {"runtime_object_id", nullptr, &decimal_field<&E::cinematicRuntimeObjectId>},
     {"event_value", nullptr, &number_field<&E::cinematicEventValue>},
@@ -384,6 +412,7 @@ constexpr EventBinding kSquadState[]{
     {"initial_observation", nullptr, &boolean_field<&E::initialObservation>},
     {"population_available", nullptr, &boolean_field<&E::squadPopulationAvailable>},
     {"objective_revision", nullptr, &integer_field<&E::squadObjectiveRevision>},
+    {"alert_level", nullptr, &integer_field<&E::squadAlertLevel>},
     {"task_costs",
      nullptr,
      [](lua_State* state, const E& event) {
@@ -400,6 +429,11 @@ constexpr EventBinding kEntitySpawned[]{
     {"member_slot", nullptr, &integer_field<&E::squadSlotOrdinal>},
     {"count", nullptr, &integer_field<&E::squadSlotValue>},
     {"previous_count", nullptr, &integer_field<&E::squadPreviousSlotValue>},
+};
+constexpr EventBinding kSquadMemberLoss[]{
+    {"member_slot", nullptr, &integer_field<&E::squadSlotOrdinal>},
+    {"lost_count", nullptr, &integer_field<&E::squadSlotValue>},
+    {"previous_lost_count", nullptr, &integer_field<&E::squadPreviousSlotValue>},
 };
 constexpr EventBinding kSceneFinished[]{
     {"activation_token", nullptr, &integer_field<&E::sceneActivationToken>}};
@@ -446,6 +480,24 @@ constexpr EventBinding kActorPath[]{
      &present_integer<&E::actorDeliveryRevision, &E::actorDeliveryKnown>},
     {"delivery_state", nullptr, &present_integer<&E::actorDeliveryState, &E::actorDeliveryKnown>},
     {"suppressed", nullptr, &boolean_field<&E::actorSuppressed>},
+    {"request_key",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         if (event.actorProgramRequestKey != 0) {
+             push_request_key(state, event.actorProgramRequestKey);
+         } else {
+             lua_pushnil(state);
+         }
+     }},
+    {"delivery_request_key",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         if (event.actorDeliveryRequestKey != 0) {
+             push_request_key(state, event.actorDeliveryRequestKey);
+         } else {
+             lua_pushnil(state);
+         }
+     }},
 };
 constexpr EventBinding kDevice[]{
     {"position", nullptr, &device_value<kPosition>},
@@ -458,10 +510,61 @@ constexpr EventBinding kDevice[]{
     {"reset", nullptr, &boolean_field<&E::deviceReset>},
     {"applied_request", &device_applied_request},
 };
+/** Pushes one channel-2 pool level, or nil unless an entity that reports it dealt the damage. */
+template <std::size_t Pool> void entity_pool_level(lua_State* state, const E& event) {
+    if (event.damageFromEntity && event.damageEntityPools.present[Pool]) {
+        lua_pushinteger(state, event.damageEntityPools.levels[Pool]);
+    } else {
+        lua_pushnil(state);
+    }
+}
+/** Pushes one integer of the damaging entity's lifetime, or nil when no entity dealt it. */
+void entity_lifetime_integer(lua_State* state, const E& event, lua_Integer value) {
+    if (event.damageFromEntity) {
+        lua_pushinteger(state, value);
+    } else {
+        lua_pushnil(state);
+    }
+}
 constexpr EventBinding kDamage[]{
     {"health", nullptr, &number_field<&E::damageHealth>},
     {"shield", nullptr, &number_field<&E::damageShield>},
     {"revision", nullptr, &integer_field<&E::damageRevision>},
+    {"from_entity", nullptr, &boolean_field<&E::damageFromEntity>},
+    {"health_level",
+     nullptr,
+     &entity_pool_level<state::gameplay::entity_identity::kHealthPoolIndex>},
+    {"shield_level",
+     nullptr,
+     &entity_pool_level<state::gameplay::entity_identity::kShieldPoolIndex>},
+    {"entity_slot",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         entity_lifetime_integer(state, event, event.damageEntityLifetime.token.slot);
+     }},
+    {"entity_incarnation",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         entity_lifetime_integer(state, event, event.damageEntityLifetime.token.incarnation);
+     }},
+    {"allocation_sequence",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         entity_lifetime_integer(state, event, event.damageEntityLifetime.allocationSequence);
+     }},
+    {"allocation_domain",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         if (event.damageFromEntity) {
+             push_u64_string(state, event.damageEntityLifetime.allocationDomain);
+         } else {
+             lua_pushnil(state);
+         }
+     }},
+    {"suppressed", nullptr, &present_boolean<&E::damageSuppressed, &E::damageLifecycleKnown>},
+    {"first_auth_applied",
+     nullptr,
+     &present_boolean<&E::damageFirstAuthApplied, &E::damageLifecycleKnown>},
 };
 // Sense ordinal 1 backs interaction_open; its meaning is assumed.
 constexpr EventBinding kObject[]{
@@ -488,11 +591,37 @@ constexpr EventBinding kObject[]{
     {"spawn_mask_high",
      nullptr,
      [](lua_State* state, const E& event) { lua_pushinteger(state, event.objectSpawnMask[1]); }},
+    // The plate fields' meanings are inferred from observed captures, not recovered names.
+    {"plate_owner", nullptr, &present_integer<&E::objectPlateOwner, &E::objectPlateKnown>},
+    {"plate_capturing", nullptr, &present_integer<&E::objectPlateCapturing, &E::objectPlateKnown>},
+    {"plate_occupants", nullptr, &present_integer<&E::objectPlateOccupants, &E::objectPlateKnown>},
+    {"plate_progress",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         if (event.objectPlateKnown) {
+             lua_pushnumber(state, static_cast<lua_Number>(event.objectPlateProgress));
+         } else {
+             lua_pushnil(state);
+         }
+     }},
 };
 constexpr EventBinding kGhostLink[]{
     {"generation", nullptr, &integer_field<&E::ghostGeneration>},
     {"progress", nullptr, &number_field<&E::ghostProgress>},
     {"active", nullptr, &boolean_field<&E::ghostActive>},
+};
+// The sensor echoes the revision it applied, which names the request the Host staged under it.
+constexpr EventBinding kHopOn[]{
+    {"attached", nullptr, &boolean_field<&E::hopOnAttached>},
+    {"request_key",
+     nullptr,
+     [](lua_State* state, const E& event) {
+         if (event.hopOnRequestKey != 0) {
+             push_request_key(state, event.hopOnRequestKey);
+         } else {
+             lua_pushnil(state);
+         }
+     }},
 };
 // A provocation carries the exact squad reference, not a native Sense body.
 constexpr EventBinding kSquadProvoked[]{
@@ -574,6 +703,10 @@ constexpr std::array<EventBindings, static_cast<std::size_t>(G::count)> kGroupBi
     kSenseGeneration,
     kSquadRemoval,
     kTriggerLevel,
+    kHopOn,
+    kSquadMemberLoss,
+    kIntegration,
+    kEngagement,
 }};
 static_assert([]() consteval {
     for (std::size_t index = 0; index < kGroupBindings.size(); ++index) {

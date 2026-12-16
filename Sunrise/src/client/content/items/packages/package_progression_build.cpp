@@ -21,7 +21,7 @@ bool build_progressions(const reader::Source& source,
     if (!tables::slot_tag(root, tables::kProgressionTableSlot, tableTag) || tableTag == 0
         || !reader::read_tag(source, scratch, tableTag, blob)
         || !tables::find_array_at(
-            std::span<const std::byte>{blob}, tables::kTableArrayDescriptor, rows)
+            std::span<const std::byte>{blob}, offsetof(generated::C80807cd9, table), rows)
         || rows.elementClass != tables::kProgressionTableClass || rows.count > output.size()) {
         return false;
     }
@@ -34,8 +34,15 @@ bool build_progressions(const reader::Source& source,
             stepCount = 0;
             return false;
         }
-        const auto scope =
+        const std::uint8_t scope =
             std::to_integer<std::uint8_t>(table[at + tables::kProgressionScopeOffset]);
+        const std::uint8_t repeatLastStep =
+            std::to_integer<std::uint8_t>(table[at + tables::kProgressionRepeatLastStepOffset]);
+        if (repeatLastStep > 1) {
+            count = 0;
+            stepCount = 0;
+            return false;
+        }
         domain::Definition& definition = output[count];
         // Any scope beyond the two replicated objects belongs to an object this server does not
         // push, so it claims no slot in either array.
@@ -44,7 +51,11 @@ bool build_progressions(const reader::Source& source,
                       0,
                       scope <= static_cast<std::uint8_t>(domain::Scope::character)
                           ? static_cast<domain::Scope>(scope)
-                          : domain::Scope::unreplicated};
+                          : domain::Scope::unreplicated,
+                      repeatLastStep != 0};
+        std::memcpy(&definition.definitionHash,
+                    table.data() + at + tables::kProgressionHashOffset,
+                    sizeof definition.definitionHash);
         tables::Array ladder{};
         if (!tables::find_optional_array_at(table, at + tables::kProgressionStepField, ladder)) {
             count = 0;
@@ -65,7 +76,8 @@ bool build_progressions(const reader::Source& source,
         for (std::uint64_t step = 0; step < ladder.count; ++step) {
             std::memcpy(&steps[stepCount].cost,
                         table.data() + ladder.dataOffset
-                            + static_cast<std::size_t>(step) * tables::kProgressionStepStride,
+                            + static_cast<std::size_t>(step) * tables::kProgressionStepStride
+                            + offsetof(generated::ProgressionStep, experience),
                         sizeof steps[stepCount].cost);
             ++stepCount;
         }

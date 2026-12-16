@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <string_view>
 #include <utility>
 
+#include "../../build_data/scriptables/scriptable_catalog.h"
 #include "../../content_manifest/content_manifest_state_runtime.h"
+#include "codec.h"
 #include "runtime.h"
 
 namespace sunrise::state::activity_sdk::generated_world {
@@ -48,16 +51,6 @@ SRWLOCK g_cacheLock{SRWLOCK_INIT};
 std::array<CacheEntry, kCacheCapacity> g_cache{};
 std::size_t g_nextCacheEntry{};
 
-/** Borrows a fixed activity destination name without reading past its owned bytes. */
-[[nodiscard]] std::string_view
-destination_name(const activity::destination::DestinationSelection& destination) noexcept {
-    if (destination.packageNameLength > destination.packageName.size()) {
-        return {};
-    }
-    return {reinterpret_cast<const char*>(destination.packageName.data()),
-            destination.packageNameLength};
-}
-
 /** Checks the structural identities that make one public BoundView exact. */
 [[nodiscard]] bool exact_bound_view(const activity_sdk::BoundView& view,
                                     const format::Scenario*& scenario,
@@ -68,11 +61,7 @@ destination_name(const activity::destination::DestinationSelection& destination)
         || activity->scenarioIndex != view.scenarioRow
         || (activity->flags & format::kActivityExactMask) != format::kActivityExactMask
         || scenario->tag == 0 || scenario->tag == format::kAbsentIndex
-        || view.binding.destination.activityIndex < 0
-        || static_cast<std::uint32_t>(view.binding.destination.activityIndex)
-               != activity->activityIndex
-        || destination_name(view.binding.destination)
-               != view.catalog->string(activity->internalName)) {
+        || !activity_sdk::destination_matches(*view.catalog, *activity, view.binding.destination)) {
         return false;
     }
     scenarioName = view.catalog->string(scenario->name);
@@ -315,6 +304,132 @@ void retain_cached(std::wstring_view scenarioDirectory,
     return BindStatus::ready;
 }
 
+/** The last live extraction a mod activity bound, with the digest of its shard form. */
+struct LiveEntry final {
+    std::shared_ptr<const catalog::Snapshot> snapshot{};
+    Digest sourceFingerprint{};
+    Digest shardPayloadSha256{};
+};
+
+SRWLOCK g_liveLock{SRWLOCK_INIT};
+LiveEntry g_live{};
+
+/**
+ * Gets the shard digest of one live extraction; it is serialized once per snapshot.
+ * @param output Receives the digest.
+ * @return False when the extraction does not serialize.
+ */
+[[nodiscard]] bool live_shard_digest(const std::shared_ptr<const catalog::Snapshot>& snapshot,
+                                     const Digest& sourceFingerprint,
+                                     Digest& output) noexcept {
+    AcquireSRWLockShared(&g_liveLock);
+    const bool known = g_live.snapshot == snapshot && g_live.sourceFingerprint == sourceFingerprint;
+    if (known) {
+        output = g_live.shardPayloadSha256;
+    }
+    ReleaseSRWLockShared(&g_liveLock);
+    if (known) {
+        return true;
+    }
+    if (!payload_sha256(sourceFingerprint, *snapshot, output) || output == Digest{}) {
+        return false;
+    }
+    AcquireSRWLockExclusive(&g_liveLock);
+    g_live = {snapshot, sourceFingerprint, output};
+    ReleaseSRWLockExclusive(&g_liveLock);
+    return true;
+}
+
+/**
+ * Binds a mod activity to the scenario extracted from the loaded packages; a mod ships no shard.
+ * @return shardMissing until the full extraction of this scenario is published.
+ */
+[[nodiscard]] BindStatus resolve_live(const activity_sdk::BoundView& activitySdkView,
+                                      const Digest& sourceFingerprint,
+                                      Resolved& output) noexcept {
+    output = {};
+    const format::Scenario* scenario = nullptr;
+    std::string_view scenarioName;
+    if (!exact_bound_view(activitySdkView, scenario, scenarioName)) {
+        return BindStatus::invalidBoundView;
+    }
+    const auto sdkBuild = activitySdkView.catalog->sdk_build_sha256();
+    const auto sdkPayload = activitySdkView.catalog->payload_sha256();
+    manifest::SdkIdentity sdk{};
+    if (sdkBuild.size() != sdk.buildSha256.size()
+        || sdkPayload.size() != sdk.payloadSha256.size()) {
+        return BindStatus::invalidBoundView;
+    }
+    std::copy(sdkBuild.begin(), sdkBuild.end(), sdk.buildSha256.begin());
+    std::copy(sdkPayload.begin(), sdkPayload.end(), sdk.payloadSha256.begin());
+    std::shared_ptr<const catalog::Snapshot> live = catalog::snapshot();
+    if (live == nullptr || live->scenarioTag != scenario->tag
+        || live->status != catalog::BuildStatus::ready
+        || live->coverage != catalog::BuildCoverage::full) {
+        return BindStatus::shardMissing;
+    }
+    Digest shardPayloadSha256{};
+    if (!live_shard_digest(live, sourceFingerprint, shardPayloadSha256)) {
+        return BindStatus::shardInvalid;
+    }
+    std::shared_ptr<manifest::Catalog> manifestCatalog;
+    try {
+        manifestCatalog = std::make_shared<manifest::Catalog>();
+        manifest::ScenarioRecord record{};
+        record.scenarioTag = scenario->tag;
+        record.scenarioNameLength = static_cast<std::uint8_t>(scenarioName.size());
+        std::copy(scenarioName.begin(), scenarioName.end(), record.scenarioName.begin());
+        record.shardPayloadSha256 = shardPayloadSha256;
+        manifestCatalog->records.push_back(record);
+    } catch (...) {
+        return BindStatus::manifestInvalid;
+    }
+    // The one-record manifest has no file, so it takes its record's digest as its own.
+    manifestCatalog->sourceFingerprint = sourceFingerprint;
+    manifestCatalog->sdk = sdk;
+    manifestCatalog->payloadSha256 = shardPayloadSha256;
+
+    output.scenarioTag = scenario->tag;
+    output.scenarioName = scenarioName;
+    output.sourceFingerprint = sourceFingerprint;
+    output.manifestPayloadSha256 = shardPayloadSha256;
+    output.shardPayloadSha256 = shardPayloadSha256;
+    output.manifestCatalog = std::move(manifestCatalog);
+    output.snapshot = std::move(live);
+    return BindStatus::ready;
+}
+
+/** @return The bubble owning an effective region's one state; null for none or several. */
+[[nodiscard]] const catalog::Bubble* owning_bubble(const GeneratedWorldView& view,
+                                                   std::int32_t effectiveRegion) noexcept {
+    const catalog::Snapshot* const snapshot = view.snapshot();
+    if (snapshot == nullptr || effectiveRegion < 0) {
+        return nullptr;
+    }
+    const catalog::State* selected = nullptr;
+    for (const catalog::State& state : snapshot->states) {
+        const std::uint64_t region = static_cast<std::uint64_t>(state.sliceSetIndex) + state.index;
+        if (region != static_cast<std::uint32_t>(effectiveRegion)) {
+            continue;
+        }
+        if (selected != nullptr) {
+            return nullptr;
+        }
+        selected = &state;
+    }
+    if (selected == nullptr || selected->bubbleRow >= snapshot->bubbles.size()) {
+        return nullptr;
+    }
+    const catalog::Bubble& bubble = snapshot->bubbles[selected->bubbleRow];
+    if (bubble.index != selected->bubbleRow || selected->index >= bubble.stateCount
+        || bubble.firstState > snapshot->states.size()
+        || selected->index >= snapshot->states.size() - bubble.firstState
+        || &snapshot->states[bubble.firstState + selected->index] != selected) {
+        return nullptr;
+    }
+    return &bubble;
+}
+
 } // namespace
 
 /** @return The stable log name of one bind status. */
@@ -354,33 +469,56 @@ const char* status_name(BindStatus value) noexcept {
 bool region_is_public(const GeneratedWorldView& view,
                       std::int32_t effectiveRegion,
                       bool& isPublic) noexcept {
+    const catalog::Bubble* const bubble = owning_bubble(view, effectiveRegion);
+    isPublic = bubble != nullptr && bubble->isPublic;
+    return bubble != nullptr;
+}
+
+/** Reads the name hash of the bubble one effective region belongs to. */
+bool region_bubble_name(const GeneratedWorldView& view,
+                        std::int32_t effectiveRegion,
+                        std::uint32_t& nameHash) noexcept {
+    const catalog::Bubble* const bubble = owning_bubble(view, effectiveRegion);
+    nameHash = bubble != nullptr ? bubble->nameHash : 0;
+    return nameHash != 0;
+}
+
+/** Reads the public flag through the shard, or a mod pack's own state rows. */
+bool region_is_public(const activity_sdk::BoundView& activitySdkView,
+                      std::int32_t effectiveRegion,
+                      bool& isPublic) noexcept {
     isPublic = false;
-    const catalog::Snapshot* const snapshot = view.snapshot();
-    if (snapshot == nullptr || effectiveRegion < 0) {
+    if (activitySdkView.catalog != nullptr && activitySdkView.catalog->from_mod()) {
+        return activity_sdk::mod_region_is_public(activitySdkView, effectiveRegion, isPublic);
+    }
+    GeneratedWorldView world{};
+    return resolve(activitySdkView, world) == BindStatus::ready
+           && region_is_public(world, effectiveRegion, isPublic);
+}
+
+/** A bubble whose flag does not read counts as not public. */
+bool public_bubble_mask(const activity_sdk::BoundView& activitySdkView,
+                        std::size_t bubbleCount,
+                        std::int32_t regionsPerBubble,
+                        std::uint64_t& mask) noexcept {
+    mask = 0;
+    const bool mod = activitySdkView.catalog != nullptr && activitySdkView.catalog->from_mod();
+    GeneratedWorldView world{};
+    if (!mod && resolve(activitySdkView, world) != BindStatus::ready) {
         return false;
     }
-    const catalog::State* selected = nullptr;
-    for (const catalog::State& state : snapshot->states) {
-        const std::uint64_t region = static_cast<std::uint64_t>(state.sliceSetIndex) + state.index;
-        if (region != static_cast<std::uint32_t>(effectiveRegion)) {
-            continue;
+    const std::size_t count =
+        (std::min)(bubbleCount, std::size_t{std::numeric_limits<std::uint64_t>::digits});
+    for (std::size_t bubble = 0; bubble < count; ++bubble) {
+        const auto region = static_cast<std::int32_t>(bubble) * regionsPerBubble;
+        bool isPublic = false;
+        const bool known =
+            mod ? activity_sdk::mod_region_is_public(activitySdkView, region, isPublic)
+                : region_is_public(world, region, isPublic);
+        if (known && isPublic) {
+            mask |= std::uint64_t{1} << bubble;
         }
-        if (selected != nullptr) {
-            return false;
-        }
-        selected = &state;
     }
-    if (selected == nullptr || selected->bubbleRow >= snapshot->bubbles.size()) {
-        return false;
-    }
-    const catalog::Bubble& bubble = snapshot->bubbles[selected->bubbleRow];
-    if (bubble.index != selected->bubbleRow || selected->index >= bubble.stateCount
-        || bubble.firstState > snapshot->states.size()
-        || selected->index >= snapshot->states.size() - bubble.firstState
-        || &snapshot->states[bubble.firstState + selected->index] != selected) {
-        return false;
-    }
-    isPublic = bubble.isPublic;
     return true;
 }
 
@@ -400,6 +538,21 @@ BindStatus resolve(const activity_sdk::BoundView& activitySdkView,
     if (!state::content_manifest::installed_fingerprint(sourceFingerprint)
         || sourceFingerprint == Digest{}) {
         return BindStatus::contentManifestUnavailable;
+    }
+    if (activitySdkView.catalog->from_mod()) {
+        Resolved live{};
+        const BindStatus status = resolve_live(activitySdkView, sourceFingerprint, live);
+        if (status == BindStatus::ready) {
+            output = GeneratedWorldView(activitySdkView,
+                                        live.scenarioTag,
+                                        live.scenarioName,
+                                        live.sourceFingerprint,
+                                        live.manifestPayloadSha256,
+                                        live.shardPayloadSha256,
+                                        std::move(live.manifestCatalog),
+                                        std::move(live.snapshot));
+        }
+        return status;
     }
     core::path::Buffer manifestPath;
     core::path::Buffer scenarioDirectory;

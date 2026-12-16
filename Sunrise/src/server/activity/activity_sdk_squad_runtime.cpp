@@ -5,6 +5,7 @@
 #include <limits>
 #include <string_view>
 
+#include "../../middleware/content/packages/schema/generated/tag_classes_80807e.h"
 #include "../../middleware/content/packages/tables/authored_squad_reader.h"
 #include "../../middleware/content/packages/tables/region_reader.h"
 #include "../../state/activity/runtime.h"
@@ -41,7 +42,7 @@ struct PreparedSquad final {
     if (!state::activity::binding_matches(view.binding)) {
         return Status::staleBinding;
     }
-    (void)server::bap::activity_link_view(view.binding, link);
+    (void)server::bap::activity_link_view(view.binding, view.activityClientGeneration, link);
     switch (
         sdk::revalidate(view, view.binding, link.matchingLinks, link.activityClientGeneration)) {
     case sdk::Status::ready:
@@ -156,6 +157,30 @@ struct PreparedSquad final {
         ++matches;
     }
     return matches == 1;
+}
+
+/** Reads the bubble ordinal of a squad's authored occurrence, checked against its scenario. */
+[[nodiscard]] bool authored_bubble_ordinal(const sdk::Catalog& catalog,
+                                           const format::Squad& squad,
+                                           std::uint8_t& output) noexcept {
+    output = 0;
+    const auto occurrences = catalog.occurrences();
+    const auto bubbles = catalog.bubbles();
+    if (squad.occurrenceIndex >= occurrences.size()) {
+        return false;
+    }
+    const format::Occurrence& occurrence = occurrences[squad.occurrenceIndex];
+    if (occurrence.scenarioIndex != squad.scenarioIndex
+        || occurrence.bubbleIndex >= bubbles.size()) {
+        return false;
+    }
+    const format::Bubble& bubble = bubbles[occurrence.bubbleIndex];
+    if (bubble.scenarioIndex != squad.scenarioIndex
+        || bubble.bubbleOrdinal >= layouts::kBubbleCapacity) {
+        return false;
+    }
+    output = static_cast<std::uint8_t>(bubble.bubbleOrdinal);
+    return true;
 }
 
 /** Resolves one validated SDK row to a canonical group or an inline generated group. */
@@ -347,16 +372,24 @@ struct PreparedSquad final {
     return Status::ready;
 }
 
-/** Opt-in needs one exact actor class for every positively requested member. */
+} // namespace
+
+/**
+ * Opt-in needs one exact actor class for every positively requested member. The source is the
+ * squad, or the combatant its member binds to: a bound actor's identity names the combatant.
+ */
 state::gameplay::squad_entity_retirement::Eligibility
 retirement_eligibility(const sdk::BoundView& view,
                        std::uint32_t squadRow,
                        std::span<const std::int32_t> counts,
-                       const host::ScriptableTarget& target,
+                       const host::ScriptableTarget& source,
                        bool enabled) noexcept {
-    state::gameplay::squad_entity_retirement::Eligibility result{};
-    result.squad = {target.registryKey, target.slotIndex, target.slotType};
-    if (!enabled || !view.catalog || target.slotType != format::kSquadSlotType) {
+    namespace retirement = state::gameplay::squad_entity_retirement;
+    retirement::Eligibility result{};
+    result.squad = {source.registryKey, source.slotIndex, source.slotType};
+    if (!enabled || !view.catalog
+        || (source.slotType != retirement::kSquadSourceType
+            && source.slotType != retirement::kCombatantSourceType)) {
         return result;
     }
     const auto& catalog = *view.catalog;
@@ -389,21 +422,17 @@ retirement_eligibility(const sdk::BoundView& view,
                          }) != 1) {
         return result;
     }
-    const auto occurrences = catalog.occurrences();
-    const auto bubbles = catalog.bubbles();
-    if (squads[squadRow].occurrenceIndex >= occurrences.size()) {
-        return result;
-    }
-    const auto& occurrence = occurrences[squads[squadRow].occurrenceIndex];
-    if (occurrence.bubbleIndex >= bubbles.size()
-        || bubbles[occurrence.bubbleIndex].bubbleOrdinal >= layouts::kBubbleCapacity) {
+    std::uint8_t bubble = 0;
+    if (!authored_bubble_ordinal(catalog, squads[squadRow], bubble)) {
         return result;
     }
     result.rsatTag = selected;
-    result.bubble = static_cast<std::uint8_t>(bubbles[occurrence.bubbleIndex].bubbleOrdinal);
+    result.bubble = bubble;
     result.enabled = true;
     return result;
 }
+
+namespace {
 
 /** The destination is another type-1 squad of the same object, sent as its wire slot. */
 [[nodiscard]] Status resolve_destination(const sdk::Catalog& catalog,
@@ -430,10 +459,14 @@ retirement_eligibility(const sdk::BoundView& view,
     return Status::ready;
 }
 
-/** The rule is a type-66 slot of the squad's own object, sent as its wire slot. */
+/**
+ * The rule is a type-66 slot of the squad's own object, sent as its wire slot. A reservation
+ * spawns nothing on the ground: its carrier's unload supplies the spawn point.
+ */
 [[nodiscard]] Status resolve_spawn_rule(const sdk::Catalog& catalog,
                                         std::uint32_t squadRow,
                                         std::uint32_t registryKey,
+                                        squad_auth::Mode mode,
                                         std::optional<std::uint32_t> spawnRuleSlotRow,
                                         std::optional<squad_auth::SpawnRule>& output) noexcept {
     output.reset();
@@ -441,7 +474,7 @@ retirement_eligibility(const sdk::BoundView& view,
     const auto slots = catalog.slots();
     if (!spawnRuleSlotRow.has_value()) {
         // A spawner with no rule of its own cannot be placed without a selected one.
-        return squadRow < squads.size()
+        return mode != squad_auth::Mode::reserve && squadRow < squads.size()
                        && (squads[squadRow].flags & format::kSquadRequiresSelectedRule) != 0
                    ? Status::notRunnable
                    : Status::ready;
@@ -473,7 +506,8 @@ retirement_eligibility(const sdk::BoundView& view,
                            std::optional<std::uint32_t> nameHash,
                            bool retireOnReturn,
                            std::optional<std::uint32_t> destinationSquadRow,
-                           std::optional<std::uint32_t> spawnRuleSlotRow) noexcept {
+                           std::optional<std::uint32_t> spawnRuleSlotRow,
+                           std::optional<squad_auth::Temperaments> temperaments) noexcept {
     PreparedSquad prepared{};
     const Status status = prepare(view, squadRow, requestedCounts, mode, prepared);
     if (status != Status::ready) {
@@ -487,7 +521,7 @@ retirement_eligibility(const sdk::BoundView& view,
     }
     std::optional<squad_auth::SpawnRule> spawnRule{};
     const Status ruleStatus = resolve_spawn_rule(
-        *view.catalog, squadRow, prepared.target.registryKey, spawnRuleSlotRow, spawnRule);
+        *view.catalog, squadRow, prepared.target.registryKey, mode, spawnRuleSlotRow, spawnRule);
     if (ruleStatus != Status::ready) {
         return ruleStatus;
     }
@@ -505,7 +539,8 @@ retirement_eligibility(const sdk::BoundView& view,
             retirement_eligibility(
                 view, squadRow, requestedCounts, prepared.target, retireOnReturn),
             destination,
-            spawnRule)) {
+            spawnRule,
+            temperaments)) {
         return Status::queued;
     }
     return Status::refused;
@@ -542,7 +577,7 @@ Status availability(const sdk::BoundView& view,
     }
     std::optional<squad_auth::SpawnRule> spawnRule{};
     return resolve_spawn_rule(
-        *view.catalog, squadRow, prepared.target.registryKey, spawnRuleSlotRow, spawnRule);
+        *view.catalog, squadRow, prepared.target.registryKey, mode, spawnRuleSlotRow, spawnRule);
 }
 
 /** Queues one preflighted generated squad through the proved private type-1 route. */
@@ -562,7 +597,8 @@ Status place(const sdk::BoundView& view,
                  nameHash,
                  retireOnReturn,
                  destinationSquadRow,
-                 spawnRuleSlotRow);
+                 spawnRuleSlotRow,
+                 std::nullopt);
 }
 
 /** Queues one preflighted squad only through an exact unarmed Host revision. */
@@ -574,7 +610,8 @@ Status place_reserved(const sdk::BoundView& view,
                       std::optional<std::uint32_t> nameHash,
                       bool retireOnReturn,
                       std::optional<std::uint32_t> destinationSquadRow,
-                      std::optional<std::uint32_t> spawnRuleSlotRow) noexcept {
+                      std::optional<std::uint32_t> spawnRuleSlotRow,
+                      std::optional<squad_auth::Temperaments> temperaments) noexcept {
     return queue(view,
                  squadRow,
                  requestedCounts,
@@ -583,7 +620,27 @@ Status place_reserved(const sdk::BoundView& view,
                  nameHash,
                  retireOnReturn,
                  destinationSquadRow,
-                 spawnRuleSlotRow);
+                 spawnRuleSlotRow,
+                 temperaments);
+}
+
+/** Reads the squad's authored bubble without resolving a link or a roster target. */
+Status
+authored_bubble(const sdk::BoundView& view, std::uint32_t squadRow, std::uint8_t& bubble) noexcept {
+    bubble = 0;
+    if (view.catalog == nullptr) {
+        return Status::invalidView;
+    }
+    const auto squads = view.catalog->squads();
+    if (squadRow >= squads.size()) {
+        return Status::invalidSquad;
+    }
+    const format::Squad& squad = squads[squadRow];
+    if (squad.scenarioIndex != view.scenarioRow) {
+        return Status::wrongScenario;
+    }
+    return authored_bubble_ordinal(*view.catalog, squad, bubble) ? Status::ready
+                                                                 : Status::invalidSquad;
 }
 
 /** Returns the concise operator and VM diagnostic name for one result. */

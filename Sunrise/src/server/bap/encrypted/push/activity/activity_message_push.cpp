@@ -8,6 +8,7 @@
 #include "../../../../../middleware/bap/activity_message/bubble_host_state.h"
 #include "../../../../../middleware/bap/activity_message/entity_slots.h"
 #include "../../../../../middleware/secure_channel/runtime.h"
+#include "../../../../activity/activity_clock.h"
 #include "../../../../gameplay/gameplay_advertisement.h"
 #include "activity_arrival.h"
 #include "activity_global_state_push.h"
@@ -23,15 +24,6 @@ namespace service = middleware::bap::activity_message;
 
 /** Activity message type 4 accepts a pending join before any later push. */
 constexpr std::uint32_t kJoinResultMessageType = 4;
-/** Retail sends 2 seconds. Held at the server push period so both sides share one cadence. */
-constexpr std::uint16_t kLocalKeepaliveHintMilliseconds = 2'000;
-/**
- * Peer-heard window. The client marks a peer heard while `now - lastPeerRecv` is under this, so
- * zero clears every peer bit forever. Two and a half times the keepalive cadence above.
- */
-constexpr std::uint16_t kLocalPeerHeardWindowMilliseconds = 5'000;
-static_assert(kLocalPeerHeardWindowMilliseconds > kLocalKeepaliveHintMilliseconds,
-              "the window must outlast the cadence it measures, or no peer is ever heard");
 
 /**
  * Wipes the part of one scratch buffer that may hold written bytes.
@@ -59,20 +51,37 @@ bool append_join_notifications(Scratch& scratch,
     const std::size_t initialWritten = written;
     auto initialNonce = nonce;
     std::size_t messageSize = 0;
-    bool encoded = service::join_result::encode_join_result(activity.correlation,
-                                                            activity.sessionId,
-                                                            kLocalPeerHeardWindowMilliseconds,
-                                                            kLocalKeepaliveHintMilliseconds,
-                                                            scratch.responseBody,
-                                                            messageSize)
-                   && append_notification_frame(scratch,
-                                                activity.sessionId,
-                                                kJoinResultMessageType,
-                                                std::span(scratch.responseBody).first(messageSize),
-                                                key,
-                                                nonce,
-                                                response,
-                                                written);
+    // A public session's clock starts at its accepted join, so this seed is zero and message 5
+    // continues from the same origin. A private session never starts its clock: the heartbeat
+    // telemetry lives on that link, and a nonzero clock there floods it.
+    const bool publicSession =
+        activity.bindingIntent == activity_message::BindingIntent::publicTarget
+        || (activity.bindingIntent == activity_message::BindingIntent::preserveCurrent
+            && session.activity.role == ActivityClientRole::publicTarget);
+    std::uint64_t activityTime = 0;
+    bool encoded =
+        server::activity::activity_clock_wire_ticks(activity.targetBinding.sessionId,
+                                                    activity.targetBinding.createdRevision,
+                                                    GetTickCount64(),
+                                                    publicSession,
+                                                    activityTime)
+        && service::join_result::encode_join_result(
+            activity.correlation,
+            activity.sessionId,
+            kLocalPeerHeardWindowMilliseconds,
+            kLocalKeepaliveHintMilliseconds,
+            static_cast<std::uint8_t>(activity.entitySlotMutation.replicationSequence),
+            activityTime,
+            scratch.responseBody,
+            messageSize)
+        && append_notification_frame(scratch,
+                                     activity.sessionId,
+                                     kJoinResultMessageType,
+                                     std::span(scratch.responseBody).first(messageSize),
+                                     key,
+                                     nonce,
+                                     response,
+                                     written);
     clear_prefix(scratch.responseBody, messageSize);
     if (encoded) {
         middleware::secure_channel::advance_nonce(nonce);

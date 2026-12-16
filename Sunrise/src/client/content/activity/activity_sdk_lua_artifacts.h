@@ -81,6 +81,9 @@ struct Source final {
     std::span<const format::ActorAbility> actorAbilities{};
     std::span<const format::AuthoredSceneEventKey> authoredSceneEventKeys{};
     std::span<const format::DialogueCue> dialogueCues{};
+    std::span<const format::IncidentDefinition> incidentDefinitions{};
+    std::span<const format::ActorTemperament> actorTemperaments{};
+    std::span<const format::ActorChannel> actorChannels{};
 };
 
 /** One readable generated Lua module with a filesystem-safe canonical name. */
@@ -95,6 +98,7 @@ struct Bundle final {
     std::string missionIndex{};
     std::string activitySdkModule{};
     std::string behaviorModule{};
+    std::string incidentModule{};
     std::string manifestJson{};
     /** The mission Lua API schema, rendered from the table the VM dispatches from. */
     std::string missionApiJson{};

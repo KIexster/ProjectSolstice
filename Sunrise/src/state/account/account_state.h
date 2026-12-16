@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "account_presence.h"
 #include "inventory/inventory_state.h"
 #include "settings/settings_state.h"
 
@@ -19,6 +20,8 @@ using AppearanceHeader = std::array<std::uint8_t, kAppearanceHeaderSize>;
 inline constexpr std::size_t kDismantleRewardPolicyCapacity = 32;
 /** Native sentinel used when a character has no title equipped. */
 inline constexpr std::uint16_t kUnequippedTitleRecordIndex = 0xFFFFU;
+/** Native sentinel for no activity index; 0 is the orbit. */
+inline constexpr std::uint16_t kNoActivityIndex = 0xFFFFU;
 
 /** Gear classes a dismantle payout row can be limited to. */
 enum class DismantleGearClass : std::uint8_t {
@@ -135,6 +138,26 @@ class_ability_bucket(CharacterClass characterClass) noexcept {
     }
 }
 
+/** Gambit Prime roles, in the order the reward tables list them. */
+enum class GambitPrimeRole : std::uint8_t {
+    reaper,
+    invader,
+    collector,
+    sentry,
+};
+
+/** Number of Gambit Prime roles. */
+inline constexpr std::size_t kGambitPrimeRoleCount =
+    static_cast<std::size_t>(GambitPrimeRole::sentry) + 1;
+
+/** The highest Gambit Prime helmet tier a character has earned in one role. */
+enum class GambitPrimeHelmetTier : std::uint8_t {
+    none,
+    illicit,
+    outlawed,
+    notorious,
+};
+
 /** Authored state for one playable character slot. */
 struct CharacterState {
     std::uint64_t soid{};
@@ -154,6 +177,10 @@ struct CharacterState {
      * A launch moves it to the target before the client's launch commit, which latches it.
      */
     std::uint16_t currentActivityIndex{};
+    /** Activity before the character's current one, family-4 `+45892`; session only. */
+    std::uint16_t previousActivityIndex{kNoActivityIndex};
+    /** Activity the character occupies, family-4 `+45894`; session only. */
+    std::uint16_t activityOverrideIndex{kNoActivityIndex};
     /** Server policy that arms content checks only with the matching family-5 flag. */
     bool contentBypass{};
     /** Native DestinyRecordDefinition row of the equipped earned title. */
@@ -174,17 +201,18 @@ struct CharacterState {
     account::inventory::CharacterStacks stacks;
     /** Next row generation; equip transactions consume two values for the two moved items. */
     std::uint32_t nextInventorySerial{};
-    /** Authored appearance header captured at creation. Meaningless without its own `race`. */
+    /** Appearance header the save holds for this character. It fits only its own `race`. */
     AppearanceHeader appearanceHeader{};
-    /** False for a character predating appearance capture; both encoders fall back to the
-     * fixed default header when this is unset. */
-    bool appearanceHeaderValid{};
+    /** Each role's helmet tier earned from Gambit Prime role bounties; a bounty pays the next. */
+    std::array<GambitPrimeHelmetTier, kGambitPrimeRoleCount> gambitPrimeHelmetTiers{};
     friend bool operator==(const CharacterState&, const CharacterState&) = default;
 };
 
 /** Call-local account snapshot shared by backend object families. */
 struct AccountState {
     std::uint64_t primarySoid{};
+    /** Public identity supplied by the local platform adapter or the owning peer's projection. */
+    AccountPresence presence{};
     /** Economy rows come from the investment store. */
     std::array<DismantleRewardPolicy, kDismantleRewardPolicyCapacity> dismantleRewards{};
     std::size_t dismantleRewardCount{};
@@ -200,11 +228,41 @@ struct AccountState {
     friend bool operator==(const AccountState&, const AccountState&) = default;
 };
 
+/** Request chains hold several accounts by value, so a capacity cannot grow one past 256 KiB. */
+inline constexpr std::size_t kAccountStateSizeLimit = std::size_t{256} * 1024;
+static_assert(sizeof(AccountState) <= kAccountStateSizeLimit);
+
+/** One character's key, class and selection, read without the rest of its saved state. */
+struct CharacterIdentity {
+    std::uint64_t soid{};
+    CharacterClass characterClass{CharacterClass::titan};
+    bool selected{};
+};
+
+/** The account key and its characters' identities, read without inventory or settings. */
+struct AccountIdentity {
+    std::uint64_t primarySoid{};
+    std::array<CharacterIdentity, kCharacterCapacity> characters{};
+    std::size_t characterCount{};
+};
+
 namespace account {
 
 [[nodiscard]] bool valid(const AccountState& state) noexcept;
 
+/** Validates public character data without requiring another account's private preferences. */
+[[nodiscard]] bool valid_public(const AccountState& state) noexcept;
+
 [[nodiscard]] std::uint64_t selected_character_soid(const AccountState& state) noexcept;
+
+/** @return The selected character's nonzero SOID, or zero when none is selected. */
+[[nodiscard]] std::uint64_t selected_character_soid(const AccountIdentity& identity) noexcept;
+
+/** @return The selected character, or null when none is selected. */
+[[nodiscard]] const CharacterState* selected_character(const AccountState& state) noexcept;
+
+/** @return The selected character's identity, or null when none is selected. */
+[[nodiscard]] const CharacterIdentity* selected_character(const AccountIdentity& identity) noexcept;
 
 /**
  * Reports the character the family-zero banner pair names.

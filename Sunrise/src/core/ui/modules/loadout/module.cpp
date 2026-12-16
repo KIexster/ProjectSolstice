@@ -143,7 +143,7 @@ void poll_account_divergence() noexcept {
             }
         }
     }
-    const state::AccountState account = state::account_snapshot();
+    const state::AccountState account = state::bound_account_snapshot();
     if (account == state.draft->before) {
         state.accountDiverged = false;
         return;
@@ -397,7 +397,7 @@ void reload_account() noexcept {
     if (!state.draft) {
         state.draft = std::make_unique<edit::Draft>();
     }
-    state.draft->before = state::account_snapshot();
+    state.draft->before = state::bound_account_snapshot();
     state.draft->after = state.draft->before;
     state.draft->dirty = false;
     const std::size_t count = state.draft->after.characterCount;
