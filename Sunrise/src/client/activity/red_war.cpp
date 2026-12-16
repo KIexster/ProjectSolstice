@@ -32,7 +32,7 @@ struct Quest {
 };
 
 [[nodiscard]] Quest selected_quest() noexcept {
-    const auto account = state::account_snapshot();
+    const auto account = state::bound_account_snapshot();
     for (const auto& character : account.characters) {
         if (!character.selected || !character.soid) {
             continue;

@@ -29,7 +29,8 @@ static std::array<state::build_data::activities::Definition, 18> rows;
 static int requested = -1;
 
 namespace sunrise::state {
-AccountState account_snapshot() noexcept { return ::account; }
+AccountState bound_account_snapshot() noexcept { return ::account; }
+bool local_account_access() noexcept { return true; }
 
 // The package catalog is unavailable offline. Exercise the real SQLite roster with a single
 // equipment slot per class and the class-specific hashes from character_starter.sql.

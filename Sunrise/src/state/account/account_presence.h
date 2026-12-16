@@ -29,6 +29,15 @@ struct AccountPresence {
     /** Public displayed Power contribution; the private artifact banks stay on the client. */
     std::uint16_t artifactPowerBonus{};
     social::NativePresence native{};
+
+    /**
+     * Project Solstice: presence is live session data, never saved. The saved-account
+     * comparisons (persistence commits, the loadout editor's staleness check) compare a store
+     * image, which has no presence, with a snapshot that does, so presence never decides them.
+     */
+    friend constexpr bool operator==(const AccountPresence&, const AccountPresence&) noexcept {
+        return true;
+    }
 };
 
 } // namespace sunrise::state

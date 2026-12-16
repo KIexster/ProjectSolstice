@@ -275,13 +275,13 @@ bool delete_character(std::uint64_t characterSoid, bool& selectionMoved) noexcep
 }
 
 AccountState banner_account_snapshot() noexcept {
-    // The banner names the account this link is bound to. Only the local account, before its
-    // first character exists, gets the stand-in Guardian.
-    AccountState view = bound_account_snapshot();
+    // A peer's link names that peer's account. Only the local account, before its first
+    // character exists, gets the stand-in Guardian.
     if (!local_account_access()) {
-        return view;
+        return bound_account_snapshot();
     }
     const std::lock_guard lock(investment::store::g_mutex);
+    auto view = investment::store::account();
     if (view.primarySoid && !view.characterCount) {
         auto& standIn = view.characters[0];
         standIn.soid = view.primarySoid + 1;

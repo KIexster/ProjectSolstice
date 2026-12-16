@@ -1028,11 +1028,11 @@ Status Engine::join_folded(std::uint32_t id) {
                       output.begin()
                           + static_cast<std::ptrdiff_t>(at + Header::kSize + ourBytes.size()));
             const std::size_t descriptor = target + field.rowOffset;
-            store(output, descriptor + Descriptor::kCount, count);
+            store(output, descriptor + reader::layout::kArrayFieldCount, count);
             store(output,
-                  descriptor + Descriptor::kRelative,
+                  descriptor + reader::layout::kArrayFieldRelative,
                   static_cast<std::int64_t>(at)
-                      - static_cast<std::int64_t>(descriptor + Descriptor::kRelative));
+                      - static_cast<std::int64_t>(descriptor + reader::layout::kArrayFieldRelative));
         }
     }
     return Status::ok;
