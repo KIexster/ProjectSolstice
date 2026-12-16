@@ -44,12 +44,15 @@ bool find_item_definition_index(std::uint16_t, items::Definition&) noexcept { re
 bool find_starter_set(std::uint8_t, starter_sets::Definition&) noexcept { return true; }
 void invalidate_ability_buckets() noexcept {}
 }
+namespace account::profiles {
+void local_changed() noexcept {}
+}
 namespace runtime::detail {
 bool semantic_equipment_slot(std::uint8_t, std::size_t& slot) noexcept {
     slot = 0;
     return true;
 }
-bool next_item_instance_soid(const AccountState&, std::uint64_t& output) noexcept {
+bool next_item_instance_soid(const AccountState&, std::uint64_t& output, std::uint64_t) noexcept {
     static std::uint64_t next = 1000;
     output = ++next;
     return true;
