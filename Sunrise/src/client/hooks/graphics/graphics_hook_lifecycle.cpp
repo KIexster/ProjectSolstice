@@ -4,6 +4,7 @@
 
 #include "../../../core/ui/runtime/ui_visibility_runtime.h"
 #include "graphics_hook_replacements.h"
+#include "renderer/graphics_select_key_light.h"
 
 namespace sunrise::client::hooks::graphics {
 
@@ -78,6 +79,10 @@ bool install() noexcept {
 bool uninstall() noexcept {
     if (current_thread_in_hook_call()) {
         // SRW locks cannot be upgraded recursively; the caller retries after the SDK call unwinds.
+        return false;
+    }
+    if (!renderer::select_key_light::shutdown()) {
+        // An upload call is still inside a key light detour; the caller retries.
         return false;
     }
     AcquireSRWLockExclusive(&g_hookLock);

@@ -1,0 +1,280 @@
+#include "graphics_select_key_light.h"
+
+#include <d3d11.h>
+
+#include <array>
+#include <atomic>
+#include <cstring>
+
+#include "../../../../core/logging/log.h"
+#include "../../../../solstice/runtime/solstice_runtime.h"
+#include "../../../hooking/detour.h"
+#include "graphics_select_light.h"
+#include "select_key_light_math.h"
+
+namespace sunrise::client::hooks::graphics::renderer::select_key_light {
+namespace {
+
+/*
+ * The detours exist only while character select is open: update() attaches them on the first frame of character
+ * select and removes them on the first frame after it. Outside it the game's uploads run untouched, and a failed
+ * attachment only leaves the stock light. They are attached to the game's own immediate context methods, whatever
+ * module those live in, so an overlay that wraps them is wrapped in turn rather than refused.
+ */
+
+using Map = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT,
+                                        D3D11_MAPPED_SUBRESOURCE*);
+using Unmap = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT);
+using UpdateSubresource = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, const D3D11_BOX*,
+                                                   const void*, UINT, UINT);
+
+/** ID3D11DeviceContext vtable slots. */
+constexpr std::size_t kMapSlot = 14;
+constexpr std::size_t kUnmapSlot = 15;
+constexpr std::size_t kUpdateSlot = 48;
+constexpr std::size_t kHookCount = 3;
+/** After this many failed attachments the turn stays off for the session. */
+constexpr unsigned kMaxAttempts = 3;
+
+/** Serialises attach, detach and shutdown. */
+SRWLOCK g_lock{SRWLOCK_INIT};
+std::array<hooking::detour::Handle, kHookCount> g_handles{};
+/** Calls inside a replacement body; removal waits for zero. */
+std::atomic_uint g_calls{};
+/** The turn applied by the bodies, published before attachment. */
+std::atomic<float> g_cosine{1.0F};
+std::atomic<float> g_sine{0.0F};
+bool g_closed{};
+unsigned g_attempts{};
+
+/** The latest depth matrix of the key light, before its turn, for the lighting pass. */
+SRWLOCK g_depthLock{SRWLOCK_INIT};
+float g_depth[16]{};
+bool g_haveDepth{};
+
+/** A Map of a candidate buffer, awaiting its Unmap on the same thread. */
+struct Pending {
+    ID3D11DeviceContext* context{};
+    ID3D11Resource* resource{};
+    void* data{};
+    UINT bytes{};
+};
+thread_local Pending t_pending{};
+
+std::atomic_bool g_loggedDepth{};
+std::atomic_bool g_loggedLighting{};
+
+template <typename Function> [[nodiscard]] Function original(std::size_t index) noexcept {
+    return reinterpret_cast<Function>(g_handles[index].original);
+}
+
+/** @return The size of a constant buffer the turn may apply to, or 0. */
+[[nodiscard]] UINT candidate_bytes(ID3D11Resource* resource) noexcept {
+    if (resource == nullptr) {
+        return 0;
+    }
+    D3D11_RESOURCE_DIMENSION dimension{};
+    resource->GetType(&dimension);
+    if (dimension != D3D11_RESOURCE_DIMENSION_BUFFER) {
+        return 0;
+    }
+    D3D11_BUFFER_DESC desc{};
+    static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
+    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0) {
+        return 0;
+    }
+    return desc.ByteWidth == math::kDepthBytes || desc.ByteWidth == math::kLightingBytes ? desc.ByteWidth : 0;
+}
+
+/**
+ * Turns the key light in one upload, in place.
+ * @return True when the data changed.
+ */
+bool turn(float* data, UINT bytes) noexcept {
+    const math::Yaw yaw{g_cosine.load(std::memory_order_relaxed), g_sine.load(std::memory_order_relaxed)};
+    if (bytes == math::kDepthBytes) {
+        float before[16];
+        std::memcpy(before, data, sizeof(before));
+        if (!math::turn_depth(data, yaw)) {
+            return false;
+        }
+        AcquireSRWLockExclusive(&g_depthLock);
+        std::memcpy(g_depth, before, sizeof(g_depth));
+        g_haveDepth = true;
+        ReleaseSRWLockExclusive(&g_depthLock);
+        if (!g_loggedDepth.exchange(true)) {
+            core::log::writef(core::log::Channel::client, core::log::Level::info,
+                              "ev=select_key_light pass=depth dir=%.3f,%.3f,%.3f", before[3], before[7],
+                              before[11]);
+        }
+        return true;
+    }
+    float depth[16];
+    AcquireSRWLockShared(&g_depthLock);
+    const bool haveDepth = g_haveDepth;
+    std::memcpy(depth, g_depth, sizeof(depth));
+    ReleaseSRWLockShared(&g_depthLock);
+    if (!haveDepth || !math::turn_lighting(data, depth, yaw)) {
+        return false;
+    }
+    if (!g_loggedLighting.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info, "ev=select_key_light pass=lighting");
+    }
+    return true;
+}
+
+__declspec(noinline) HRESULT STDMETHODCALLTYPE map_body(ID3D11DeviceContext* context, ID3D11Resource* resource,
+                                                        UINT subresource, D3D11_MAP type, UINT flags,
+                                                        D3D11_MAPPED_SUBRESOURCE* mapped) noexcept {
+    g_calls.fetch_add(1, std::memory_order_acq_rel);
+    const HRESULT result = original<Map>(0)(context, resource, subresource, type, flags, mapped);
+    if (SUCCEEDED(result) && mapped != nullptr && mapped->pData != nullptr && subresource == 0
+        && type == D3D11_MAP_WRITE_DISCARD) {
+        const UINT bytes = candidate_bytes(resource);
+        t_pending = bytes != 0 ? Pending{context, resource, mapped->pData, bytes} : Pending{};
+    }
+    g_calls.fetch_sub(1, std::memory_order_acq_rel);
+    return result;
+}
+
+__declspec(noinline) void STDMETHODCALLTYPE unmap_body(ID3D11DeviceContext* context, ID3D11Resource* resource,
+                                                       UINT subresource) noexcept {
+    g_calls.fetch_add(1, std::memory_order_acq_rel);
+    if (t_pending.data != nullptr && t_pending.context == context && t_pending.resource == resource
+        && subresource == 0) {
+        // Work on a cached copy: the mapped memory may be write-combined, so it is read once and written once.
+        alignas(16) float values[math::kLightingBytes / sizeof(float)];
+        std::memcpy(values, t_pending.data, t_pending.bytes);
+        if (turn(values, t_pending.bytes)) {
+            std::memcpy(t_pending.data, values, t_pending.bytes);
+        }
+    }
+    t_pending = {};
+    original<Unmap>(1)(context, resource, subresource);
+    g_calls.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+__declspec(noinline) void STDMETHODCALLTYPE update_body(ID3D11DeviceContext* context, ID3D11Resource* resource,
+                                                        UINT subresource, const D3D11_BOX* box, const void* source,
+                                                        UINT rowPitch, UINT depthPitch) noexcept {
+    g_calls.fetch_add(1, std::memory_order_acq_rel);
+    alignas(16) float values[math::kLightingBytes / sizeof(float)];
+    if (box == nullptr && source != nullptr && subresource == 0) {
+        if (const UINT bytes = candidate_bytes(resource); bytes != 0) {
+            std::memcpy(values, source, bytes);
+            if (turn(values, bytes)) {
+                source = values;
+            }
+        }
+    }
+    original<UpdateSubresource>(2)(context, resource, subresource, box, source, rowPitch, depthPitch);
+    g_calls.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+[[nodiscard]] bool idle() noexcept {
+    return g_calls.load(std::memory_order_acquire) == 0;
+}
+
+[[nodiscard]] bool attached() noexcept {
+    return g_handles[0].attached;
+}
+
+/** @return The configured turn in degrees; 0 leaves the light alone. */
+[[nodiscard]] float configured_degrees() noexcept {
+    const float degrees = solstice::runtime::active().characterSelect.keyLightYawDegrees;
+    return degrees >= -180.0F && degrees <= 180.0F ? degrees : 0.0F;
+}
+
+/** Attaches the detours to the methods of the swap chain's own immediate context. Under g_lock. */
+void attach(IDXGISwapChain* swapChain, float degrees) noexcept {
+    ++g_attempts;
+    ID3D11Device* device = nullptr;
+    if (FAILED(swapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device)))
+        || device == nullptr) {
+        // Not a D3D11 swap chain: nothing to do for the rest of the session.
+        g_attempts = kMaxAttempts;
+        return;
+    }
+    ID3D11DeviceContext* context = nullptr;
+    device->GetImmediateContext(&context);
+    device->Release();
+    if (context == nullptr) {
+        return;
+    }
+    void** methods = *reinterpret_cast<void***>(context);
+    const std::array specs{
+        hooking::detour::Spec{methods[kMapSlot], reinterpret_cast<void*>(&map_body)},
+        hooking::detour::Spec{methods[kUnmapSlot], reinterpret_cast<void*>(&unmap_body)},
+        hooking::detour::Spec{methods[kUpdateSlot], reinterpret_cast<void*>(&update_body)},
+    };
+    context->Release();
+    const math::Yaw yaw = math::yaw(degrees);
+    g_cosine.store(yaw.cosine, std::memory_order_relaxed);
+    g_sine.store(yaw.sine, std::memory_order_relaxed);
+    AcquireSRWLockExclusive(&g_depthLock);
+    g_haveDepth = false;
+    ReleaseSRWLockExclusive(&g_depthLock);
+    const bool installed = hooking::detour::install(specs, g_handles);
+    core::log::writef(core::log::Channel::client, installed ? core::log::Level::info : core::log::Level::warn,
+                      "ev=select_key_light stage=attach degrees=%.1f result=%s", degrees,
+                      installed ? "ok" : "failed");
+}
+
+/** @return True when the detours are gone. Under g_lock. */
+bool detach() noexcept {
+    if (!attached()) {
+        return true;
+    }
+    const std::array protectedEntries{
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&map_body)},
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&unmap_body)},
+        hooking::detour::ProtectedCodeEntry{reinterpret_cast<void*>(&update_body)},
+    };
+    const hooking::detour::UninstallResult result =
+        hooking::detour::uninstall(g_handles, protectedEntries, {}, &idle);
+    if (result != hooking::detour::UninstallResult::removed) {
+        return false;
+    }
+    core::log::writef(core::log::Channel::client, core::log::Level::info, "ev=select_key_light stage=detach");
+    return true;
+}
+
+} // namespace
+
+void update(IDXGISwapChain* swapChain) noexcept {
+    if (swapChain == nullptr) {
+        return;
+    }
+    const bool wanted = select_light::selecting();
+    // Cheap test first: nothing to do in the common case.
+    if (wanted == attached() || (wanted && g_attempts >= kMaxAttempts)) {
+        return;
+    }
+    if (!TryAcquireSRWLockExclusive(&g_lock)) {
+        return;
+    }
+    if (!g_closed) {
+        if (wanted && !attached() && g_attempts < kMaxAttempts) {
+            const float degrees = configured_degrees();
+            if (degrees != 0.0F) {
+                attach(swapChain, degrees);
+            } else {
+                g_attempts = kMaxAttempts;
+            }
+        } else if (!wanted && attached()) {
+            // A call still inside a body retries on a later frame.
+            (void)detach();
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+bool shutdown() noexcept {
+    AcquireSRWLockExclusive(&g_lock);
+    g_closed = true;
+    const bool removed = detach();
+    ReleaseSRWLockExclusive(&g_lock);
+    return removed;
+}
+
+} // namespace sunrise::client::hooks::graphics::renderer::select_key_light

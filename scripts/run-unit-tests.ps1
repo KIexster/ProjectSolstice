@@ -15,6 +15,7 @@ $sources = @(
     'tests\unit\solstice_core_tests.cpp',
     'Sunrise\src\solstice\core\module_registry.cpp',
     'Sunrise\src\solstice\config\solstice_config.cpp',
+    'Sunrise\src\client\hooks\graphics\renderer\select_key_light_math.cpp',
     'Sunrise\src\solstice\compatibility\client_identity.cpp',
     'Sunrise\src\core\json\json_reader_number.cpp',
     'Sunrise\src\core\json\json_reader_scalar.cpp',

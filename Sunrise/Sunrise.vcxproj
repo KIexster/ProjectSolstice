@@ -281,7 +281,9 @@
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_renderer_frame.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_splash_invert.cpp" />
     <ClCompile Include="src\client\hooks\audio\title_music.cpp" />
+    <ClCompile Include="src\client\hooks\graphics\renderer\graphics_select_key_light.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_select_light.cpp" />
+    <ClCompile Include="src\client\hooks\graphics\renderer\select_key_light_math.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_title_filigree.cpp" />
     <ClCompile Include="src\client\hooks\graphics\renderer\graphics_renderer_report.cpp" />
     <ClCompile Include="src\client\hooks\async_io\async_io_lifetime_guard.cpp" />
@@ -2049,7 +2051,9 @@
     <ClInclude Include="src\client\hooks\bootflow\bootflow_texture_recolour.h" />
     <ClInclude Include="src\client\hooks\graphics\renderer\graphics_splash_invert.h" />
     <ClInclude Include="src\client\hooks\audio\title_music.h" />
+    <ClInclude Include="src\client\hooks\graphics\renderer\graphics_select_key_light.h" />
     <ClInclude Include="src\client\hooks\graphics\renderer\graphics_select_light.h" />
+    <ClInclude Include="src\client\hooks\graphics\renderer\select_key_light_math.h" />
     <ClInclude Include="src\client\hooks\graphics\renderer\graphics_title_filigree.h" />
     <ClInclude Include="src\client\hooks\bootflow\spawn\slice_set_sample.h" />
     <ClInclude Include="src\client\hooks\config_getter\config_getter_answers.h" />

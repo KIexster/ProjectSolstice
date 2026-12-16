@@ -4,6 +4,7 @@
 
 #include "../../../core/ui/busy/busy.h"
 #include "graphics_hook_lifecycle.h"
+#include "renderer/graphics_select_key_light.h"
 
 namespace sunrise::client::hooks::graphics::replacement {
 namespace {
@@ -48,6 +49,7 @@ __declspec(noinline) HRESULT STDMETHODCALLTYPE present_body(IDXGISwapChain* swap
     if (call != nullptr) {
         if (rendererEnabled && (flags & DXGI_PRESENT_TEST) == 0) {
             // TEST probes presentation status and must not submit overlay draw work.
+            renderer::select_key_light::update(swapChain);
             renderer::present(swapChain);
         }
         result = call(swapChain, syncInterval, flags);

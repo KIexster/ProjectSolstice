@@ -2,12 +2,14 @@
 // identity check. No game, no DLL, no third-party test framework. Run with scripts/run-unit-tests.ps1.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "../../Sunrise/src/client/hooks/graphics/renderer/select_key_light_math.h"
 #include "../../Sunrise/src/solstice/compatibility/client_identity.h"
 #include "../../Sunrise/src/solstice/config/solstice_config.h"
 #include "../../Sunrise/src/solstice/core/module_registry.h"
@@ -195,12 +197,150 @@ void test_config_invalid_inputs() {
     CHECK(parse(std::string(kMaxFileBytes + 1, ' '), parsed).status == ParseStatus::invalid);
 }
 
+void test_config_character_select() {
+    Config parsed{};
+    CHECK(parse("{\"schemaVersion\": 1}", parsed).status == ParseStatus::ok);
+    CHECK(parsed.characterSelect.keyLightYawDegrees == -76.0F);  // default
+    CHECK(parse("{\"schemaVersion\": 1, \"characterSelect\": {\"keyLightYawDegrees\": 0, \"later\": 1}}", parsed)
+              .status
+          == ParseStatus::ok);
+    CHECK(parsed.characterSelect.keyLightYawDegrees == 0.0F);
+    CHECK(parse("{\"schemaVersion\": 1, \"characterSelect\": {\"keyLightYawDegrees\": -42.5}}", parsed).status
+          == ParseStatus::ok);
+    CHECK(parsed.characterSelect.keyLightYawDegrees == -42.5F);
+    Config original{};
+    original.characterSelect.keyLightYawDegrees = 12.25F;
+    CHECK(parse(serialize(original), parsed).status == ParseStatus::ok);
+    CHECK(parsed == original);
+    const ParseResult range =
+        parse("{\"schemaVersion\": 1, \"characterSelect\": {\"keyLightYawDegrees\": 181}}", parsed);
+    CHECK(range.status == ParseStatus::invalid);
+    CHECK(range.key == "keyLightYawDegrees");
+    CHECK(parse("{\"schemaVersion\": 1, \"characterSelect\": {\"keyLightYawDegrees\": \"-76\"}}", parsed).status
+          == ParseStatus::invalid);
+}
+
 void test_config_newer_schema_is_left_alone() {
     Config parsed{};
     const ParseResult result =
         parse("{\"schemaVersion\": 99, \"features\": {\"loadoutStudio\": false}}", parsed);
     CHECK(result.status == ParseStatus::newerSchema);
     CHECK(parsed == Config{});
+}
+
+// ---------------------------------------------------------------- character-select key light
+
+namespace light = sunrise::client::hooks::graphics::renderer::select_key_light::math;
+
+/** A spotlight view-projection in the layout of the game's buffers, looking along direction from centre. */
+std::array<float, 16> make_light(const float (&centre)[3], const float (&direction)[3]) {
+    const float length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+    const float d[3] = {direction[0] / length, direction[1] / length, direction[2] / length};
+    // Right = d x up, up' = right x d, with z up.
+    float right[3] = {d[1], -d[0], 0.0F};
+    const float rightLength = std::sqrt(right[0] * right[0] + right[1] * right[1]);
+    right[0] /= rightLength;
+    right[1] /= rightLength;
+    const float up[3] = {right[1] * d[2] - right[2] * d[1], right[2] * d[0] - right[0] * d[2],
+                         right[0] * d[1] - right[1] * d[0]};
+    const float* axes[4] = {right, up, d, d};
+    const float scale[4] = {2.0F, 2.0F, 1.001F, 1.0F};
+    const float offset[4] = {0.0F, 0.0F, -0.1F, 0.0F};
+    std::array<float, 16> m{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            m[k * 4 + i] = scale[i] * axes[i][k];
+        }
+        m[12 + i] = -scale[i] * (axes[i][0] * centre[0] + axes[i][1] * centre[1] + axes[i][2] * centre[2]) + offset[i];
+    }
+    return m;
+}
+
+std::array<float, 4> apply(const float* m, const float (&p)[3]) {
+    std::array<float, 4> out{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        out[i] = p[0] * m[i] + p[1] * m[4 + i] + p[2] * m[8 + i] + m[12 + i];
+    }
+    return out;
+}
+
+bool close(float a, float b) {
+    return std::abs(a - b) < 1e-3F;
+}
+
+void test_key_light_turn() {
+    const float centre[3] = {1.5F, 1.2F, 2.0F};
+    const float eye[3] = {3.0F, -2.0F, 1.7F};
+    const std::array<float, 16> key = make_light(centre, light::kKeyDirection);
+    CHECK(light::is_light(key.data()));
+    CHECK(light::is_key(key.data()));
+    float found[3];
+    CHECK(light::centre(key.data(), found));
+    CHECK(close(found[0], centre[0]) && close(found[1], centre[1]) && close(found[2], centre[2]));
+
+    // The depth buffer holds the world-space matrix, the lighting buffer the camera-relative one.
+    std::array<float, 56> depth{};
+    std::copy(key.begin(), key.end(), depth.begin());
+    std::array<float, 320> lighting{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        lighting[light::kLightingMatrix + i] = key[i];
+    }
+    const std::array<float, 4> atEye = apply(key.data(), eye);
+    for (std::size_t i = 0; i < 4; ++i) {
+        lighting[light::kLightingMatrix + 12 + i] = atEye[i];
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        lighting[light::kLightingDirection + k] = key[k * 4 + 3];
+        lighting[light::kLightingPositions[0] + k] = centre[k] - eye[k];
+        lighting[light::kLightingPositions[1] + k] = centre[k] - eye[k];
+    }
+    lighting[light::kLightingPositions[1] + 3] = 7.0F;  // the rest of a row is left alone
+    float solved[3];
+    CHECK(light::eye(key.data(), lighting.data() + light::kLightingMatrix, solved));
+    CHECK(close(solved[0], eye[0]) && close(solved[1], eye[1]) && close(solved[2], eye[2]));
+
+    const light::Yaw yaw = light::yaw(-76.0F);
+    CHECK(light::turn_depth(depth.data(), yaw));
+    CHECK(light::turn_lighting(lighting.data(), key.data(), yaw));
+    // Turned, it no longer looks like the key light, so a buffer is never turned twice.
+    CHECK(!light::is_key(depth.data()));
+
+    // A point turned with the light projects where the original point did, in both passes.
+    const float point[3] = {0.3F, -0.4F, 1.1F};
+    const float turned[3] = {yaw.cosine * point[0] - yaw.sine * point[1], yaw.sine * point[0] + yaw.cosine * point[1],
+                             point[2]};
+    const float relative[3] = {turned[0] - eye[0], turned[1] - eye[1], turned[2] - eye[2]};
+    const std::array<float, 4> before = apply(key.data(), point);
+    const std::array<float, 4> afterDepth = apply(depth.data(), turned);
+    const std::array<float, 4> afterLighting = apply(lighting.data() + light::kLightingMatrix, relative);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(close(afterDepth[i], before[i]));
+        CHECK(close(afterLighting[i], before[i]));
+    }
+    const float turnedCentre[2] = {yaw.cosine * centre[0] - yaw.sine * centre[1],
+                                   yaw.sine * centre[0] + yaw.cosine * centre[1]};
+    for (const std::size_t row : light::kLightingPositions) {
+        CHECK(close(lighting[row] + eye[0], turnedCentre[0]));
+        CHECK(close(lighting[row + 1] + eye[1], turnedCentre[1]));
+        CHECK(close(lighting[row + 2] + eye[2], centre[2]));
+    }
+    CHECK(lighting[light::kLightingPositions[1] + 3] == 7.0F);
+    CHECK(close(lighting[light::kLightingDirection], depth[3]));
+    CHECK(close(lighting[light::kLightingDirection + 1], depth[7]));
+
+    // The fill light points elsewhere and is left alone.
+    const float fillDirection[3] = {0.6F, -0.5F, -0.3F};
+    const std::array<float, 16> fill = make_light(centre, fillDirection);
+    std::array<float, 56> fillDepth{};
+    std::copy(fill.begin(), fill.end(), fillDepth.begin());
+    CHECK(!light::turn_depth(fillDepth.data(), yaw));
+    CHECK(std::equal(fill.begin(), fill.end(), fillDepth.begin()));
+    // Other buffers of the same size are left alone too.
+    std::array<float, 56> other{};
+    other[0] = 1.0F;
+    CHECK(!light::turn_depth(other.data(), yaw));
+    std::array<float, 320> otherLighting{};
+    CHECK(!light::turn_lighting(otherLighting.data(), key.data(), yaw));
 }
 
 // ---------------------------------------------------------------- client identity
@@ -253,6 +393,8 @@ int main() {
     test_config_defaults_and_unknown_keys();
     test_config_invalid_inputs();
     test_config_newer_schema_is_left_alone();
+    test_config_character_select();
+    test_key_light_turn();
     test_client_identity();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -2,6 +2,10 @@
 
 ## Selección de personaje
 
+### Foco 3D del selector
+
+Con `characterSelect.keyLightYawDegrees` en −76 (o sin la clave), comprobar en el registro `ev=select_key_light stage=attach ... result=ok` al llegar al selector, una línea `pass=depth` y otra `pass=lighting`, y `stage=detach` al entrar en órbita o salir. Con 0 no debe aparecer ninguna. En las tres clases, la luz cálida debe entrar desde la izquierda de la imagen, alineada con el haz, y el lado derecho del personaje debe quedar en sombra. Las sombras deben quedar unidas al modelo. Repetir con un overlay activo (Discord, Steam o RTSS) y comprobar que la interfaz de Solstice sigue apareciendo.
+
 ### Aviso de salida del selector
 
 Con tres personajes, pulsar Escape y comprobar que «¿SEGURO?», la pregunta, «Confirmar» y «Cancelar» conservan el brillo original de extremo a extremo. Verificar que no quedan rombos dorados encima del aviso ni debajo del borde inferior. Cancelar con Escape y comprobar que vuelven los tres rombos. Volver a abrir el aviso y confirmar la salida al escritorio.
