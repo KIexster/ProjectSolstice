@@ -6,7 +6,8 @@ Exercises Install-Solstice.ps1 against a disposable copy of a game folder. Never
 Builds a release with New-SolsticeRelease.ps1, creates <WorkDirectory>\game with a copy of destiny2.exe,
 a stand-in bin\x64\steam_api64.dll and root steam_api64.dll, then checks: -WhatIf changes nothing,
 install places the DLL and moves the root copy aside, Sunrise data is kept, -Restore undoes the latest
-transaction, -Uninstall returns the original files, and a tampered payload is refused.
+transaction, -Uninstall returns the original files, a clean install warns about missing campaign
+scripts, and a tampered payload is refused.
 .EXAMPLE
 .\Test-SolsticeInstaller.ps1 -GameExe 'F:\Games\Destiny 2\destiny2.exe' -PreviousDll 'F:\Games\Destiny 2\bin\x64\steam_api64.dll'
 #>
@@ -46,6 +47,7 @@ function Run([string[]] $Arguments, [string] $Script = $installer) {
 
 $r = Run @('-WhatIf');      Check 'WhatIf exits cleanly' ($r.Code -eq 0); Check 'WhatIf changes nothing' ((Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
 $r = Run @();               Check 'install exits cleanly' ($r.Code -eq 0)
+Check 'clean install warns about missing campaign scripts' ($r.Text -match 'Campaign scripts missing or empty' -and $r.Text -match 'mission_launchpad/mission_launchpad.lua')
 Check 'install places the Solstice DLL' ((Hash $binDll) -eq $solstice)
 Check 'install moves the root DLL aside' (-not (Test-Path -LiteralPath $rootDll))
 Check 'install keeps bin\x64\Sunrise' ((Get-Content -LiteralPath (Join-Path $game 'bin\x64\Sunrise\settings.json')) -eq '{"keep":"me"}')
@@ -59,7 +61,14 @@ Check 'launcher version matches executable' ($receipt.launcherVersion -match '^\
 Check 'Solstice version matches the DLL including Git revision' ($receipt.solsticeVersion -cmatch '^\d+\.\d+\.\d+-[0-9a-f]{7,40}$' -and
     $receipt.solsticeVersion -ceq (Get-Item $binDll).VersionInfo.ProductVersion)
 $r = Run @('-Restore');     Check 'restore returns the previous files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
+foreach ($name in 'lib/campaign.lua', 'lib/flow.lua', 'lib/mission_lib.lua', 'mission_launchpad/mission_launchpad.lua',
+    'mission_towerfall/mission_towerfall.lua', 'mission_journey/mission_journey.lua') {
+    $file = Join-Path $game "bin\x64\Sunrise\scripts\$name"
+    New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
+    Set-Content -LiteralPath $file -Value '-- stand-in'
+}
 $r = Run @();               $r = Run @('-Update'); Check 'update over an installation' ($r.Code -eq 0 -and (Hash $binDll) -eq $solstice)
+Check 'installed scripts silence the warning' ($r.Text -notmatch 'Campaign scripts missing')
 $r = Run @('-Uninstall');   Check 'uninstall returns the original files' ($r.Code -eq 0 -and (Hash $binDll) -eq $prevBin -and (Hash $rootDll) -eq $prevRoot)
 Check 'uninstall removes the launcher' (-not (Test-Path -LiteralPath $launcher))
 

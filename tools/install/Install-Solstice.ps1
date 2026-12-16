@@ -159,6 +159,18 @@ function Get-ComponentTargets([string] $Kind) {
     }
 }
 
+# The campaign scripts come from SunriseMissions and are not redistributed (ADR-008).
+# Keep this list in step with tools/launcher/src/campaign_content.h.
+function Get-MissingCampaignScripts([string] $Root) {
+    $scripts = Join-SafePath $Root 'bin/x64/Sunrise/scripts'
+    foreach ($name in 'lib/campaign.lua', 'lib/flow.lua', 'lib/mission_lib.lua', 'mission_launchpad/mission_launchpad.lua',
+        'mission_towerfall/mission_towerfall.lua', 'mission_journey/mission_journey.lua') {
+        $file = Join-SafePath $scripts $name
+        $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        if (!$item -or $item.PSIsContainer -or $item.Length -eq 0) { $name }
+    }
+}
+
 function Read-Release([string] $PackageRoot) {
     $manifest = Read-Object (Join-Path $PackageRoot 'release.json')
     if ($manifest.schema -ne 1 -or $manifest.product -cne 'Project Solstice' -or $manifest.gameBuild -ne 86657 -or
@@ -505,6 +517,15 @@ function Invoke-SolsticeInstall {
         Write-Host "Installed Project Solstice $($release.release)."
         Write-Host "Backup: $transaction"
         Write-Host 'Launch destiny2.exe normally. The top-left card reads PROJECT SOLSTICE.'
+        $missing = @(Get-MissingCampaignScripts $root)
+        if ($missing.Count) {
+            Write-Warning ("Campaign scripts missing or empty in bin\x64\Sunrise\scripts: " + ($missing -join ', ') +
+                '. New Light and the Red War will not start. Open the Solstice launcher, Campaigns, and use Import.')
+            # This file stays ASCII for Windows PowerShell 5.1: n tilde, a and i acute by code.
+            $n = [char]0xF1; $a = [char]0xE1; $i = [char]0xED
+            Write-Warning ("Faltan guiones de campa${n}a o est${a}n vac${i}os en bin\x64\Sunrise\scripts. Nueva Luz y la " +
+                "Guerra Roja no arrancar${a}n. Abre el launcher de Solstice, Campa${n}as, y usa Importar.")
+        }
     } finally { $lock.Dispose() }
 }
 
