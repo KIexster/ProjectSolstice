@@ -370,7 +370,7 @@ float3 selectionBackdrop(float2 q, float3 d)
     }
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
-    float3 veil = float3(1,0.94,0.84) * (48 * beam + 25 * motes + 8 * floorLight * floorLight);
+    float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma));
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
