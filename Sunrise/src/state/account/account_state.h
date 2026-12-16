@@ -205,9 +205,6 @@ struct CharacterState {
     AppearanceHeader appearanceHeader{};
     /** Each role's helmet tier earned from Gambit Prime role bounties; a bounty pays the next. */
     std::array<GambitPrimeHelmetTier, kGambitPrimeRoleCount> gambitPrimeHelmetTiers{};
-    /** False for a character predating appearance capture; both encoders fall back to the
-     * fixed default header when this is unset. */
-    bool appearanceHeaderValid{};
     friend bool operator==(const CharacterState&, const CharacterState&) = default;
 };
 

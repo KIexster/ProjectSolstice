@@ -194,7 +194,7 @@ static void test_intro(const fs::path& database) {
     assert(state::delete_character(ids[1], selectionMoved));
     assert(db::intro_stage(ids[1]) == Stage::none);
     const auto survivor = db::account().characters[1];
-    assert(survivor.soid == ids[2] && survivor.appearanceHeaderValid && survivor.appearanceHeader[0] == 13);
+    assert(survivor.soid == ids[2] && survivor.appearanceHeader[0] == 13);
     std::uint64_t reused{};
     assert(state::create_character(1, 0, 1, {}, reused));
     assert(reused == ids[1] && db::intro_stage(reused) == Stage::newLight);
