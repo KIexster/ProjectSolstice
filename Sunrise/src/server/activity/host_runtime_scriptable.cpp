@@ -2,6 +2,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <span>
 
 #include "../../middleware/bap/activity_message/mission_auth_patch.h"
 #include "../../middleware/bap/activity_message/sensor_auth_update.h"
@@ -126,6 +127,8 @@ void clear_reservation(Instance& instance) noexcept {
     return instance.view.outputPending && tail_eligible(request.kind)
            && instance.view.outputKind == OutputKind::scriptableOverride
            && tail_eligible(instance.pendingScriptable.kind)
+           && instance.pendingScriptable.expectedActivityClientGeneration
+                  == request.expectedActivityClientGeneration
            && instance.pendingScriptableTailCount < instance.pendingScriptableTail.size()
            && !pending_holds_target(instance, request.target);
 }
@@ -184,7 +187,8 @@ namespace detail {
            && left.dialogueCue == right.dialogueCue && left.bitCount == right.bitCount
            && left.byteCount == right.byteCount && left.channel == right.channel
            && left.channelValue == right.channelValue && left.channelHash == right.channelHash
-           && left.lifetimeState == right.lifetimeState && left.body == right.body
+           && left.lifetimeState == right.lifetimeState && left.activityFlag == right.activityFlag
+           && left.sequenceRetain == right.sequenceRetain && left.body == right.body
            && left.sdkCompiled == right.sdkCompiled
            && (!left.target.stateLocalRoster
                || same_group(left.stateLocalRosterGroup, right.stateLocalRosterGroup));
@@ -204,16 +208,26 @@ namespace detail {
     if (owned.expectedActivityClientGeneration == 0) {
         owned.expectedActivityClientGeneration = sourceGeneration;
     }
-    for (PendingScriptableOverride& retained : instance.scriptableAuthEstate) {
-        if (same_client_ref(retained.target, pending.target)) {
-            retained = owned;
-            return true;
+    bool retained = false;
+    for (PendingScriptableOverride& existing : instance.scriptableAuthEstate) {
+        if (same_client_ref(existing.target, pending.target)) {
+            existing = owned;
+            retained = true;
+            break;
         }
     }
-    try {
-        instance.scriptableAuthEstate.push_back(owned);
-    } catch (const std::bad_alloc&) {
-        return false;
+    if (!retained) {
+        try {
+            instance.scriptableAuthEstate.push_back(owned);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    }
+    // A dialogue body is a pulse the client plays once per apply, so the projection carries it to
+    // each link once: the links whose cursor is behind this revision still owe the line.
+    if (pending.kind == ScriptableOverrideKind::dialogue) {
+        instance.view.dialogueRevision =
+            (std::max)(instance.view.dialogueRevision, pending.revision);
     }
     return true;
 }
@@ -256,8 +270,15 @@ retained_sequence_combatant(const Instance& instance, const ScriptableRequest& r
         && instance->view.scriptableRevision + 1 == reservation->revision;
     const bool burst = request.burstMember && request.expectedRevision != 0
                        && tail_eligible(request.kind) && instance != nullptr;
-    if ((request.kind == ScriptableOverrideKind::combatantSequence
-         && (instance == nullptr || retained_sequence_combatant(*instance, request) == nullptr))
+    // Only one control is in flight, so the committed list is the one this change lands on.
+    auto activityFlags =
+        instance != nullptr ? instance->view.activityFlags : scene::ActivityFlags{};
+    const bool activityFlagFits =
+        request.activityFlag.key == 0
+        || scene::apply_activity_flag(activityFlags, request.activityFlag);
+    if (!activityFlagFits
+        || (request.kind == ScriptableOverrideKind::combatantSequence
+            && (instance == nullptr || retained_sequence_combatant(*instance, request) == nullptr))
         || (!burst && has_queued_control(request.binding))
         || (!burst && instance != nullptr && instance->view.outputPending)
         || (!burst && reservation != nullptr && !ownsReservation)
@@ -361,9 +382,13 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
     pending.expectedActivityClientGeneration = request.expectedActivityClientGeneration;
     std::size_t written = 0;
     std::size_t writtenBits = 0;
+    auto patchFields = middleware::bap::activity_message::mission_auth_patch::kAllFields;
     bool encoded = untargeted || guard != nullptr;
     if (encoded && request.kind == ScriptableOverrideKind::lifetime) {
-        pending.lifetimeState = request.lifetimeState;
+        // A flag change keeps the lifetime every earlier output on this slot committed.
+        pending.lifetimeState =
+            request.activityFlag.key != 0 ? instance->view.lifetimeState : request.lifetimeState;
+        pending.activityFlag = request.activityFlag;
     } else if (encoded && request.kind == ScriptableOverrideKind::squad) {
         std::uint32_t generation = 0;
         encoded = request.requestedCountLength <= request.requestedCounts.size();
@@ -381,18 +406,21 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
                 candidate.squad.hasLast = candidate.squad.last != 0;
                 break;
             }
-            encoded = encoded && squad::next_generation(candidate.squad, generation)
-                      && squad::encode({counts,
-                                        generation,
-                                        request.squadMode,
-                                        request.nameHash,
-                                        request.squadAuthoredProfile,
-                                        request.squadDestination,
-                                        request.squadSpawnRule},
-                                       candidate.squad,
-                                       pending.body,
-                                       written,
-                                       writtenBits);
+            encoded = encoded && squad::next_generation(candidate.squad, generation);
+            const squad::Preset preset{counts,
+                                       generation,
+                                       request.squadMode,
+                                       request.nameHash,
+                                       request.squadAuthoredProfile,
+                                       request.squadDestination,
+                                       request.squadSpawnRule,
+                                       request.squadTemperaments};
+            encoded = encoded
+                      && squad::encode(preset, candidate.squad, pending.body, written, writtenBits);
+            if (encoded && written <= pending.body.size()) {
+                log_squad_body(
+                    request.target, preset, std::span(pending.body).first(written), writtenBits);
+            }
         }
         pending.generation = generation;
         if (writtenBits <= (std::numeric_limits<std::uint16_t>::max)()) {
@@ -416,7 +444,8 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
                                       request.objectiveIndex,
                                       request.entryIndex,
                                       request.objectiveReserved,
-                                      request.objectiveRefreshAwareness};
+                                      request.objectiveRefreshAwareness,
+                                      request.squadTemperaments};
         encoded = encoded
                   && objective::next_request(previous,
                                              request.expectedObjectiveRevision,
@@ -427,11 +456,14 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
             written = objective::byte_count(assignment);
             pending.bitCount = static_cast<std::uint16_t>(objective::bit_count(assignment));
             pending.generation = assignment.revision;
+            patchFields = objective::patch_fields(assignment, previous);
             encoded = objective::encode(assignment, std::span(pending.body).first(written));
         }
     } else if (encoded && request.kind == ScriptableOverrideKind::combatantChannel) {
         std::uint32_t revision = 0;
-        encoded = auth::next_type2_revision(candidate.type2, revision);
+        encoded = auth::next_type2_revision(candidate.type2, revision)
+                  && actor_program::committed_spawn_generation(
+                      *instance, request.target, candidate, candidate.type2.spawnGeneration);
         candidate.type2.revision = revision;
         encoded =
             encoded && auth::set_type2_channel(candidate.type2, request.channelHash, request.value)
@@ -445,10 +477,18 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
         pending.channelValue = request.value;
         pending.generation = revision;
     } else if (encoded && request.kind == ScriptableOverrideKind::combatantBinding) {
+        // A spawning binding carries the next spawn revision itself: one spawn edge, with the
+        // combatant already waiting for its squad member, so it never makes an actor of its own.
         std::uint32_t revision = 0;
-        encoded = auth::next_type2_revision(candidate.type2, revision);
+        std::uint32_t spawn = 0;
+        encoded = auth::next_type2_revision(candidate.type2, revision)
+                  && actor_program::committed_spawn_generation(
+                      *instance, request.target, candidate, spawn)
+                  && (!request.active || spawn < squad::kMaximumGeneration);
         candidate.type2.revision = revision;
+        candidate.type2.spawnGeneration = request.active ? spawn + 1U : spawn;
         candidate.type2.actorBinding = auth::Type2ActorBinding::squadMember;
+        pending.actorSpawnGeneration = request.active ? spawn + 1U : 0U;
         encoded =
             encoded
             && auth::encode_type2_channels(candidate.type2, pending.body, written, writtenBits);
@@ -462,6 +502,10 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
                && (request.kind == ScriptableOverrideKind::combatantProgram
                    || request.kind == ScriptableOverrideKind::combatantRetirement)) {
         encoded = actor_program::encode(*instance, request, candidate, pending, written);
+    } else if (encoded && request.kind == ScriptableOverrideKind::combatantControls) {
+        encoded = actor_program::encode_controls(*instance, request, pending, written);
+    } else if (encoded && request.kind == ScriptableOverrideKind::combatantDelivery) {
+        encoded = actor_program::encode_delivery(*instance, request, candidate, pending, written);
     } else if (encoded && request.kind == ScriptableOverrideKind::combatantSequence) {
         const auto* const retained = retained_sequence_combatant(*instance, request);
         std::size_t bits = 0;
@@ -480,12 +524,22 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
         pending.generation = generation;
     } else if (encoded
                && (request.kind == ScriptableOverrideKind::interactableObject
-                   || request.kind == ScriptableOverrideKind::damageWatch)) {
+                   || request.kind == ScriptableOverrideKind::interactableObjectInPlace
+                   || request.kind == ScriptableOverrideKind::damageWatch
+                   || request.kind == ScriptableOverrideKind::hopOn
+                   || request.kind == ScriptableOverrideKind::objectChannels
+                   || request.kind == ScriptableOverrideKind::engagement)) {
         encoded = counter_auth::encode(*instance, request, candidate, pending, written);
     } else if (encoded && request.kind == ScriptableOverrideKind::ghostLink) {
         encoded = ghost_link::encode(*instance, request, candidate, pending, written);
     } else if (encoded && request.kind == ScriptableOverrideKind::object) {
-        pending.bitCount = static_cast<std::uint16_t>(auth::kType4BitCount);
+        auth::Type4Preset preset{};
+        preset.entryIndex = request.entryIndex;
+        preset.active = request.active;
+        preset.location = request.objectLocation;
+        preset.capturePlate = request.capturePlate;
+        preset.position = request.position;
+        pending.bitCount = static_cast<std::uint16_t>(auth::type4_bit_count(preset));
         std::int32_t generation = 0;
         std::uint32_t retainedGeneration = 0;
         encoded = counter_auth::previous_revision(*instance, request.target, 0, retainedGeneration);
@@ -495,18 +549,40 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
             candidate.type4.last = static_cast<std::int32_t>(retainedGeneration);
             candidate.type4.hasLast = true;
         }
-        encoded = encoded && auth::next_type4_generation(candidate.type4, generation)
-                  && auth::encode_type4({generation, request.entryIndex, request.active},
-                                        candidate.type4,
-                                        pending.body,
-                                        written);
+        const bool inPlace = request.position.present;
+        if (inPlace) {
+            // Same generation: the client updates the live object's components in place.
+            encoded = encoded && candidate.type4.hasLast && candidate.type4.last > 0;
+            generation = candidate.type4.last;
+            // The Host owns the lane sequence; the retained position body holds the last one.
+            std::uint32_t lastSequence = 0;
+            const auto* retained = actor_program::retained(*instance, request.target);
+            if (encoded && retained != nullptr
+                && retained->bitCount == auth::kType4PositionChildBitCount) {
+                encoded = counter_auth::previous_revision(
+                    *instance, request.target, auth::kType4PositionSequenceOffset, lastSequence);
+            }
+            encoded =
+                encoded
+                && lastSequence < middleware::bap::activity_message::auth_fields::kMaximumCounter;
+            preset.position.revision = static_cast<std::int32_t>(lastSequence + 1U);
+        } else {
+            encoded = encoded && auth::next_type4_generation(candidate.type4, generation);
+        }
+        preset.generation = generation;
+        encoded = encoded && auth::encode_type4(preset, candidate.type4, pending.body, written);
         pending.generation = static_cast<std::uint64_t>(generation);
+        pending.inPlace = inPlace;
     } else if (encoded && request.kind == ScriptableOverrideKind::sequence) {
         pending.bitCount = static_cast<std::uint16_t>(auth::kType5BitCount);
-        std::uint8_t revision = 0;
-        encoded = auth::next_type5_revision(candidate.type5, revision)
-                  && auth::encode_type5({revision}, candidate.type5, pending.body, written);
+        const auth::Type5Selection& selection = request.sequenceSelection;
+        std::uint8_t revision = candidate.type5.last;
+        encoded =
+            (selection.retain ? candidate.type5.hasLast
+                              : auth::next_type5_revision(candidate.type5, revision))
+            && auth::encode_type5({revision, selection}, candidate.type5, pending.body, written);
         pending.generation = revision;
+        pending.sequenceRetain = selection.retain;
     } else if (encoded && request.kind == ScriptableOverrideKind::cinematic) {
         pending.bitCount = static_cast<std::uint16_t>(auth::kType6BitCount);
         std::uint32_t generation = 0;
@@ -572,7 +648,12 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
         std::uint32_t generation = 0;
         encoded = next_authored_scene_generation(candidate.authoredSceneGeneration, generation)
                   && scene::encode_authored_scene_auth(
-                      generation, request.sceneDependencies, pending.body, written, bits);
+                      generation,
+                      request.sceneDependencies,
+                      pending.body,
+                      written,
+                      bits,
+                      std::span(&request.sceneEventKey, request.sceneEventKey != 0 ? 1U : 0U));
         pending.bitCount = static_cast<std::uint16_t>(bits);
         pending.generation = generation;
     } else if (encoded
@@ -636,6 +717,7 @@ void apply_scriptable_control(const ScriptableRequest& request, std::uint64_t no
                                     previousBits,
                                     patch,
                                     pending.bitCount,
+                                    patchFields,
                                     pending.body,
                                     written,
                                     composedBits);

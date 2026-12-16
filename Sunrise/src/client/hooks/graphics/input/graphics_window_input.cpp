@@ -8,6 +8,7 @@
 #include "../../../../core/ui/modules/loadout/loadout.h"
 #include "../../../../core/ui/modules/logs/logs.h"
 #include "../../../../core/ui/runtime/ui_visibility_runtime.h"
+#include "../../../diagnostics/test_input/test_input.h"
 #include "../renderer/renderer.h"
 #include "core/threading/srw_lock.h"
 #include "input.h"
@@ -29,7 +30,7 @@ Binding g_binding{};
 std::atomic_uint g_activeCallbacks{};
 core::threading::SrwLock g_inputLock{};
 
-/** Counts active procedure calls so teardown can be retried before module unload. */
+/** Counts active calls so teardown can wait. /EHs runs its destructor when an exception passes. */
 class CallbackGuard final {
 public:
     /** Counts this call in before any binding state is read. */
@@ -64,12 +65,13 @@ public:
 
 /**
  * Calls the original procedure. The input lock must be released first, since game code runs.
+ * Not noexcept: exceptions from the game's procedure must unwind through, as without Sunrise.
  * @param original Procedure captured when the message entered this subclass.
  * @param message Win32 message ID.
  * @return Result from the original procedure, or DefWindowProc when there is none.
  */
 [[nodiscard]] LRESULT
-forward(WNDPROC original, HWND window, UINT message, WPARAM word, LPARAM value) noexcept {
+forward(WNDPROC original, HWND window, UINT message, WPARAM word, LPARAM value) {
     if (original == nullptr) {
         return DefWindowProcW(window, message, word, value);
     }
@@ -78,10 +80,11 @@ forward(WNDPROC original, HWND window, UINT message, WPARAM word, LPARAM value) 
 
 /**
  * Lets the presentation message through and captures only the input the UI asked for.
+ * Not noexcept, like forward: a noexcept frame turns a passing exception into std::terminate.
  * @param message Win32 message ID.
  * @return The capture result, or the original procedure's result.
  */
-LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM word, LPARAM value) noexcept {
+LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM word, LPARAM value) {
     const CallbackGuard callbackGuard;
     const WNDPROC original = original_for(window);
     if (message == kRequiredForwardMessage) {
@@ -96,6 +99,13 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM word, LPARAM
     if (message == WM_CAPTURECHANGED) {
         // ReleaseCapture sends this synchronously while Dear ImGui owns the renderer lock.
         return forward(original, window, message, word, value);
+    }
+    if (diagnostics::test_input::handle(window, message, word, value)
+        || diagnostics::test_input::foreign_mouse(message, word)) {
+        return 0;
+    }
+    if (message == WM_INPUT && diagnostics::test_input::foreign_raw_input(value)) {
+        return DefWindowProcW(window, message, word, value);
     }
     // The toggle key is ours in both states, so the game cannot see half of a press.
     const bool toggleKey =

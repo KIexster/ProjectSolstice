@@ -15,22 +15,16 @@ namespace sunrise::server::activity::mission {
  * region has no findable objects until it transitions. Message 12 is the only mid-activity move.
  * @param instance Runtime instance whose state selection just published.
  * @param plan Published plan naming the target region and its bubble.
+ * @param arrivalSpawnHash Spawn set the selection chose and dispatch proved, or zero.
  */
 void arm_state_region_teleport(RuntimeInstance& instance,
-                               const server::bap::ActivityMissionSeedPlan& plan) noexcept {
+                               const server::bap::ActivityMissionSeedPlan& plan,
+                               std::uint32_t arrivalSpawnHash) noexcept {
     namespace membership = ::sunrise::state::activity::membership;
     const auto& destination = instance.view.binding.destination;
     if (destination.packageNameLength == 0
         || destination.packageNameLength > destination.packageName.size()
         || plan.effectiveRegion > static_cast<std::uint32_t>(membership::kMaximumSliceSetIndex)) {
-        return;
-    }
-    const std::int32_t reported = membership::player_region(instance.view.binding.sessionId);
-    // A sibling-state transition still needs the host teleport to order the spawn.
-    if (reported == static_cast<std::int32_t>(plan.effectiveRegion)) {
-        // Already there. Clear any earlier arm so the mirror owns the block again.
-        static_cast<void>(membership::arm_host_teleport(
-            instance.view.binding.sessionId, membership::kAbsentSliceSetIndex, 0));
         return;
     }
     namespace dest = ::sunrise::state::activity::destination;
@@ -42,9 +36,12 @@ void arm_state_region_teleport(RuntimeInstance& instance,
     const bool declaredAnswers =
         declared != 0 && dest::spawn_set_slice_set(destination, declared, target) == target;
     const bool armed =
-        membership::arm_host_teleport(instance.view.binding.sessionId,
-                                      static_cast<std::int32_t>(plan.effectiveRegion),
-                                      declaredAnswers ? declared : dest::kAbsentSpawnSetHash);
+        server::bap::arm_shared_mission_region(instance.view.binding,
+                                               instance.view.activityClientGeneration,
+                                               static_cast<std::int32_t>(plan.effectiveRegion),
+                                               arrivalSpawnHash != 0 ? arrivalSpawnHash
+                                               : declaredAnswers     ? declared
+                                                                     : dest::kAbsentSpawnSetHash);
     log_line(core::log::Level::info,
              &instance,
              "state_region",

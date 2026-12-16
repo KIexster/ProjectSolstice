@@ -224,8 +224,11 @@ struct SlotCounts final {
     ImGui::TableSetupColumn("object", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("slot");
     table_layout::frozen_headers();
+    int occurrenceRow = 0;
     for (const sdk::format::Occurrence& occurrence :
          sdk::scenario_occurrences(catalog, *scenario)) {
+        // One object can sit in several occurrences, so a slot row alone is not a unique id.
+        const int occurrenceId = occurrenceRow++;
         if (occurrence.objectIndex >= objects.size()) {
             continue;
         }
@@ -244,12 +247,14 @@ struct SlotCounts final {
             ++counts.listed;
             table_layout::next_row();
             ImGui::TableNextColumn();
+            ImGui::PushID(occurrenceId);
             ImGui::PushID(static_cast<int>(slotRow));
             std::array<char, 96> label{};
             label_of(name.empty() ? std::string_view("unnamed") : name, label);
             if (table_layout::selectable(label.data(), slotRow == selected)) {
                 selected = slotRow;
             }
+            ImGui::PopID();
             ImGui::PopID();
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(objectId.data(), objectId.data() + objectId.size());
@@ -398,11 +403,13 @@ void draw_engagement(const sdk::BoundView& view) noexcept {
         preset.revision = static_cast<std::int16_t>(g_engagementRevision);
         std::array<std::byte, scriptable_auth::kType70ByteCount> body{};
         std::size_t written = 0;
-        if (!scriptable_auth::encode_type70(preset, body, written) || written != body.size()) {
+        std::size_t bitCount = 0;
+        if (!scriptable_auth::encode_type70(preset, body, written, bitCount)
+            || written != body.size()) {
             remember("send", "encoder refused");
         } else {
             const devices::Status status = devices::apply_auth_slot(
-                view, g_engagementRow, body, scriptable_auth::kType70BitCount);
+                view, g_engagementRow, body, static_cast<std::uint16_t>(bitCount));
             remember("send", devices::status_name(status));
         }
     }

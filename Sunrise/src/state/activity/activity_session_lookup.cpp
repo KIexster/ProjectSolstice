@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "../runtime/storage/internal.h"
+#include "member_selection.h"
 #include "runtime.h"
 #include "transactions/internal.h"
 
@@ -22,6 +23,33 @@ bool contains(std::uint64_t sessionId) noexcept {
         }
     }
     ReleaseSRWLockShared(&runtime::storage::g_stateLock);
+    return found;
+}
+
+bool native_clock_origin(std::uint64_t sessionId,
+                         std::uint64_t createdRevision,
+                         std::uint64_t nowMilliseconds,
+                         bool start,
+                         std::uint64_t& origin,
+                         bool& started) noexcept {
+    origin = 0;
+    started = false;
+    AcquireSRWLockExclusive(&runtime::storage::g_stateLock);
+    ActivityState& state = runtime::storage::g_state.activity;
+    const std::size_t slot = transactions::find_session(state, sessionId);
+    const bool found =
+        slot < kSessionCapacity && state.sessions[slot].createdRevision == createdRevision;
+    if (found) {
+        SessionRecord& record = state.sessions[slot];
+        // Clock bookkeeping must not invalidate the join plan's membership revisions.
+        if (start && !record.nativeClockStarted) {
+            record.nativeClockOriginMilliseconds = nowMilliseconds;
+            record.nativeClockStarted = true;
+        }
+        started = record.nativeClockStarted;
+        origin = record.nativeClockOriginMilliseconds;
+    }
+    ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
     return found;
 }
 
@@ -76,6 +104,12 @@ bool snapshot_session_roster(std::span<SessionRosterRow> output, std::size_t& co
         row.binding.createdRevision = record.createdRevision;
         row.binding.timeOrigin = record.timeOrigin;
         row.memberKey = record.memberKey;
+        for (std::size_t member = 0; member < kInvalidMemberRow; ++member) {
+            if (const auto* identity = member_identity(record, member)) {
+                row.presentMemberKey = member == 0 ? record.memberKey : identity->memberKey;
+                break;
+            }
+        }
         row.joinIdentity =
             record.membership.hasIdentity ? record.membership.identity.joinIdentity : 0;
         row.joinedRevision = record.joinedRevision;

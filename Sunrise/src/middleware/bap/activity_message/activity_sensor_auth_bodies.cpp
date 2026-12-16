@@ -1,9 +1,12 @@
+#include "../../content/packages/schema/generated/tag_classes_808000.h"
 #include "auth_schema_catalog.h"
 #include "map_generator_auth.h"
 #include "sensor_auth_update.h"
 
 namespace sunrise::middleware::bap::activity_message::sensor_auth_update {
 namespace {
+
+namespace generated = middleware::content::packages::schema::generated;
 
 namespace bits = encoding::bits;
 
@@ -26,6 +29,8 @@ constexpr std::uint8_t kSlotTypeActivityTimer = 18;
 /** Body widths, each checked against the writer after the body is written. */
 constexpr std::size_t kParticipationBits = 192;
 constexpr std::size_t kParticipationRegionBits = 32;
+/** One raw activity-flag id; the list's 6-bit count is part of the fixed width. */
+constexpr std::size_t kActivityFlagBits = 32;
 constexpr std::size_t kLifetimeBits = 520;
 constexpr std::size_t kConfigurationBits = 35;
 constexpr std::size_t kPackageBits = 7;
@@ -38,17 +43,23 @@ constexpr std::uint32_t kDefaultReviveDelayHalf = 0x4200U;
 /** A packed region is bubble times eight plus the state ordinal. */
 constexpr std::uint32_t kStatesPerBubble = 8;
 /**
- * Empty map-generator body, schema `0x80805007`.
+ * Lifetime field `.2`: whether the activity admits fireteam joins and invites. The client stores
+ * the bit at roster object `+0x180+2`; a zero locks its fireteam session (closed flag 8), so a
+ * member who returns to orbit is refused `not-joinable` on the way back in.
+ */
+constexpr std::uint32_t kActivityAllowsFireteamJoin = 1;
+/**
+ * Empty map-generator body.
  * Two 475-bit records, a u32, then fixed arrays of 32 and 64 u8. The fixed array lengths apply
  * even with both dynamic arrays empty; counting one byte each truncates the body by 752 bits.
  */
 constexpr std::size_t kMapGeneratorBits = map_generator_auth::kBitCount;
 /**
- * Player-monitor body, schema `0x80809532`: a slot reference then a biased i32.
+ * Player-monitor body: a slot reference then a biased i32.
  * Fixed width: no presence bit and no array, so there is exactly one legal length.
  */
 constexpr std::size_t kPlayerMonitorBits = 32 + 7 + 16 + 32;
-/** Clock window, schema `0x808099C4`: a bool, five u64 and a raw u32, every field unbiased. */
+/** Clock window: a bool, five u64 and a raw u32, every field unbiased. */
 constexpr std::size_t kClockWindowBits = 1 + 5 * 64 + 32;
 /** Words in the clock window. */
 constexpr std::size_t kClockWindowWords = 5;
@@ -91,13 +102,26 @@ constexpr std::uint32_t kRegionBias = 0x80000000;
 constexpr std::uint32_t kAwaitingClientSync = 2;
 /** Neutral runtime-i32 override that forces the type-17 waiting selector to zero. */
 constexpr std::uint32_t kWaitingSwitchKey = 0xB3C1251B;
-constexpr std::uint32_t kWaitingSwitchClass = 0x80800007;
+constexpr std::uint32_t kWaitingSwitchClass = generated::SI32Element::kClass;
 /** Type 17 carries 3 spawn overrides. Wire zero stores index -1 and disables one. */
 constexpr std::size_t kSpawnOverrideCount = 3;
 constexpr std::uint8_t kSpawnOverrideIndexWidth = 10;
 constexpr std::uint32_t kSpawnOverrideIndexBias = 1;
 /** Type 67 maps the 32 spawn-key ordinals to themselves, matching its constructor. */
 constexpr std::size_t kSpawnKeyCount = 32;
+/** The participation record's activity-flag count is six bits wide. */
+constexpr std::uint8_t kActivityFlagCountWidth = 6;
+static_assert(kActivityFlagCapacity < (std::size_t{1} << kActivityFlagCountWidth));
+
+/** Writes the participation record's activity-flag list: its count, then each raw id. */
+[[nodiscard]] bool write_activity_flags(bits::Writer& writer, const Snapshot& snapshot) noexcept {
+    const auto keys = std::span(snapshot.activityFlags.keys).first(snapshot.activityFlags.count);
+    bool encoded = writer.write(snapshot.activityFlags.count, kActivityFlagCountWidth);
+    for (const std::uint32_t key : keys) {
+        encoded = encoded && writer.write(key, kActivityFlagBits);
+    }
+    return encoded;
+}
 
 /**
  * Writes the participation body, which binds the player and latches the region.
@@ -106,7 +130,9 @@ constexpr std::size_t kSpawnKeyCount = 32;
  * @param snapshot Message input.
  * @return True when the body fits.
  */
-[[nodiscard]] bool write_participation(bits::Writer& writer, const Snapshot& snapshot) noexcept {
+[[nodiscard]] bool write_participation(bits::Writer& writer,
+                                       const Snapshot& snapshot,
+                                       std::uint64_t playerKey) noexcept {
     // An optional field's value follows its presence bit, so sending +0 shifts everything below.
     bool encoded = writer.write(snapshot.hasRegion ? 1U : 0U, kPresenceWidth);
     if (encoded && snapshot.hasRegion) {
@@ -114,14 +140,15 @@ constexpr std::size_t kSpawnKeyCount = 32;
     }
     // The participation record is this body's head, so struct +8 and +10 are record +8 and +10.
     // Record +8 is step 36 task 9's own term and +10 is the spawn gate's.
-    // Record +56, the team index, 5 bits at bias 1, must equal the membership blob's team byte.
+    // Record +56's assignment, 5 bits at bias 1, must equal the membership blob's A.P2 value.
     return encoded && writer.write(0, kPresenceWidth) && writer.write(1, kPresenceWidth)
            && writer.write(1, kPresenceWidth) && writer.write(1, kPresenceWidth)
            && writer.write(0, kPresenceWidth) && writer.write(1, 3) && writer.write(1, 2)
            && writer.write(0, 3) && writer.write(0, 32) && writer.write(1, 5)
            && writer.write(0, kPresenceWidth) && writer.write(0, 3)
-           && writer.write(1, kPresenceWidth) && writer.write(snapshot.playerKey, 64)
-           && writer.write(0, 5) && writer.write(3, 6) && writer.write(0, 6)
+           && writer.write(1, kPresenceWidth)
+           && writer.write(playerKey != 0 ? playerKey : snapshot.playerKey, 64)
+           && writer.write(0, 5) && writer.write(3, 6) && write_activity_flags(writer, snapshot)
            && writer.write(0, 6)
            // Byte 736 bypasses the respawn countdown. Byte 737 holds the spawn while the client
            // loads. The revive delay stays authored unless a darkness policy is set.
@@ -148,7 +175,8 @@ constexpr std::size_t kSpawnKeyCount = 32;
     // name hash; zero is a hash that no row matches.
     bool encoded =
         writer.write(std::uint32_t{snapshot.lifetime} + kLifetimeBias, kLifetimeWidth)
-        && writer.write(1, 3) && writer.write(0, kPresenceWidth) && writer.write(kSignedZero, 32)
+        && writer.write(1, 3) && writer.write(kActivityAllowsFireteamJoin, kPresenceWidth)
+        && writer.write(kSignedZero, 32)
         && writer.write(kEmptyNameHash, 32)
         // `.5` names the published region's bubble; a disabled darkness policy sends -1.
         && writer.write(snapshot.hasDarknessPolicy && !snapshot.darknessEnabled ? kSignedMinusOne
@@ -190,7 +218,7 @@ constexpr std::size_t kSpawnKeyCount = 32;
 }
 
 /**
- * Writes the hard-wipe globals body, schema `0x808099BF`.
+ * Writes the hard-wipe globals body.
  * Fixed width: no presence bit, no array and no variant field, so one legal length.
  * @param writer Body writer.
  * @return True when the body fits.
@@ -204,7 +232,7 @@ constexpr std::size_t kSpawnKeyCount = 32;
 }
 
 /**
- * Writes the activity-timer body, schema `0x80809919`.
+ * Writes the activity-timer body.
  * The trailing signed word carries the same `+2^31` bias as the other signed fields here.
  * @param writer Body writer.
  * @return True when the body fits.
@@ -236,7 +264,11 @@ auth_body_bits(const Snapshot& snapshot, std::uint8_t slotType, bool carriesPlay
         return carriesPlayerKey
                    ? kParticipationBits + (snapshot.hasRegion ? kParticipationRegionBits : 0)
                          + (snapshot.hasDarknessPolicy ? kHalfWidth : 0U)
+                         + snapshot.activityFlags.count * kActivityFlagBits
                    : 0;
+    }
+    if (slotType == scoreboard_record::kSlotType && snapshot.hasScoreboard) {
+        return scoreboard_record::record_body_bits(snapshot.scoreboard);
     }
     if (slotType == kSlotTypeLifetime) {
         return kLifetimeBits;
@@ -272,12 +304,15 @@ auth_body_bits(const Snapshot& snapshot, std::uint8_t slotType, bool carriesPlay
 bool write_auth_body(bits::Writer& writer,
                      const Snapshot& snapshot,
                      std::uint8_t slotType,
-                     bool carriesPlayerKey) noexcept {
+                     bool carriesPlayerKey,
+                     std::uint64_t playerKey) noexcept {
     const std::size_t start = writer.bit_count();
     const std::size_t expected = auth_body_bits(snapshot, slotType, carriesPlayerKey);
     bool encoded = true;
     if (slotType == kSlotTypeParticipation && carriesPlayerKey) {
-        encoded = write_participation(writer, snapshot);
+        encoded = write_participation(writer, snapshot, playerKey);
+    } else if (slotType == scoreboard_record::kSlotType && snapshot.hasScoreboard) {
+        encoded = scoreboard_record::write_record_body(writer, snapshot.scoreboard);
     } else if (slotType == kSlotTypeLifetime) {
         encoded = write_lifetime(writer, snapshot);
     } else if (slotType == kSlotTypeConfiguration) {

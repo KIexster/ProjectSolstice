@@ -1,71 +1,184 @@
 #include <algorithm>
+#include <cstddef>
+#include <limits>
 
+#include "../../../../state/build_data/items/quest_initialization.h"
+#include "../reader/typed_array.h"
+#include "../schema/generated/tag_classes_80802d.h"
+#include "../schema/generated/tag_classes_80802e.h"
+#include "../schema/generated/tag_classes_808030.h"
+#include "../schema/generated/tag_classes_808077.h"
+#include "../schema/generated/tag_classes_808078.h"
+#include "../schema/generated/tag_classes_80807a.h"
+#include "../schema/generated/tag_classes_80807b.h"
+#include "../schema/generated/tag_classes_80807c.h"
+#include "../schema/generated/tag_classes_80807d.h"
+#include "../schema/generated/tag_classes_80809f.h"
 #include "definition_index_table.h"
 #include "internal.h"
 #include "items.h"
+#include "unlock_expression.h"
 
 namespace sunrise::middleware::content::packages::tables::items {
 namespace {
 
+namespace generated = schema::generated;
+
 /** The signed stack limit comes before the bucket id. */
-constexpr std::size_t kMaxStackSizeOffset = 180;
+constexpr std::size_t kMaxStackSizeOffset =
+    offsetof(generated::ItemDefinition, inventoryItemBlock.maximumStack);
 /** A nonzero predicate byte marks an instanced definition. */
-constexpr std::size_t kInstancedOffset = 187;
+constexpr std::size_t kInstancedOffset =
+    offsetof(generated::ItemDefinition, inventoryItemBlock.instanced);
+/** Item tier: 1 common through 5 exotic, and 0 for rows outside the ladder such as currencies. */
+constexpr std::size_t kTierOffset = offsetof(generated::ItemDefinition, inventoryItemBlock.tier);
 /**
- * Definition byte 186 is the item tier: 1 common, 2 uncommon, 3 rare, 4 legendary, 5 exotic, and
- * 0 for rows outside the rarity ladder such as currencies. Confirmed against every installed
- * legendary weapon and armor row and the currency rows.
+ * The manifest's stack-unique label, as the FNV-1 hash of its string. Unnamed in the generated
+ * layout; 12,922 of the 15,470 shipped items hold the empty string's hash here.
  */
-constexpr std::size_t kTierOffset = 186;
+constexpr std::size_t kStackUniqueLabelOffset =
+    offsetof(generated::ItemDefinition, inventoryItemBlock.unk0);
+/**
+ * The manifest's recovery bucket as a runtime bucket id, or all bits set when it has none. The
+ * unnamed byte after the bucket; shipped items name the 21-row FIFO bucket 34, 28, 37 or none.
+ */
+constexpr std::size_t kRecoveryBucketOffset =
+    offsetof(generated::ItemDefinition, inventoryItemBlock.gap9);
+/**
+ * The second and third bytes after the instanced predicate hold 0 or 1. The client's change-record
+ * writer turns them into the policy bits that skip the acquisition toast and count, or only the
+ * toast. Unnamed in the generated layout; 680 shipped items set the first and 2 the second.
+ */
+constexpr std::size_t kQuietAcquisitionOffset =
+    offsetof(generated::ItemDefinition, inventoryItemBlock.gapC) + 1;
+constexpr std::size_t kToastlessAcquisitionOffset = kQuietAcquisitionOffset + 1;
+// Pins the offsets the unnamed fields above were measured at against a regenerated layout.
+static_assert(kStackUniqueLabelOffset == 176 && kRecoveryBucketOffset == 185
+              && kQuietAcquisitionOffset == 189);
 /** The equipment block is self-relative from this offset, zero when absent. */
-constexpr std::size_t kEquipmentBlockOffset = 16;
-/** The equipment block stores its signed slot id here. */
-constexpr std::size_t kEquipmentSlotOffset = 24;
+constexpr std::size_t kEquipmentBlockOffset =
+    offsetof(generated::ItemDefinition, equippingItemBlock);
+/** The slot is read as an i32 over the u16 field and two gap bytes; nonzero gap means no slot. */
+constexpr std::size_t kEquipmentSlotOffset = offsetof(generated::ItemEquippingBlock, equipmentSlot);
+static_assert(kEquipmentSlotOffset + sizeof(std::int32_t) <= sizeof(generated::ItemEquippingBlock));
 /** The socket entry list block is self-relative from this offset, zero when absent. */
-constexpr std::size_t kSocketEntryListBlockOffset = 128;
-/** A present block declares 12 bytes. A shorter tail is not a block. */
-constexpr std::size_t kSocketEntryListBlockSize = 12;
+constexpr std::size_t kSocketEntryListBlockOffset =
+    offsetof(generated::ItemDefinition, talentGridItemBlock);
+/** A present block holds the two-byte list index. A shorter tail is not a block. */
+constexpr std::size_t kSocketEntryListBlockSize = sizeof(generated::ItemTalentGridBlock);
+constexpr std::size_t kSocketEntryListIndexOffset =
+    offsetof(generated::ItemTalentGridBlock, socketEntryListIndex);
 /** Equipment slots run from 0 through 19. */
 constexpr std::int32_t kEquipmentSlotCount = 20;
 /** A socket entry stores its type index first and its initial plug next. */
-constexpr std::size_t kSocketTypeOffset = 0;
-constexpr std::size_t kSocketPlugOffset = 2;
-/** Fixed fields end after the instanced predicate. */
-constexpr std::size_t kFixedFieldEnd = kInstancedOffset + 1;
-/** Optional plug category used to expand three native reusable plug families. */
-constexpr std::size_t kPlugCategoryOffset = 392;
+constexpr std::size_t kSocketTypeOffset = offsetof(generated::ItemOrdinarySocketEntry, socketType);
+constexpr std::size_t kSocketPlugOffset =
+    offsetof(generated::ItemOrdinarySocketEntry, initialPlugItem);
+/** The action block is self-relative from this offset; every shipped item has one. */
+constexpr std::size_t kActionBlockOffset = offsetof(generated::ItemDefinition, actionItemBlock);
+constexpr std::uint32_t kActionBlockClass = generated::C80807ad8::kClass;
 /**
- * The plug block is an embedded record whose class marker precedes its fields. It usually starts
- * at byte 388, so the category sits at kPlugCategoryOffset, but an optional record ahead of it
- * moves it, so the block is located by its marker inside this window rather than assumed.
+ * Unnamed action flag bytes that hold 0 or 1: delete-on-action, then consume-entire-stack.
+ * Measured against the installed items: the first is set on all 211 Discard stacks and all 1,397
+ * Unlock items, 12,574 in all; the second on all 117 stacks whose Discard removes the whole stack
+ * and on none of the 94 whose Discard removes one unit, 373 in all.
  */
-constexpr std::uint32_t kPlugBlockClass = 0x808077E3U;
-constexpr std::size_t kPlugBlockSearchStart = 0x100;
-constexpr std::size_t kPlugBlockSearchEnd = 0x300;
-/** Category hash and server-roll set ordinal, relative to the plug block marker. */
-constexpr std::size_t kPlugBlockCategoryOffset = 4;
-constexpr std::size_t kPlugBlockRollSetOffset = 0x26;
+constexpr std::size_t kActionDeletesOffset = offsetof(generated::C80807ad8, gap70);
+constexpr std::size_t kActionConsumesStackOffset = kActionDeletesOffset + 1;
+// Pins the offsets the unnamed flags above were measured at against a regenerated layout.
+static_assert(kActionDeletesOffset == 112 && kActionConsumesStackOffset == 113);
+/** Fixed fields end after the acquisition presentation bytes; every installed item reaches it. */
+constexpr std::size_t kFixedFieldEnd = kToastlessAcquisitionOffset + 1;
+/** The plug block is self-relative from this offset, zero when absent. */
+constexpr std::size_t kPlugBlockOffset = offsetof(generated::ItemDefinition, plugItemBlock);
+/** Plug category, used to expand three native reusable plug families, and server-roll set. */
+constexpr std::size_t kPlugBlockCategoryOffset = offsetof(generated::PlugBlock, plugCategory);
+constexpr std::size_t kPlugBlockRollSetOffset = offsetof(generated::PlugBlock, rollSetOrdinal);
+/** A plug that grants another plug's effect carries one linked-plug row in this array. */
+constexpr std::size_t kLinkedPlugArrayOffset = offsetof(generated::PlugBlock, hE0b00974);
+constexpr std::uint32_t kLinkedPlugClass = generated::LinkedPlugBlock::kClass;
+constexpr std::size_t kLinkedPlugIndexOffset =
+    offsetof(generated::LinkedPlugBlock, linkedPlugIndex);
 /**
- * A plug that grants another plug's effect (a Year-1 armor masterwork result naming the stat
- * perk it stands for) carries one linked-plug record; its item index sits at byte 12.
+ * The quantity a plug's chooser shows, as an expression. Unnamed in the generated layout; each
+ * Dawning ingredient plug reads its oven balance here as one value read.
  */
-constexpr std::uint32_t kLinkedPlugClass = 0x80803036U;
-constexpr std::size_t kLinkedPlugIndexOffset = 12;
+constexpr std::size_t kPlugQuantityExpressionOffset =
+    offsetof(generated::PlugBlock, h8941ff52.h1f6a7358);
+static_assert(kPlugQuantityExpressionOffset == 224);
+/** A plug's insertion rules: one expression per row, every one of which must hold. */
+constexpr std::size_t kInsertionRulesOffset =
+    offsetof(generated::PlugBlock, insertionRequirements.insertionRules);
+constexpr std::uint32_t kInsertionRuleClass = generated::C808077e6::kClass;
+constexpr std::size_t kInsertionRuleStride = sizeof(generated::C808077e6);
+constexpr std::size_t kInsertionRuleExpressionOffset =
+    offsetof(generated::C808077e6, unlockExpression);
 /** A roll-set ordinal outside the ladder: none, or the marker for a plug rolled by no set. */
 constexpr std::uint16_t kNoRollSet = 0;
-/** Embedded reusable-list array descriptor inside one 80-byte ordinary socket entry. */
-constexpr std::size_t kEmbeddedPlugListOffset = 64;
+/** Embedded reusable-list array descriptor inside one ordinary socket entry. */
+constexpr std::size_t kEmbeddedPlugListOffset =
+    offsetof(generated::ItemOrdinarySocketEntry, embeddedPlugs);
 /** Reusable and randomized shared plug-set row indices inside one socket entry. */
-constexpr std::size_t kReusablePlugSetIndexOffset = 12;
-constexpr std::size_t kRandomizedPlugSetIndexOffset = 32;
-/** One shared plug-set table row is 24 bytes and carries its member descriptor at byte 8. */
-constexpr std::size_t kPlugSetRowStride = 24;
-constexpr std::size_t kPlugSetMemberDescriptorOffset = 8;
-/** Both embedded and shared plug member rows name an item index first and occupy 32 bytes. */
-constexpr std::size_t kPlugMemberStride = 32;
-constexpr std::size_t kPlugMemberIndexOffset = 0;
+constexpr std::size_t kReusablePlugSetIndexOffset =
+    offsetof(generated::ItemOrdinarySocketEntry, reusablePlugSetRow);
+constexpr std::size_t kRandomizedPlugSetIndexOffset =
+    offsetof(generated::ItemOrdinarySocketEntry, randomizedPlugSetRow);
+/** One shared plug-set table row and its member descriptor. */
+constexpr std::size_t kPlugSetRowStride = sizeof(generated::SPlugSetRow);
+constexpr std::size_t kPlugSetMemberDescriptorOffset = offsetof(generated::SPlugSetRow, entries);
+/** Both embedded and shared plug member rows name an item index first. */
+constexpr std::size_t kPlugMemberStride = sizeof(generated::PlugSetMember);
+constexpr std::size_t kPlugMemberIndexOffset = offsetof(generated::PlugSetMember, plugItemIndex);
+/** The condition a shared plug set offers its member under. */
+constexpr std::size_t kPlugMemberConditionOffset = offsetof(generated::PlugSetMember, h9e951b5a);
 /** Native arrays use 16-bit definition indices even though their serialized field is 32-bit. */
 constexpr std::uint64_t kMaximumPlugMemberCount = 65535;
+/**
+ * The schema leaves the objective block's completion fields unnamed in gap10: the 16-bit
+ * completion-context value slot at block offset 0x14, the suppress byte at 0x16, the
+ * all-objectives byte at 0x17, the required-objectives byte, the automatic byte, and the 16-bit
+ * completion value slot that ends the gap.
+ */
+constexpr std::size_t kCompletionContextValueOffset =
+    offsetof(generated::ItemObjectiveBlock, gap10) + 4;
+constexpr std::size_t kSuppressCompletionOffset =
+    kCompletionContextValueOffset + sizeof(std::uint16_t);
+constexpr std::size_t kRequireAllObjectivesOffset =
+    offsetof(generated::ItemObjectiveBlock, gap10) + 7;
+constexpr std::size_t kRequireNonOptionalCompletionOffset = kRequireAllObjectivesOffset + 1;
+constexpr std::size_t kAutomaticCompletionOffset = kRequireNonOptionalCompletionOffset + 1;
+constexpr std::size_t kCompletionValueOffset = kAutomaticCompletionOffset + 1;
+static_assert(kRequireAllObjectivesOffset == 0x17);
+static_assert(kSuppressCompletionOffset + 1 == kRequireAllObjectivesOffset);
+static_assert(kCompletionValueOffset + sizeof(std::uint16_t)
+              == offsetof(generated::ItemObjectiveBlock, parentItemIndex));
+/** A bounty declares its lifetime as a one-row expression array in its inventory block. */
+constexpr std::size_t kLifetimeExpressionField =
+    offsetof(generated::ItemDefinition, inventoryItemBlock)
+    + offsetof(generated::C808077f5, h34f70b23);
+/**
+ * The value block is unnamed in the schema: a 32-bit row count, then six fixed rows of a 32-bit
+ * item index, a signed quantity and a 32-bit shared expression row. Rows past the count hold an
+ * absent item and expression row and a zero quantity.
+ */
+constexpr std::size_t kValueBlockOffset = offsetof(generated::ItemDefinition, valueItemBlock);
+constexpr std::uint32_t kValueBlockClass = generated::C80807875::kClass;
+constexpr std::size_t kValueRowCountOffset = offsetof(generated::C80807875, gap0);
+constexpr std::size_t kValueRowsOffset = kValueRowCountOffset + sizeof(std::uint32_t);
+constexpr std::size_t kValueRowStride = 3 * sizeof(std::uint32_t);
+constexpr std::size_t kValueRowQuantityOffset = sizeof(std::uint32_t);
+constexpr std::size_t kValueRowConditionOffset = 2 * sizeof(std::uint32_t);
+static_assert(kValueRowsOffset + kRewardPreviewCapacity * kValueRowStride
+              == sizeof(generated::C80807875));
+/**
+ * The unlock block's third array lists the value slots an instance record carries. The client
+ * reads an item-held value by finding its slot here: the slot's position is the per-item value it
+ * reads. Each row opens with that signed 16-bit slot; the rest of the row is unnamed in gap0.
+ */
+constexpr std::size_t kItemValueSlotDescriptor = offsetof(generated::ItemUnlockBlock, hDf67f700);
+constexpr std::uint32_t kItemValueSlotClass = generated::C808077ae::kClass;
+constexpr std::size_t kItemValueSlotStride = sizeof(generated::C808077ae);
+constexpr std::size_t kItemValueSlotOffset = offsetof(generated::C808077ae, gap0);
 
 /**
  * Reads the socket entry list index a definition declares.
@@ -88,7 +201,7 @@ void read_socket_entry_list(std::span<const std::byte> definition, Row& row) noe
         return;
     }
     std::uint16_t index = 0;
-    if (read(definition, static_cast<std::size_t>(block), index)) {
+    if (read(definition, static_cast<std::size_t>(block) + kSocketEntryListIndexOffset, index)) {
         row.hasSocketEntryList = true;
         row.socketEntryListIndex = index;
     }
@@ -115,8 +228,11 @@ void read_equipment_slot(std::span<const std::byte> definition,
     }
     // A value outside the equippable range marks an item that takes no slot.
     std::int32_t value = 0;
-    if (read(definition, static_cast<std::size_t>(block) + kEquipmentSlotOffset, value)
-        && value >= 0 && value < static_cast<std::int32_t>(kEquipmentSlotCount)) {
+    if (!read(definition, static_cast<std::size_t>(block) + kEquipmentSlotOffset, value)) {
+        return;
+    }
+    raw = value;
+    if (value >= 0 && value < static_cast<std::int32_t>(kEquipmentSlotCount)) {
         slot = static_cast<std::int8_t>(value);
     }
 }
@@ -163,11 +279,13 @@ void read_sockets(std::span<const std::byte> definition, Row& row) noexcept {
     }
 }
 
-/** Walks one checked array of 32-byte plug rows. */
-[[nodiscard]] bool visit_plug_array(std::span<const std::byte> blob,
-                                    const Array& array,
-                                    AllowedPlugVisitor visitor,
-                                    void* context) noexcept {
+/**
+ * Walks one located array of 32-byte plug rows after checking that it fits its blob.
+ * @param visit Called with each row's offset and the item index it names; false ends the walk.
+ */
+template <typename Visit>
+[[nodiscard]] bool
+visit_plug_rows(std::span<const std::byte> blob, const Array& array, Visit visit) noexcept {
     if (array.count > kMaximumPlugMemberCount || array.dataOffset > blob.size()
         || array.count > (blob.size() - array.dataOffset) / kPlugMemberStride) {
         return false;
@@ -177,11 +295,40 @@ void read_sockets(std::span<const std::byte> definition, Row& row) noexcept {
         const std::size_t row =
             array.dataOffset + static_cast<std::size_t>(index) * kPlugMemberStride;
         if (!read(blob, row + kPlugMemberIndexOffset, itemDefinitionIndex)
-            || !visitor(context, itemDefinitionIndex)) {
+            || !visit(row, itemDefinitionIndex)) {
             return false;
         }
     }
     return true;
+}
+
+/**
+ * Walks the members of one row of the shared plug-set table. A set with no members visits none.
+ * @param visit Called as visit_plug_rows calls it.
+ * @return False when the row lies outside the table, its members do not parse or a visit fails.
+ */
+template <typename Visit>
+[[nodiscard]] bool visit_plug_set_rows(std::span<const std::byte> plugSetTable,
+                                       const Array& sets,
+                                       std::uint64_t set,
+                                       Visit visit) noexcept {
+    if (set >= sets.count || sets.dataOffset > plugSetTable.size()
+        || sets.count > (plugSetTable.size() - sets.dataOffset) / kPlugSetRowStride) {
+        return false;
+    }
+    const std::size_t descriptor = sets.dataOffset
+                                   + static_cast<std::size_t>(set) * kPlugSetRowStride
+                                   + kPlugSetMemberDescriptorOffset;
+    std::uint64_t memberCount = 0;
+    if (!read(plugSetTable, descriptor, memberCount)) {
+        return false;
+    }
+    if (memberCount == 0) {
+        return true;
+    }
+    Array members{};
+    return find_array_at(plugSetTable, descriptor, members)
+           && visit_plug_rows(plugSetTable, members, visit);
 }
 
 /** Walks one reusable or randomized shared plug-set row, when the socket declares it. */
@@ -199,78 +346,111 @@ void read_sockets(std::span<const std::byte> definition, Row& row) noexcept {
     if (setIndex == kUnavailablePlug) {
         return true;
     }
-    if (setIndex >= sets.count || sets.dataOffset > plugSetTable.size()
-        || sets.count > (plugSetTable.size() - sets.dataOffset) / kPlugSetRowStride) {
-        return false;
-    }
-    const std::size_t descriptor = sets.dataOffset
-                                   + static_cast<std::size_t>(setIndex) * kPlugSetRowStride
-                                   + kPlugSetMemberDescriptorOffset;
-    std::uint64_t memberCount = 0;
-    if (!read(plugSetTable, descriptor, memberCount)) {
-        return false;
-    }
-    if (memberCount == 0) {
-        return true;
-    }
-    Array members{};
-    return find_array_at(plugSetTable, descriptor, members)
-           && visit_plug_array(plugSetTable, members, visitor, context);
+    return visit_plug_set_rows(
+        plugSetTable, sets, setIndex, [=](std::size_t, std::uint32_t item) noexcept {
+            return visitor(context, item);
+        });
 }
 
-/** The block header carries its own self-relative pointer to the entries at byte 8. */
-constexpr std::size_t kStatDataMember = 8;
-/** One stat entry is 40 blob bytes. */
-constexpr std::size_t kStatEntryStride = 40;
-/** A stat entry names its stat table row at byte 16. */
-constexpr std::size_t kStatEntryRow = 16;
-/** A stat entry carries its signed contribution at byte 20. */
-constexpr std::size_t kStatEntryValue = 20;
+/** The block's stat array: its count, then a self-relative pointer to the array header. */
+constexpr std::size_t kStatCountMember =
+    offsetof(generated::SItemSandboxPerkBlock, itemStats.count);
+constexpr std::size_t kStatDataMember =
+    offsetof(generated::SItemSandboxPerkBlock, itemStats.relative);
+/** One stat entry. */
+constexpr std::size_t kStatEntryStride = sizeof(generated::SItemStatRow);
+constexpr std::size_t kStatEntryRow = offsetof(generated::SItemStatRow, itemStat.statIndex);
+/** A stat entry carries its signed contribution here. */
+constexpr std::size_t kStatEntryValue = offsetof(generated::SItemStatRow, itemStat.value);
 
 /**
- * Reads the per-item stat contributions declared inside the definition blob.
- * Two self-relative hops: the definition points at a header, the header points at the entries.
- * Both are blob offsets and are valid only against the serialized definition.
- * @param definition Whole item definition bytes.
- * @param row Receives the declared stat rows and values.
+ * Locates the plug block a definition points to.
+ * @param block Receives the block's offset in the definition.
+ * @return False for a definition with no plug block.
  */
-/** @return The offset of the first record of one class inside a window, or the blob size. */
-[[nodiscard]] std::size_t find_record(std::span<const std::byte> definition,
-                                      std::uint32_t recordClass,
-                                      std::size_t start,
-                                      std::size_t end) noexcept {
-    const std::size_t limit = (std::min)(end, definition.size());
-    for (std::size_t offset = start; offset + sizeof(std::uint32_t) <= limit;
-         offset += sizeof(std::uint32_t)) {
-        std::uint32_t marker = 0;
-        if (read(definition, offset, marker) && marker == recordClass) {
-            return offset;
-        }
+[[nodiscard]] bool find_plug_block(std::span<const std::byte> definition,
+                                   std::size_t& block) noexcept {
+    std::int64_t relative = 0;
+    if (!read(definition, kPlugBlockOffset, relative) || relative == 0) {
+        return false;
     }
-    return definition.size();
+    const std::int64_t signedBlock = static_cast<std::int64_t>(kPlugBlockOffset) + relative;
+    if (signedBlock < 0) {
+        return false;
+    }
+    block = static_cast<std::size_t>(signedBlock);
+    return true;
 }
 
 /**
- * Reads the located plug block: its category (which corrects the fixed-offset read for a shifted
- * block), the ordinal of the server roll set that grants the plug, and any linked plug.
+ * Reads the one flag slot a plug's insertion rules together require set.
+ * @param block Offset of the plug block.
+ * @return The slot, or -1 when the rules require none or more than one or do not parse.
+ */
+[[nodiscard]] std::int16_t insertion_flag_slot(std::span<const std::byte> definition,
+                                               std::size_t block) noexcept {
+    Array rules{};
+    if (!read_array(definition,
+                    block + kInsertionRulesOffset,
+                    kInsertionRuleClass,
+                    kInsertionRuleStride,
+                    rules)) {
+        return -1;
+    }
+    std::int16_t required = -1;
+    for (std::uint64_t rule = 0; rule < rules.count; ++rule) {
+        std::int16_t slot = -1;
+        if (!expression_required_flag_slot(definition,
+                                           rules.dataOffset
+                                               + static_cast<std::size_t>(rule)
+                                                     * kInsertionRuleStride,
+                                           kInsertionRuleExpressionOffset,
+                                           slot)
+            || (slot >= 0 && required >= 0 && slot != required)) {
+            return -1;
+        }
+        required = slot >= 0 ? slot : required;
+    }
+    return required;
+}
+
+/**
+ * Reads the plug block the definition points to: category, roll set, requirement sets, the flag
+ * its insertion rules require and any linked plug. A definition with no plug block keeps the
+ * row's absent values.
+ * @param definition Whole item definition bytes.
+ * @param row Receives the plug fields.
  */
 void read_plug_block(std::span<const std::byte> definition, Row& row) noexcept {
     row.rollSetIndex = kNoRollSet;
     row.linkedPlugIndex = kUnavailablePlug;
-    const std::size_t block =
-        find_record(definition, kPlugBlockClass, kPlugBlockSearchStart, kPlugBlockSearchEnd);
-    if (block < definition.size()) {
-        (void)read(definition, block + kPlugBlockCategoryOffset, row.plugCategoryHash);
-        (void)read(definition, block + kPlugBlockRollSetOffset, row.rollSetIndex);
+    std::size_t block = 0;
+    if (!find_plug_block(definition, block)) {
+        return;
     }
-    const std::size_t linked = find_record(definition, kLinkedPlugClass, 0, definition.size());
-    if (linked < definition.size()) {
-        (void)read(definition, linked + kLinkedPlugIndexOffset, row.linkedPlugIndex);
+    (void)read(definition, block + kPlugBlockCategoryOffset, row.plugCategoryHash);
+    (void)read(definition, block + kPlugBlockRollSetOffset, row.rollSetIndex);
+    (void)read(definition,
+               block + kInsertionMaterialRequirementSetIndexOffset,
+               row.insertionMaterialRequirementSetIndex);
+    (void)read(definition,
+               block + kEnabledMaterialRequirementSetIndexOffset,
+               row.enabledMaterialRequirementSetIndex);
+    std::int16_t quantitySlot = 0;
+    if (expression_lone_value_slot(definition, block, kPlugQuantityExpressionOffset, quantitySlot)) {
+        row.quantityValueSlot = quantitySlot;
+    }
+    row.insertionFlagSlot = insertion_flag_slot(definition, block);
+    Array linked{};
+    if (find_array_at(definition, block + kLinkedPlugArrayOffset, linked)
+        && linked.elementClass == kLinkedPlugClass) {
+        (void)read(definition, linked.dataOffset + kLinkedPlugIndexOffset, row.linkedPlugIndex);
     }
 }
 
 /**
  * Reads the investment stat block into the row.
+ * Two self-relative hops, valid only against the serialized definition.
  * @param definition Whole item definition record.
  * @param row Receives the stats, left empty when the block is absent or malformed.
  */
@@ -287,18 +467,25 @@ void read_stats(std::span<const std::byte> definition, Row& row) noexcept {
 
     std::uint64_t count = 0;
     std::int64_t dataRelative = 0;
-    if (!read(definition, static_cast<std::size_t>(header), count) || count == 0
+    if (!read(definition, static_cast<std::size_t>(header) + kStatCountMember, count) || count == 0
         || count > kStatCapacity
         || !read(definition, static_cast<std::size_t>(header) + kStatDataMember, dataRelative)) {
         return;
     }
     const std::int64_t data = header + static_cast<std::int64_t>(kStatDataMember) + dataRelative;
-    if (data < 0 || static_cast<std::size_t>(data) + kStatEntryStride * count > definition.size()) {
+    reader::TypedArrayRows rows{};
+    if (data < 0
+        || !reader::read_typed_array(definition,
+                                     static_cast<std::size_t>(data),
+                                     count,
+                                     reader::kAnyElementClass,
+                                     kStatEntryStride,
+                                     rows)) {
         return;
     }
 
     for (std::uint64_t entry = 0; entry < count; ++entry) {
-        const auto base = static_cast<std::size_t>(data) + kStatEntryStride * entry;
+        const auto base = rows.data + kStatEntryStride * entry;
         if (!read(definition, base + kStatEntryRow, row.statRows[entry])
             || !read(definition, base + kStatEntryValue, row.statValues[entry])) {
             row.statCount = 0;
@@ -306,6 +493,192 @@ void read_stats(std::span<const std::byte> definition, Row& row) noexcept {
         }
     }
     row.statCount = static_cast<std::uint8_t>(count);
+}
+
+/** Reads the completion controls and completion value slots of one objective block. */
+[[nodiscard]] bool read_completion_metadata(std::span<const std::byte> definition,
+                                            std::size_t block,
+                                            Row& row) noexcept {
+    if (!read_boolean(definition, block + kSuppressCompletionOffset, row.suppressCompletion)
+        || !read_boolean(definition, block + kRequireAllObjectivesOffset, row.requireAllObjectives)
+        || !read_boolean(definition,
+                         block + kRequireNonOptionalCompletionOffset,
+                         row.requireNonOptionalCompletion)
+        || !read_boolean(definition, block + kAutomaticCompletionOffset, row.automaticCompletion)
+        || !read(definition, block + kCompletionValueOffset, row.completionValueSlot)
+        || !read(definition,
+                 block + kCompletionContextValueOffset,
+                 row.completionContextValueSlot)) {
+        return false;
+    }
+    row.hasCompletionMetadata = true;
+    return true;
+}
+
+/**
+ * A bounty's lifetime expression is one literal row whose operand is the lifetime in seconds. Only
+ * a literal states the lifetime, so any other expression leaves the block unreadable.
+ */
+[[nodiscard]] bool read_lifetime(std::span<const std::byte> definition, Row& row) noexcept {
+    Array lifetime{};
+    if (!find_optional_array_at(definition, kLifetimeExpressionField, lifetime)) {
+        return false;
+    }
+    if (lifetime.count == 0) {
+        return true;
+    }
+    std::uint32_t seconds = 0;
+    if (!expression_lone_operand(definition, lifetime, kUnlockLiteralOpcode, seconds)
+        || seconds > static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)())) {
+        return false;
+    }
+    row.lifetimeSeconds = static_cast<std::int32_t>(seconds);
+    return true;
+}
+
+/**
+ * Reads the reward rows a pursuit shows. A pursuit without a value block shows none.
+ * @return False when the block or one of its rows is malformed.
+ */
+[[nodiscard]] bool read_reward_previews(std::span<const std::byte> definition, Row& row) noexcept {
+    constexpr std::uint32_t kAbsentReference = kUnavailableRewardReference;
+    std::size_t block = 0;
+    bool present = false;
+    std::uint32_t count = 0;
+    if (!class_block(definition, kValueBlockOffset, kValueBlockClass, block, present)) {
+        return false;
+    }
+    if (!present) {
+        return true;
+    }
+    if (!read(definition, block + kValueRowCountOffset, count) || count > kRewardPreviewCapacity) {
+        return false;
+    }
+    for (std::size_t index = 0; index < kRewardPreviewCapacity; ++index) {
+        const std::size_t at = block + kValueRowsOffset + index * kValueRowStride;
+        std::uint32_t item = 0;
+        std::uint32_t condition = 0;
+        std::int32_t quantity = 0;
+        if (!read(definition, at, item) || !read(definition, at + kValueRowQuantityOffset, quantity)
+            || !read(definition, at + kValueRowConditionOffset, condition)
+            || item > kAbsentReference || condition > kAbsentReference || quantity < 0) {
+            return false;
+        }
+        const bool declared = index < count;
+        if (declared ? item == kAbsentReference
+                     : item != kAbsentReference || condition != kAbsentReference || quantity != 0) {
+            return false;
+        }
+        if (declared) {
+            row.rewardPreviews[index] = {static_cast<std::uint16_t>(item),
+                                         quantity,
+                                         static_cast<std::uint16_t>(condition)};
+        }
+    }
+    row.rewardPreviewCount = static_cast<std::uint8_t>(count);
+    return true;
+}
+
+/**
+ * Reads the value slots a pursuit's instance record carries. A list that cannot be read, or that
+ * outgrows the record, maps none, which leaves every item-held objective of the pursuit unknown.
+ */
+void read_item_value_slots(std::span<const std::byte> definition, Row& row) noexcept {
+    std::size_t block = 0;
+    bool present = false;
+    Array slots{};
+    if (!class_block(definition, kItemUnlockBlockOffset, kItemUnlockBlockClass, block, present)
+        || !present
+        || !read_array(definition,
+                       block + kItemValueSlotDescriptor,
+                       kItemValueSlotClass,
+                       kItemValueSlotStride,
+                       slots)
+        || slots.count > kItemValueCapacity) {
+        return;
+    }
+    for (std::size_t index = 0; index < slots.count; ++index) {
+        const std::size_t at = slots.dataOffset + index * kItemValueSlotStride;
+        std::int16_t slot = 0;
+        if (!read(definition, at + kItemValueSlotOffset, slot) || slot < 0) {
+            std::fill(std::begin(row.itemValueSlots), std::end(row.itemValueSlots), 0);
+            return;
+        }
+        row.itemValueSlots[index] = static_cast<std::uint16_t>(slot);
+    }
+    row.itemValueSlotCount = static_cast<std::uint8_t>(slots.count);
+}
+
+/**
+ * Reads the flags an item supplies while it is held. A list that cannot be read, or that outgrows
+ * the row, supplies none.
+ */
+void read_presence_flags(std::span<const std::byte> definition, Row& row) noexcept {
+    std::size_t block = 0;
+    bool present = false;
+    Array flags{};
+    if (!class_block(definition, kItemUnlockBlockOffset, kItemUnlockBlockClass, block, present)
+        || !present
+        || !read_array(definition,
+                       block + kItemPresenceFlagDescriptor,
+                       kItemPresenceFlagClass,
+                       kItemPresenceFlagStride,
+                       flags)
+        || flags.count > row.presenceFlags.size()) {
+        return;
+    }
+    for (std::size_t index = 0; index < flags.count; ++index) {
+        if (!read(definition,
+                  flags.dataOffset + index * kItemPresenceFlagStride + kItemPresenceFlagSlotOffset,
+                  row.presenceFlags[index])) {
+            row.presenceFlags = {};
+            return;
+        }
+    }
+    row.presenceFlagCount = static_cast<std::uint8_t>(flags.count);
+}
+
+/** Reads a pursuit's objective block, completion controls and lifetime. */
+[[nodiscard]] bool read_pursuit_metadata(std::span<const std::byte> definition, Row& row) noexcept {
+    // Other definitions reuse this field for other block types, equipment among them.
+    if (row.bucketId != state::build_data::items::kPursuitBucketId || row.equipmentSlot.has_value()
+        || row.maxStackSize > 1) {
+        return true;
+    }
+    std::size_t block = 0;
+    bool present = false;
+    if (!class_block(
+            definition, kItemObjectiveBlockOffset, kItemObjectiveBlockClass, block, present)) {
+        return false;
+    }
+    if (!present) {
+        return true;
+    }
+    Array objectives{};
+    if (!read_completion_metadata(definition, block, row)
+        || !find_optional_array_at(definition, block + kObjectiveArrayDescriptor, objectives)) {
+        return false;
+    }
+    // An empty objective list may carry no array header. Its lifetime is read all the same.
+    if (objectives.count != 0
+        && (objectives.elementClass != kObjectiveReferenceArrayClass
+            || objectives.count > kObjectiveCapacity)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < objectives.count; ++i) {
+        if (!read(definition,
+                  objectives.dataOffset + i * kObjectiveReferenceStride,
+                  row.objectiveIndices[i])) {
+            return false;
+        }
+    }
+    row.objectiveCount = static_cast<std::uint8_t>(objectives.count);
+    read_item_value_slots(definition, row);
+    row.rewardPreviewsValid = read_reward_previews(definition, row);
+    if (!row.rewardPreviewsValid) {
+        std::fill(std::begin(row.rewardPreviews), std::end(row.rewardPreviews), RewardPreview{});
+    }
+    return read_lifetime(definition, row);
 }
 
 } // namespace
@@ -328,23 +701,32 @@ bool read_definition(std::span<const std::byte> definition, Row& row) noexcept {
     if (!read(definition, kBucketIdOffset, row.bucketId)
         || !read(definition, kMaxStackSizeOffset, row.maxStackSize)
         || !read(definition, kTierOffset, row.tier)
-        || !read(definition, kInstancedOffset, instanced)) {
+        || !read(definition, kInstancedOffset, instanced)
+        || !read(definition, kRecoveryBucketOffset, row.recoveryBucketId)
+        || !read(definition, kStackUniqueLabelOffset, row.stackUniqueLabel)
+        || !read_boolean(definition, kQuietAcquisitionOffset, row.quietAcquisition)
+        || !read_boolean(definition, kToastlessAcquisitionOffset, row.toastlessAcquisition)) {
         return false;
     }
     row.instanced = instanced != 0;
-    // Short legacy definitions simply do not declare a plug category.
-    (void)read(definition, kPlugCategoryOffset, row.plugCategoryHash);
+    // An action block that does not read leaves the item removed one unit at a time, unrecorded.
+    std::size_t action = 0;
+    bool hasAction = false;
+    bool deletesOnAction = false;
+    bool consumesWholeStack = false;
+    if (class_block(definition, kActionBlockOffset, kActionBlockClass, action, hasAction)
+        && hasAction && read_boolean(definition, action + kActionDeletesOffset, deletesOnAction)
+        && read_boolean(definition, action + kActionConsumesStackOffset, consumesWholeStack)) {
+        row.deletesOnAction = deletesOnAction;
+        row.consumesWholeStack = consumesWholeStack;
+    }
     read_plug_block(definition, row);
-    (void)read(definition,
-               kInsertionMaterialRequirementSetIndexOffset,
-               row.insertionMaterialRequirementSetIndex);
-    (void)read(definition,
-               kEnabledMaterialRequirementSetIndexOffset,
-               row.enabledMaterialRequirementSetIndex);
     read_stats(definition, row);
     read_appearance(definition, row);
     read_socket_entry_list(definition, row);
     read_equipment_slot(definition, row.equipmentSlot, row.rawEquipmentSlot);
+    read_presence_flags(definition, row);
+    row.objectiveMetadataValid = read_pursuit_metadata(definition, row);
     read_sockets(definition, row);
     return true;
 }
@@ -375,7 +757,7 @@ bool visit_allowed_plugs(std::span<const std::byte> definition,
         return false;
     }
     Array sets{};
-    if (!find_array_at(plugSetTable, kTableArrayDescriptor, sets)) {
+    if (!find_array_at(plugSetTable, offsetof(generated::C80802cb6, table), sets)) {
         return false;
     }
     const std::size_t socketEntry =
@@ -385,7 +767,10 @@ bool visit_allowed_plugs(std::span<const std::byte> definition,
     if (!read(definition, socketEntry + kEmbeddedPlugListOffset, embeddedCount)
         || (embeddedCount != 0
             && (!find_array_at(definition, socketEntry + kEmbeddedPlugListOffset, embedded)
-                || !visit_plug_array(definition, embedded, visitor, context)))) {
+                || !visit_plug_rows(
+                    definition, embedded, [=](std::size_t, std::uint32_t item) noexcept {
+                        return visitor(context, item);
+                    })))) {
         return false;
     }
     return visit_shared_plug_set(definition,
@@ -402,6 +787,42 @@ bool visit_allowed_plugs(std::span<const std::byte> definition,
                                     sets,
                                     visitor,
                                     context);
+}
+
+/** Visits every shared plug-set member with the flag its condition requires set. */
+bool visit_plug_set_flags(std::span<const std::byte> plugSetTable,
+                          PlugSetFlagVisitor visitor,
+                          void* context) noexcept {
+    Array sets{};
+    if (visitor == nullptr
+        || !find_array_at(plugSetTable, offsetof(generated::C80802cb6, table), sets)) {
+        return false;
+    }
+    const auto visit = [=](std::size_t row, std::uint32_t item) noexcept {
+        std::int16_t flagSlot = -1;
+        if (!expression_required_flag_slot(
+                plugSetTable, row, kPlugMemberConditionOffset, flagSlot)) {
+            return false;
+        }
+        visitor(context, item, flagSlot);
+        return true;
+    };
+    for (std::uint64_t set = 0; set < sets.count; ++set) {
+        if (!visit_plug_set_rows(plugSetTable, sets, set, visit)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Finds the insertion-rule array of a plug's definition. */
+bool find_insertion_rules(std::span<const std::byte> definition, std::size_t& at) noexcept {
+    std::size_t block = 0;
+    if (!find_plug_block(definition, block)) {
+        return false;
+    }
+    at = block + kInsertionRulesOffset;
+    return true;
 }
 
 } // namespace sunrise::middleware::content::packages::tables::items

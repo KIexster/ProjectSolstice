@@ -105,11 +105,11 @@ bool build_character_abilities(
         return false;
     }
     if (!tables::find_array_at(
-            std::span<const std::byte>{table}, tables::kTableArrayDescriptor, rows)) {
+            std::span<const std::byte>{table}, offsetof(generated::C80807a78, table), rows)) {
         report_ability_failure("table_array", 0, table.size(), 0);
         return false;
     }
-    const state::AccountState account = state::account_snapshot();
+    const state::AccountState account = state::bound_account_snapshot();
     // First-option defaults every shipped subclass starts at. Equipping one resets its picks to
     // these, so every owned subclass publishes a row at this selection. The row must exist
     // synchronously: the equip response is built inline with the commit.
@@ -169,6 +169,11 @@ bool build_character_abilities(
             report_ability_failure(
                 "bucket_build", character, socketEntryListIndex, packedSelection);
             return;
+        }
+        if (row.perkCount == row.perks.size()) {
+            // A full row has no room left, so any further sandbox perk its active socket entries
+            // declare is dropped.
+            report_ability_failure("perk_capacity", character, socketEntryListIndex, row.perkCount);
         }
         output[count++] = row;
     };

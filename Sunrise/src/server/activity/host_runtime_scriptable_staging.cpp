@@ -1,11 +1,16 @@
 #include <algorithm>
+#include <array>
+#include <cstdio>
 #include <limits>
+#include <span>
 
+#include "../../core/logging/log.h"
 #include "../../state/activity/mission/runtime.h"
 #include "../../state/activity/runtime.h"
 #include "../gameplay/squad_entity_retirement.h"
 #include "host_runtime_ghost_link.h"
 #include "host_runtime_internal.h"
+#include "host_scriptable_owner.h"
 
 namespace sunrise::server::activity::host {
 namespace {
@@ -48,16 +53,17 @@ bool publication_input_boundary(const state::activity::SessionBinding& binding,
     return known;
 }
 
-/** Reads the one pending typed ClientRef body without changing its counter. */
-bool pending_scriptable_override(const state::activity::SessionBinding& binding,
-                                 PendingScriptableOverride& output) noexcept {
+/** Reads one pending body only for the ActivityClient generation that authorized it. */
+bool pending_scriptable_override_for_activity_client(const state::activity::SessionBinding& binding,
+                                                     std::uint64_t activityClientGeneration,
+                                                     PendingScriptableOverride& output) noexcept {
     output = {};
+    if (activityClientGeneration == 0) {
+        return false;
+    }
     AcquireSRWLockShared(&g_lock);
     const Instance* const instance = find_instance(binding);
-    const bool pending = instance != nullptr && instance->view.active
-                         && instance->view.outputPending
-                         && instance->view.outputKind == OutputKind::scriptableOverride
-                         && instance->pendingScriptable.revision != 0;
+    const bool pending = ownership::readable(instance, activityClientGeneration);
     if (pending) {
         output = instance->pendingScriptable;
         stamp_output_boundary(binding, output);
@@ -66,29 +72,19 @@ bool pending_scriptable_override(const state::activity::SessionBinding& binding,
     return pending;
 }
 
-/** Reads one pending body only for the ActivityClient generation that authorized it. */
-bool pending_scriptable_override_for_activity_client(const state::activity::SessionBinding& binding,
-                                                     std::uint64_t activityClientGeneration,
-                                                     PendingScriptableOverride& output) noexcept {
-    output = {};
+void retire_scriptable_client(const state::activity::SessionBinding& binding,
+                              std::uint64_t generation) noexcept {
+    if (generation == 0) {
+        return;
+    }
     AcquireSRWLockExclusive(&g_lock);
     Instance* const instance = find_instance(binding);
-    bool pending = instance != nullptr && instance->view.active && instance->view.outputPending
-                   && instance->view.outputKind == OutputKind::scriptableOverride
-                   && instance->pendingScriptable.revision != 0;
-    if (pending && instance->pendingScriptable.expectedActivityClientGeneration != 0
-        && instance->pendingScriptable.expectedActivityClientGeneration
-               != activityClientGeneration) {
-        const std::uint64_t revision = instance->pendingScriptable.revision;
-        cancel_pending(*instance, binding, revision);
-        pending = false;
+    if (ownership::owns(instance, generation)) {
+        cancel_pending(*instance, binding, instance->pendingScriptable.revision);
     }
-    if (pending) {
-        output = instance->pendingScriptable;
-        stamp_output_boundary(binding, output);
-    }
+    g_queuedControls -=
+        ownership::retire(std::span(g_pending).subspan(g_pendingRead), binding, generation);
     ReleaseSRWLockExclusive(&g_lock);
-    return pending;
 }
 
 /** Cancels one exact unstaged typed override revision without advancing its slot counter. */
@@ -115,7 +111,10 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
                              std::uint64_t sourceGeneration,
                              const PendingScriptableOverride& pending,
                              OutputStatus status) noexcept {
-    if (pending.revision == 0 || status == OutputStatus::idle || status == OutputStatus::pending
+    if (pending.revision == 0
+        || (pending.expectedActivityClientGeneration != 0
+            && pending.expectedActivityClientGeneration != sourceGeneration)
+        || status == OutputStatus::idle || status == OutputStatus::pending
         || status == OutputStatus::transportStaged || status == OutputStatus::canceled) {
         return;
     }
@@ -150,7 +149,9 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
         || (guard != nullptr && pending.kind == ScriptableOverrideKind::sdkAuth
             && pending.sdkCompiled)) {
         nextCounter = true;
-    } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::squadObjective) {
+    } else if (guard != nullptr
+               && (pending.kind == ScriptableOverrideKind::squadObjective
+                   || pending.kind == ScriptableOverrideKind::combatantControls)) {
         // The revision was derived from the transported estate while this ClientRef was reserved.
         nextCounter = pending.generation > 0 && pending.generation <= squad::kMaximumGeneration;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::squad
@@ -168,8 +169,11 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::combatantBinding) {
         auth::Type2ChannelState candidate = guard->type2;
         std::uint32_t revision = 0;
-        nextCounter =
-            auth::next_type2_revision(candidate, revision) && revision == pending.generation;
+        nextCounter = auth::next_type2_revision(candidate, revision)
+                      && revision == pending.generation
+                      && (pending.actorSpawnGeneration == 0
+                          || (pending.actorSpawnGeneration > guard->type2SpawnGeneration
+                              && pending.actorSpawnGeneration <= squad::kMaximumGeneration));
         candidate.revision = revision;
         candidate.actorBinding = auth::Type2ActorBinding::squadMember;
     } else if (guard != nullptr
@@ -180,25 +184,51 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
                       && (pending.actorSpawnGeneration == 0
                           || (pending.actorSpawnGeneration > guard->type2SpawnGeneration
                               && pending.actorSpawnGeneration <= squad::kMaximumGeneration));
+    } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::combatantDelivery) {
+        nextCounter = pending.generation > guard->type2DeliveryRevision
+                      && pending.generation <= squad::kMaximumGeneration;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::combatantSequence) {
         // A retained generic Auth program may be ahead of this typed guard.
         nextCounter = pending.generation > guard->type2AtomGeneration
                       && pending.generation <= squad::kMaximumGeneration;
     } else if (guard != nullptr
+               && pending.kind == ScriptableOverrideKind::interactableObjectInPlace) {
+        // The encoder repeats the newer of this guard's counter and the retained body's, which an
+        // SDK body may have advanced without the guard.
+        nextCounter =
+            pending.generation > 0
+            && pending.generation >= static_cast<std::uint64_t>((std::max)(guard->type4.last, 0))
+            && pending.generation <= squad::kMaximumGeneration;
+    } else if (guard != nullptr
                && (pending.kind == ScriptableOverrideKind::object
                    || pending.kind == ScriptableOverrideKind::interactableObject)) {
-        nextCounter =
-            pending.generation > static_cast<std::uint64_t>((std::max)(guard->type4.last, 0))
-            && pending.generation <= squad::kMaximumGeneration;
+        const auto last = static_cast<std::uint64_t>((std::max)(guard->type4.last, 0));
+        nextCounter = (pending.inPlace ? guard->type4.hasLast && pending.generation == last
+                                       : pending.generation > last)
+                      && pending.generation <= squad::kMaximumGeneration;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::damageWatch) {
         nextCounter = pending.generation > guard->damageRevision
                       && pending.generation <= squad::kMaximumGeneration;
+    } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::objectChannels) {
+        nextCounter = pending.generation > guard->objectChannelsRevision
+                      && pending.generation
+                             <= middleware::bap::activity_message::auth_fields::kMaximumCounter;
+    } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::hopOn) {
+        nextCounter = pending.generation > guard->hopOnRevision
+                      && pending.generation <= squad::kMaximumGeneration;
+    } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::engagement) {
+        // A body that keeps its members repeats the committed revision.
+        nextCounter = pending.generation >= guard->engagementRevision && pending.generation > 0
+                      && pending.generation <= guard->engagementRevision + 1U;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::ghostLink) {
         nextCounter = pending.generation > guard->ghostLink.generation
                       && pending.generation <= squad::kMaximumGeneration;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::sequence) {
         std::uint8_t next = 0;
-        nextCounter = auth::next_type5_revision(guard->type5, next) && next == pending.generation;
+        nextCounter =
+            pending.sequenceRetain
+                ? guard->type5.hasLast && guard->type5.last == pending.generation
+                : auth::next_type5_revision(guard->type5, next) && next == pending.generation;
     } else if (guard != nullptr && pending.kind == ScriptableOverrideKind::cinematic) {
         std::uint32_t next = 0;
         nextCounter = auth::next_type6_generation(guard->type6, next) && next == pending.generation;
@@ -237,6 +267,20 @@ void note_scriptable_attempt(const state::activity::SessionBinding& binding,
     return nextCounter;
 }
 
+/**
+ * Takes a staged type-2 body's `.5` as the guard's controls when it is newer, so a later channel
+ * or binding body starts from the controls the client holds and above their revision.
+ */
+void adopt_type2_controls(ScriptableGuard& guard,
+                          const PendingScriptableOverride& pending) noexcept {
+    auth::Type2ChannelState controls{};
+    if (auth::read_type2_controls(
+            std::span(pending.body).first(pending.byteCount), pending.bitCount, controls)
+        && controls.revision > guard.type2.revision) {
+        guard.type2 = controls;
+    }
+}
+
 /** Advances one committed guard to the body that has just reached transport. */
 void advance_staged_guard(ScriptableGuard* guard,
                           const PendingScriptableOverride& pending) noexcept {
@@ -253,20 +297,36 @@ void advance_staged_guard(ScriptableGuard* guard,
     } else if (pending.kind == ScriptableOverrideKind::combatantBinding) {
         guard->type2.revision = static_cast<std::uint32_t>(pending.generation);
         guard->type2.actorBinding = auth::Type2ActorBinding::squadMember;
+        if (pending.actorSpawnGeneration != 0) {
+            guard->type2SpawnGeneration = pending.actorSpawnGeneration;
+        }
     } else if (pending.kind == ScriptableOverrideKind::combatantProgram
                || pending.kind == ScriptableOverrideKind::combatantRetirement) {
         guard->type2AtomGeneration = static_cast<std::uint32_t>(pending.generation);
         if (pending.actorSpawnGeneration != 0) {
             guard->type2SpawnGeneration = pending.actorSpawnGeneration;
         }
+        // A creating program may carry the new life's controls.
+        adopt_type2_controls(*guard, pending);
+    } else if (pending.kind == ScriptableOverrideKind::combatantControls) {
+        adopt_type2_controls(*guard, pending);
+    } else if (pending.kind == ScriptableOverrideKind::combatantDelivery) {
+        guard->type2DeliveryRevision = static_cast<std::uint32_t>(pending.generation);
     } else if (pending.kind == ScriptableOverrideKind::combatantSequence) {
         guard->type2AtomGeneration = static_cast<std::uint32_t>(pending.generation);
     } else if (pending.kind == ScriptableOverrideKind::object
-               || pending.kind == ScriptableOverrideKind::interactableObject) {
+               || pending.kind == ScriptableOverrideKind::interactableObject
+               || pending.kind == ScriptableOverrideKind::interactableObjectInPlace) {
         guard->type4.last = static_cast<std::int32_t>(pending.generation);
         guard->type4.hasLast = true;
     } else if (pending.kind == ScriptableOverrideKind::damageWatch) {
         guard->damageRevision = static_cast<std::uint32_t>(pending.generation);
+    } else if (pending.kind == ScriptableOverrideKind::objectChannels) {
+        guard->objectChannelsRevision = static_cast<std::uint32_t>(pending.generation);
+    } else if (pending.kind == ScriptableOverrideKind::hopOn) {
+        guard->hopOnRevision = static_cast<std::uint32_t>(pending.generation);
+    } else if (pending.kind == ScriptableOverrideKind::engagement) {
+        guard->engagementRevision = static_cast<std::uint32_t>(pending.generation);
     } else if (pending.kind == ScriptableOverrideKind::ghostLink) {
         ghost_link::advance(*guard, pending);
     } else if (pending.kind == ScriptableOverrideKind::sequence) {
@@ -301,7 +361,9 @@ void advance_staged_guard(ScriptableGuard* guard,
 /** Records that one pending body reached the transport, so its retained estate can advance. */
 void note_scriptable_transport_staged(const state::activity::SessionBinding& binding,
                                       std::uint64_t sourceGeneration,
-                                      const PendingScriptableOverride& pending) noexcept {
+                                      const PendingScriptableOverride& pending,
+                                      const state::activity::SessionBinding& publisher,
+                                      std::uint64_t publisherGeneration) noexcept {
     if (pending.revision == 0
         || (pending.expectedActivityClientGeneration != 0
             && pending.expectedActivityClientGeneration != sourceGeneration)) {
@@ -321,11 +383,18 @@ void note_scriptable_transport_staged(const state::activity::SessionBinding& bin
             return;
         }
         server::gameplay::squad_entity_retirement::record_delivered_target(
-            binding, sourceGeneration, pending);
+            publisher, publisherGeneration, sourceGeneration, pending);
         advance_staged_guard(guard, pending);
+        bool clientApplied = client_applied_override(pending.kind);
         if (pending.kind == ScriptableOverrideKind::lifetime) {
             // Latch the state so every later msg 5 keeps reporting it.
             instance->view.lifetimeState = pending.lifetimeState;
+            // Enqueue refused any change the committed list could not hold.
+            if (pending.activityFlag.key != 0) {
+                static_cast<void>(
+                    middleware::bap::activity_message::sensor_auth_update::apply_activity_flag(
+                        instance->view.activityFlags, pending.activityFlag));
+            }
         }
         instance->view.lastOutputAttemptTick = GetTickCount64();
         Event event{};
@@ -343,13 +412,19 @@ void note_scriptable_transport_staged(const state::activity::SessionBinding& bin
                 continue;
             }
             server::gameplay::squad_entity_retirement::record_delivered_target(
-                binding, sourceGeneration, queued);
+                publisher, publisherGeneration, sourceGeneration, queued);
             advance_staged_guard(queuedGuard, queued);
+            clientApplied = clientApplied || client_applied_override(queued.kind);
             event.scriptableRevision = queued.revision;
             append_event(event);
         }
         instance->pendingScriptableTail.fill({});
         instance->pendingScriptableTailCount = 0;
+        if (clientApplied) {
+            // Every other link now owes its client a roster: the estate it carries has a body
+            // that client applies itself, and only a push lets the client see it.
+            ++instance->view.scriptableEstateRevision;
+        }
         instance->view.scriptableTransportRevision = instance->view.scriptableRevision;
         instance->view.lastOutputSourceGeneration = sourceGeneration;
         ++instance->view.outputAttempts;
@@ -412,7 +487,11 @@ bool staged_scriptable_override(const state::activity::SessionBinding& binding,
 bool any_output_pending() noexcept {
     AcquireSRWLockShared(&g_lock);
     bool pending = false;
-    for (const Instance& instance : g_instances) {
+    for (const auto& owned : g_instances) {
+        if (!owned) {
+            continue;
+        }
+        const Instance& instance = *owned;
         pending =
             pending
             || (instance.occupied && instance.view.active
@@ -444,6 +523,34 @@ bool scriptable_auth_estate(const state::activity::SessionBinding& binding,
             output.clear();
             copied = false;
         }
+    }
+    ReleaseSRWLockShared(&g_lock);
+    return copied;
+}
+
+bool scriptable_auth_pins(const state::activity::SessionBinding& binding,
+                          std::span<ScriptablePin> output,
+                          std::size_t& count) noexcept {
+    count = 0;
+    AcquireSRWLockShared(&g_lock);
+    const Instance* const instance = find_instance(binding);
+    bool copied = true;
+    if (instance != nullptr && instance->view.active) {
+        const std::vector<PendingScriptableOverride>& estate = instance->scriptableAuthEstate;
+        copied = estate.size() <= output.size();
+        // Never filter by ActivityClient generation: it advances on region advertisements.
+        for (std::size_t index = 0; copied && index < estate.size(); ++index) {
+            const ScriptableTarget& target = estate[index].target;
+            output[index] = {
+                .expectedActivityClientGeneration = estate[index].expectedActivityClientGeneration,
+                .registryKey = target.registryKey,
+                .objectTag = target.objectTag,
+                .slotIndex = target.slotIndex,
+                .slotType = target.slotType,
+                .kind = estate[index].kind,
+            };
+        }
+        count = copied ? estate.size() : 0;
     }
     ReleaseSRWLockShared(&g_lock);
     return copied;
@@ -500,6 +607,64 @@ bool encode_dialogue_pulse(const Instance& instance,
     pending.bitCount = static_cast<std::uint16_t>(bits);
     pending.dialogueSequence = sequence;
     return encoded;
+}
+
+/**
+ * Logs one encoded squad body and its inputs at debug level.
+ * The hex stops at the line capacity; `bytes` is the full written length.
+ */
+void log_squad_body(const ScriptableTarget& target,
+                    const middleware::bap::activity_message::squad_auth::Preset& preset,
+                    std::span<const std::byte> body,
+                    std::size_t bits) noexcept {
+    if (!core::log::accepts(core::log::Channel::server, core::log::Level::debug)) {
+        return;
+    }
+    std::array<char, core::log::kLineCapacity> line{};
+    std::size_t used = 0;
+    const auto append = [&](const char* format, auto... values) {
+        if (used >= line.size()) {
+            return;
+        }
+        const int written =
+            std::snprintf(line.data() + used, line.size() - used, format, values...);
+        if (written > 0) {
+            used = (std::min)(used + static_cast<std::size_t>(written), line.size() - 1);
+        }
+    };
+    append("ev=scriptable stage=squad_body key=0x%08X slot=%u counts=",
+           static_cast<unsigned>(target.registryKey),
+           static_cast<unsigned>(target.slotIndex));
+    for (std::size_t index = 0; index < preset.requestedCounts.size(); ++index) {
+        append(index == 0 ? "%d" : ",%d", static_cast<int>(preset.requestedCounts[index]));
+    }
+    append(" gen=%u mode=%u name=0x%08X profile=%d,%d,%d,%d",
+           static_cast<unsigned>(preset.generation),
+           static_cast<unsigned>(preset.mode),
+           static_cast<unsigned>(preset.nameHash.value_or(0)),
+           static_cast<int>(preset.authoredProfile[0]),
+           static_cast<int>(preset.authoredProfile[1]),
+           static_cast<int>(preset.authoredProfile[2]),
+           static_cast<int>(preset.authoredProfile[3]));
+    if (preset.destination.has_value()) {
+        append(" dest=0x%08X/%u",
+               static_cast<unsigned>(preset.destination->registryKey),
+               static_cast<unsigned>(preset.destination->slotIndex));
+    } else {
+        append(" dest=none");
+    }
+    if (preset.spawnRule.has_value()) {
+        append(" rule=0x%08X/%u",
+               static_cast<unsigned>(preset.spawnRule->registryKey),
+               static_cast<unsigned>(preset.spawnRule->slotIndex));
+    } else {
+        append(" rule=none");
+    }
+    append(" bits=%zu bytes=%zu body=", bits, body.size());
+    for (const std::byte value : body) {
+        append("%02X", static_cast<unsigned>(value));
+    }
+    core::log::write(core::log::Channel::server, core::log::Level::debug, {line.data(), used});
 }
 
 } // namespace detail

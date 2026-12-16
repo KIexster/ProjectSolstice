@@ -44,7 +44,7 @@ void clear_targets() noexcept;
  */
 [[nodiscard]] bool install() noexcept;
 
-/** Stops Studio observers and detaches both teleport hooks; false requires a retry. */
+/** Stops Studio observers, then detaches both hooks once callers finish; false needs a retry. */
 [[nodiscard]] bool uninstall() noexcept;
 
 /** Publishes the camera pose for the frame and the forward vector for the next physics tick. */
@@ -52,6 +52,9 @@ void capture_camera_pose(std::uint32_t playerIndex) noexcept;
 
 /** Latches one teleport request if the bound key went down this frame. */
 void poll_request() noexcept;
+
+/** Latches one move of the player's body to an absolute world point, for test runs. */
+void request_move_to(const Vector& target) noexcept;
 
 /** Runs the move for a request no physics tick collected, and drives the sync for it. */
 void force_pending() noexcept;

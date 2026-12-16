@@ -1,9 +1,13 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <tuple>
 
+#include "../../middleware/bap/activity_message/scriptable_auth_body.h"
+#include "../../middleware/content/packages/schema/generated/tag_classes_80807d.h"
+#include "../../middleware/content/packages/schema/generated/tag_classes_80809c.h"
 #include "actor_sequences.h"
 #include "internal.h"
 #include "squad_profiles.h"
@@ -11,6 +15,9 @@
 
 namespace sunrise::state::activity_sdk::validation {
 namespace {
+
+namespace generated = middleware::content::packages::schema::generated;
+namespace scriptable_auth = middleware::bap::activity_message::scriptable_auth;
 
 /** @return True when every member certificate belongs to its declared squad lane. */
 [[nodiscard]] bool squad_profiles(const Catalog& catalog) noexcept {
@@ -30,13 +37,12 @@ namespace {
 
 // An empty authored name uses the FNV-1 basis.
 constexpr std::uint32_t kAbsentDefinitionHash = 0x811C9DC5U;
-// Ability owners and targets use these exact package slot classes and schemas.
-constexpr std::uint32_t kAbilitySlotType = 2U;
-constexpr std::uint32_t kAbilityComponentClass = 0x8080834EU;
-constexpr std::uint32_t kAbilitySenseSchema = 0x80807DA2U;
-constexpr std::uint32_t kAbilityAuthSchema = 0x80807DA1U;
+// Ability owners are type-2 combatant slots; targets use this exact slot type and class.
 constexpr std::uint32_t kAbilityTargetSlotType = 58U;
-constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
+constexpr std::uint32_t kAbilityTargetComponentClass = generated::AbilityPointComponent::kClass;
+/** A task descriptor offset is the start of its slot definition. */
+constexpr std::uint32_t kTaskReferenceOffset =
+    offsetof(generated::TaskSlotDefinitionType38, targetObjectKey);
 
 /**
  * @return True when every scene event key belongs to a resourced type-43 slot, names that
@@ -74,6 +80,24 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
     return true;
 }
 
+/**
+ * @return True when every incident definition is a notification row of the SObject domain with a
+ *         bank and a name, in strictly ascending target order.
+ */
+[[nodiscard]] bool incident_definitions(const Catalog& catalog) noexcept {
+    const auto rows = catalog.incident_definitions();
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        const format::IncidentDefinition& row = rows[index];
+        if (row.target >= format::kIncidentTargetCapacity
+            || row.typeCode != format::kIncidentNotificationTypeCode || row.nameHash == 0
+            || row.containerTag == 0 || row.containerTag == format::kAbsentIndex || row.flags != 0
+            || row.reserved != 0 || (index != 0 && rows[index - 1].target >= row.target)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** @return True when every task target names slots and objectives the catalog holds. */
 [[nodiscard]] bool task_targets(const Catalog& catalog) noexcept {
     const auto targets = catalog.task_targets();
@@ -83,8 +107,7 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
     for (const format::TaskTarget& row : targets) {
         if (row.taskSlotIndex >= slots.size() || row.objectiveSlotIndex >= slots.size()
             || row.flags != format::kTaskTargetExact || row.reserved != 0
-            || row.referenceFieldOffset
-                   != row.descriptorOffset + format::kTaskReferenceRelativeOffset
+            || row.referenceFieldOffset != row.descriptorOffset + kTaskReferenceOffset
             || row.bitIndex >= 24U || (!first && row.taskSlotIndex < previousTask)) {
             return false;
         }
@@ -153,10 +176,11 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
     const auto slots = catalog.slots();
     const format::ActorAbility* priorAbility = nullptr;
     for (const format::ActorAbility& row : catalog.actor_abilities()) {
-        if (row.slotIndex >= slots.size() || slots[row.slotIndex].slotType != kAbilitySlotType
-            || slots[row.slotIndex].componentClass != kAbilityComponentClass
-            || slots[row.slotIndex].senseSchema != kAbilitySenseSchema
-            || slots[row.slotIndex].authSchema != kAbilityAuthSchema
+        if (row.slotIndex >= slots.size()
+            || slots[row.slotIndex].slotType != scriptable_auth::kType2SlotType
+            || slots[row.slotIndex].componentClass != scriptable_auth::kType2ComponentClass
+            || slots[row.slotIndex].senseSchema != scriptable_auth::kType2SenseSchema
+            || slots[row.slotIndex].authSchema != scriptable_auth::kType2Schema
             || (slots[row.slotIndex].flags & format::kSlotSchemaJoinExact) == 0
             || row.actorClassIndex >= catalog.actor_classes().size() || row.definitionTag == 0
             || row.groupHash == 0 || row.groupHash == kAbsentDefinitionHash || row.requestHash == 0
@@ -194,7 +218,13 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
             || row.groupIndex
                    != (priorGroup != nullptr && row.slotIndex == priorGroup->slotIndex
                            ? priorGroup->groupIndex + 1U
-                           : 0U)) {
+                           : 0U)
+            || row.taskCount > row.tasks.size()
+            || std::any_of(row.tasks.begin() + row.taskCount,
+                           row.tasks.end(),
+                           [](const format::CombatTaskBounds& task) {
+                               return task != format::CombatTaskBounds{};
+                           })) {
             return false;
         }
         priorGroup = &row;
@@ -224,7 +254,8 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
     }
     const format::DirectiveElement* priorElement = nullptr;
     for (const format::DirectiveElement& row : catalog.directive_elements()) {
-        // An authored field has both source tags; an absent one has neither.
+        // An authored field has both source tags; an absent one has neither. Only the title
+        // is always authored.
         const bool descriptionPaired =
             (row.descriptionContainerTag == 0) == (row.descriptionStringHash == 0);
         const bool progressPaired =
@@ -236,7 +267,6 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
             || static_cast<std::uint32_t>(row.elementIndex) >= row.elementCount
             || row.titleContainerTag == 0 || row.titleStringHash == 0 || !descriptionPaired
             || !progressPaired
-            || (row.descriptionContainerTag == 0 && row.progressContainerTag == 0)
             || (priorElement != nullptr
                 && std::tie(row.slotIndex, row.nameHash, row.elementIndex)
                        <= std::tie(priorElement->slotIndex,
@@ -330,14 +360,15 @@ constexpr std::uint32_t kAbilityTargetComponentClass = 0x80807D9BU;
         const format::ActorBehaviorProfile& profile = profiles[index];
         const bool absent =
             profile.behaviorConfigTag == 0 || profile.behaviorConfigTag == format::kAbsentIndex;
+        // TODO: require reserved == 0 once every installed pack is rebuilt; older version-47
+        // packs still hold the retired behavior-config offset there.
         if (profile.actorClassIndex != index
             || (absent
                 && (profile.behaviorConfigClass != format::kAbsentIndex
                     || profile.behaviorProvenance != format::ActorSemanticProvenance::notPresent))
             || (!absent
-                && (profile.behaviorConfigClass != format::kActorBehaviorConfigClass
+                && (profile.behaviorConfigClass != generated::SEntityConfig::kClass
                     || profile.behaviorProvenance != format::ActorSemanticProvenance::packageField))
-            || profile.behaviorConfigOffset != format::kActorBehaviorConfigRelativeOffset
             || profile.defaultFaction != 0
             || profile.factionProvenance != format::ActorSemanticProvenance::engineZeroDefault
             || profile.flags != format::kActorBehaviorProfileExact) {
@@ -691,8 +722,9 @@ bool relations(const Catalog& catalog) {
         bool (*run)(const Catalog&) noexcept;
     };
     // Every relation check a catalog must pass, named so a refusal reports which one failed.
-    static constexpr std::array<Check, 10> kChecks{
+    static constexpr std::array<Check, 11> kChecks{
         {{"authored_scene_event_keys", &authored_scene_event_keys},
+         {"incident_definitions", &incident_definitions},
          {"squad_profiles", &squad_profiles},
          {"task_targets", &task_targets},
          {"dialogue_cues", &dialogue_cues},

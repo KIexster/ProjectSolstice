@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <string_view>
 
+#include "../../../state/account/account_platform.h"
 #include "../../logging/log.h"
 #include "../parser.h"
 #include "persona_name.h"
@@ -195,6 +196,12 @@ resolve_language(std::string_view encoded) noexcept {
 } // namespace
 
 /** Parses Steam settings on top of the fixed defaults. */
+bool Parser::compact_persona(steam::User& output) noexcept {
+    std::string_view value;
+    return string(value) && decode_bounded_string(value, output.personaName);
+}
+
+/** Parses Steam settings on top of the fixed defaults. */
 bool Parser::steam_settings(steam::Settings& output) noexcept {
     if (!consume('{')) {
         return false;
@@ -247,6 +254,7 @@ bool Parser::steam_user_settings(steam::User& output) noexcept {
     // Sunrise build accepts, and "persona_name_utf8" as Steam shows it. Older builds skip the second.
     std::array<char, steam::kPersonaNameCapacity> unicodeName{};
     bool unicodeNameAccepted = false;
+    bool hasSteamId = false;
     if (consume('}')) {
         return true;
     }
@@ -273,6 +281,13 @@ bool Parser::steam_user_settings(steam::User& output) noexcept {
                 // A cosmetic name must never stop the game from starting: keep the ASCII one.
                 log::early("ev=settings stage=persona_name_utf8 result=ignored");
             }
+        } else if (key == "steam_id") {
+            if (hasSteamId || !unsigned_value(candidate.steamId)
+                || !state::account::platform::valid(candidate.steamId)) {
+                return false;
+            }
+            hasSteamId = true;
+            candidate.hasConfiguredSteamId = true;
         } else if (!skip_value(0)) {
             return false;
         }

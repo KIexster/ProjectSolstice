@@ -6,11 +6,14 @@
 #include <limits>
 #include <utility>
 
+#include "../../middleware/content/packages/schema/generated/tag_classes_808083.h"
 #include "internal.h"
 #include "runtime.h"
 
 namespace sunrise::state::activity_sdk {
 namespace {
+
+namespace generated = middleware::content::packages::schema::generated;
 
 std::atomic<Snapshot> g_snapshot{};
 std::atomic<Status> g_status{Status::notReady};
@@ -80,6 +83,9 @@ Catalog::~Catalog() noexcept {
 }
 
 std::span<const std::byte> Catalog::sdk_build_sha256() const noexcept {
+    if (mod_) {
+        return modBuildSha256_;
+    }
     return header_ != nullptr ? std::span<const std::byte>(header_->sdkBuildSha256)
                               : std::span<const std::byte>{};
 }
@@ -101,6 +107,10 @@ std::span<const std::byte> Catalog::logical_ir_sha256() const noexcept {
 
 std::wstring_view Catalog::artifact_directory() const noexcept {
     return {artifactDirectory_.chars.data(), artifactDirectory_.length};
+}
+
+bool Catalog::from_mod() const noexcept {
+    return mod_;
 }
 
 std::span<const std::byte> Catalog::string_bytes() const noexcept {
@@ -338,6 +348,19 @@ std::span<const format::ActorSequenceBinding> Catalog::actor_sequence_bindings()
 std::span<const format::AuthoredSceneEventKey> Catalog::authored_scene_event_keys() const noexcept {
     return rows<format::AuthoredSceneEventKey>(
         header_, view_, format::SectionIndex::authoredSceneEventKeys);
+}
+
+std::span<const format::IncidentDefinition> Catalog::incident_definitions() const noexcept {
+    return rows<format::IncidentDefinition>(
+        header_, view_, format::SectionIndex::incidentDefinitions);
+}
+
+std::span<const format::ActorTemperament> Catalog::actor_temperaments() const noexcept {
+    return rows<format::ActorTemperament>(header_, view_, format::SectionIndex::actorTemperaments);
+}
+
+std::span<const format::ActorChannel> Catalog::actor_channels() const noexcept {
+    return rows<format::ActorChannel>(header_, view_, format::SectionIndex::actorChannels);
 }
 
 std::span<const format::ActorStateName> Catalog::actor_state_names() const noexcept {
@@ -703,12 +726,13 @@ const format::SimulationEventDefinition* simulation_event_by_name(const Catalog&
 
 const format::RuntimeSchema* runtime_schema_by_handle(const Catalog& catalog,
                                                       std::uint32_t handle) noexcept {
-    for (const format::RuntimeSchema& row : catalog.runtime_schemas()) {
-        if (row.handle == handle) {
-            return &row;
-        }
-    }
-    return nullptr;
+    // Runtime schemas are sorted by handle; validation refuses a catalog that is not.
+    const auto schemas = catalog.runtime_schemas();
+    const auto found =
+        std::lower_bound(schemas.begin(), schemas.end(), handle, [](const auto& row, auto value) {
+            return row.handle < value;
+        });
+    return found != schemas.end() && found->handle == handle ? &*found : nullptr;
 }
 
 std::span<const format::RuntimeField>
@@ -815,6 +839,7 @@ std::span<const format::DialogueCueText> cue_dialogue_texts(const Catalog& catal
 
 /** @return Zero for a negative or NaN input; saturates at the 32-bit maximum. */
 std::uint32_t authored_milliseconds(float seconds) noexcept {
+    // Scripts read milliseconds.
     constexpr double kMillisecondsPerSecond = 1000.0;
     const double value = std::round(static_cast<double>(seconds) * kMillisecondsPerSecond);
     if (!(value > 0.0)) {

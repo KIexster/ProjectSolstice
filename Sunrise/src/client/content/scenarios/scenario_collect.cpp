@@ -20,6 +20,9 @@ constexpr std::string_view kNameSuffix = ":scenario_client";
 // A destination's stem is the key its spawn sets are looked up by, so the two storages must
 // agree; a shorter one here would truncate the name and find nothing.
 static_assert(layouts::kSpawnStemCapacity == state::build_data::spawn_sets::kStemNameCapacity);
+// A row copies the reader's bubble arrays whole and keeps every package the reader found.
+static_assert(packages::tables::kBubbleStateCapacity == layouts::kBubbleCapacity);
+static_assert(packages::tables::kScenarioPackageCapacity == layouts::kDestinationPackageCapacity);
 
 /**
  * Records one live scenario tag and the map stem of the package it came from.
@@ -192,7 +195,8 @@ bool collect_rows(const reader::Source& source, Storage& storage, const char*& r
         storage.rows[row].spawnStem = live->stem;
         storage.rows[row].spawnStemLength = live->stemLength;
     }
-    storage.resolveDeadlineTick = GetTickCount64() + kResolveWindowMs;
+    storage.resolveReportTick = GetTickCount64() + kResolveReportMs;
+    storage.resolveDeadlineTick = GetTickCount64() + kResolveStallMs;
     return true;
 }
 
@@ -223,11 +227,13 @@ bool resolve_pending(const reader::Source& source,
         if (resolve_row(source, scratch, storage, storage.rows[row])) {
             storage.resolved[row] = 1;
             ++storage.resolvedCount;
+            storage.resolveDeadlineTick = GetTickCount64() + kResolveStallMs;
         }
     }
-    // Slow package reads can exhaust the time window before the first sweep reaches later rows.
+    // Slow package reads can exhaust the time window before the first sweep reaches later rows,
+    // and a row that never reads must not hold the boot, so a stalled collection settles without it.
     return storage.completedResolveSweep
-           && (storage.resolvedCount >= storage.liveRowCount
+           && (collection_complete(storage.resolvedCount, storage.liveRowCount)
                || GetTickCount64() >= storage.resolveDeadlineTick);
 }
 
@@ -245,7 +251,7 @@ void resolve_all(const reader::Source& source,
 }
 
 /**
- * Re-arms the resolve window so a pass that read nothing tries the whole row set again.
+ * Clears the resolve state so a pass that read nothing tries the whole row set again.
  * The rows and the name match are kept: only the per-row read outcome is cleared, because every
  * read failed for one reason, the block keys were not ready yet.
  * @param storage Pass storage whose resolve state is cleared.
@@ -255,7 +261,8 @@ void rearm_resolve(Storage& storage) noexcept {
     storage.resolvedCount = 0;
     storage.resolveCursor = 0;
     storage.completedResolveSweep = false;
-    storage.resolveDeadlineTick = GetTickCount64() + kResolveWindowMs;
+    storage.resolveReportTick = GetTickCount64() + kResolveReportMs;
+    storage.resolveDeadlineTick = GetTickCount64() + kResolveStallMs;
     ++storage.resolveRounds;
 }
 

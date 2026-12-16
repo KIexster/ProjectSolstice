@@ -8,15 +8,21 @@
 #include "../../../../../middleware/bap/activity_message/darkness_zone_auth.h"
 #include "../../../../../middleware/bap/activity_message/ghost_link_sense.h"
 #include "../../../../../middleware/content/packages/tables/region_reader.h"
+#include "../../../../../state/activity/bubble_authority/runtime.h"
 #include "../../../../../state/activity/defaults/activity_defaults_snapshot.h"
 #include "../../../../../state/activity/destination/activity_destination_spawn_binding.h"
 #include "../../../../../state/activity/membership/activity_membership_query.h"
+#include "../../../../../state/activity/mission/runtime.h"
 #include "../../../../../state/activity/runtime.h"
+#include "../../../../../state/activity_sdk/runtime.h"
 #include "../../../../../state/build_data/runtime.h"
 #include "../../../../../state/runtime/runtime.h"
+#include "../../../../activity/activity_sdk_squad_runtime.h"
 #include "../../../../gameplay/gameplay_advertisement.h"
 #include "../../../../gameplay/group/group_host_sessions.h"
+#include "../../../activity_mission_seed_lease.h"
 #include "activity_arrival.h"
+#include "activity_member_roster.h"
 #include "activity_mission_seed_roster.h"
 #include "internal.h"
 
@@ -46,6 +52,34 @@ namespace {
     return false;
 }
 
+/**
+ * @return The generation a link's retained squad bodies are authorized for: the owner's on a
+ * public link that publishes its private link's mission, else the link's own.
+ */
+[[nodiscard]] std::uint64_t squad_lease_generation(const Session& session) noexcept {
+    const Session* const owner = public_mission_owner_locked(session);
+    return owner != nullptr ? owner->activity.bindingGeneration
+                            : session.activity.bindingGeneration;
+}
+
+/**
+ * Starts a public link's publication over when its owner's activity changes. Like a new link, it
+ * owes no dialogue line said before it.
+ */
+void begin_owner_publication(Session& link, const Session& owner) noexcept {
+    PublicOwnerPublication& publication = link.activityPublicOwner;
+    if (state::activity::same_binding(publication.binding, owner.activity.session)) {
+        return;
+    }
+    publication = {};
+    publication.binding = owner.activity.session;
+    server::activity::host::AuthState ownerState{};
+    if (server::activity::host::auth_state(
+            owner.activity.session, owner.activity.bindingGeneration, ownerState)) {
+        publication.dialogueRevision = ownerState.dialogueRevision;
+    }
+}
+
 } // namespace
 
 /** Merges one staged squad body after the complete cumulative frame reached transport output. */
@@ -53,16 +87,19 @@ bool activate_staged_squad_override(Session& session) noexcept {
     const RosterPublication& staged = session.activityRosterStaged;
     const server::activity::host::PendingScriptableOverride& pending = staged.scriptableOverride;
     const server::activity::host::ScriptableTarget& target = pending.target;
+    const std::uint64_t leaseGeneration =
+        staged.ownerScriptable ? staged.ownerGeneration : staged.bindingGeneration;
     if (!staged.staged || !staged.hasScriptableOverride || !staged.activatesSquadOverride
         || staged.bindingGeneration == 0
         || staged.bindingGeneration != session.activity.bindingGeneration
-        || pending.expectedActivityClientGeneration != staged.bindingGeneration
+        || leaseGeneration != squad_lease_generation(session)
+        || pending.expectedActivityClientGeneration != leaseGeneration
         || pending.kind != server::activity::host::ScriptableOverrideKind::squad
         || (target.stateLocalRoster && !staged.hasSquadStateSequence)) {
         return false;
     }
     RetainedSquadAuth retained{};
-    if (!make_retained_squad_auth(pending, session.activity.bindingGeneration, retained)) {
+    if (!make_retained_squad_auth(pending, leaseGeneration, retained)) {
         return false;
     }
     if (target.stateLocalRoster) {
@@ -95,13 +132,13 @@ bool activate_staged_squad_override(Session& session) noexcept {
         lease.groups[0].regionEpoch = session.activityRosterRegionEpoch;
         retained.groupIndex = 0;
         lease.authBodies[0] = retained;
-        lease.bindingGeneration = session.activity.bindingGeneration;
+        lease.bindingGeneration = leaseGeneration;
         lease.authCount = 1;
         lease.groupCount = 1;
         lease.active = true;
         return true;
     }
-    if (!valid_retained_squad_lease(lease, session.activity.bindingGeneration)) {
+    if (!valid_retained_squad_lease(lease, leaseGeneration)) {
         return false;
     }
     const std::size_t groupIndex = retained_group_index(lease, target);
@@ -180,6 +217,7 @@ build_roster_snapshot(Session& session,
                       std::size_t& destinationLength,
                       const middleware::bap::activity_message::patch_epoch::PatchEpoch* epoch,
                       std::uint8_t lifetimeState,
+                      const message::ActivityFlags& activityFlags,
                       const message::AuthOverride* authOverride,
                       std::uint16_t rosterGroupIndex,
                       std::uint16_t rosterSlotOffset,
@@ -215,19 +253,34 @@ build_roster_snapshot(Session& session,
             layout, hostedBubbles, publishes_top_level_groups(session), scratch, snapshot.roster)) {
         return RosterOutcome::noGroups;
     }
+    // A public link publishes the content its private link's mission places in a bubble the
+    // mission's world authors public and this link hosts.
+    const Session* const owner = public_mission_owner_locked(session);
+    const std::uint64_t ownerBubbles = owner != nullptr ? owner_public_bubbles(session, *owner) : 0;
+    layouts::Definition ownerLayout{};
+    if (owner != nullptr) {
+        begin_owner_publication(session, *owner);
+        static_cast<void>(session_scenario_layout(*owner, ownerLayout));
+    }
 
     const state::activity::defaults::FallbackPolicy& fallback =
         defaults.defaultDestination.fallback;
     // One resolution serves this body and the citizen advertisement in message 12. Two would let
     // the join descriptor land in a region record the client is not pending on.
-    const EffectiveRegion committedRegion = selected_effective_region(
-        session,
-        arrival_slice_set(defaults.defaultDestination,
-                          selection,
-                          name,
-                          layout,
-                          state::activity::membership::declared_initial_region(
-                              session.activity.session.sessionId)));
+    std::uint16_t arrival{};
+    if (!session_arrival_slice_set(
+            session.activity.session,
+            layout,
+            arrival_slice_set(defaults.defaultDestination,
+                              selection,
+                              name,
+                              layout,
+                              state::activity::membership::declared_initial_region(
+                                  session.activity.session.sessionId)),
+            arrival)) {
+        return RosterOutcome::noLayout;
+    }
+    const EffectiveRegion committedRegion = selected_effective_region(session, arrival);
     const EffectiveRegion region = exactRegion == nullptr ? committedRegion : *exactRegion;
     if (exactRegion != nullptr
         && (session.activity.role != ActivityClientRole::privateCurrent || !region.reported
@@ -253,16 +306,26 @@ build_roster_snapshot(Session& session,
         == MissionSeedRosterResult::refused) {
         return refuse_override("mission_seed");
     }
+    if (ownerBubbles != 0) {
+        if (append_owner_mission_seed(session, *owner, scratch, snapshot, ownerBubbles)
+            == MissionSeedRosterResult::refused) {
+            return refuse_override("owner_mission_seed");
+        }
+        if (!append_owner_layout_groups(*owner, ownerBubbles, scratch, snapshot.roster)) {
+            return refuse_override("owner_layout_groups");
+        }
+    }
     // Retained and pending groups below may only match a group the seed published.
     const std::size_t seedGroupCount = snapshot.roster.groupCount;
     const bool pendingStateLocal = authOverride != nullptr && stateLocalRosterTarget;
+    const std::uint64_t leaseGeneration = squad_lease_generation(session);
     if (session.activitySquadOverride.active
-        && session.activitySquadOverride.bindingGeneration != session.activity.bindingGeneration) {
+        && session.activitySquadOverride.bindingGeneration != leaseGeneration) {
         SecureZeroMemory(&session.activitySquadOverride, sizeof session.activitySquadOverride);
     }
     const bool retainedSquad = session.activitySquadOverride.active;
     const SquadOverrideLease& lease = session.activitySquadOverride;
-    if (retainedSquad && !valid_retained_squad_lease(lease, session.activity.bindingGeneration)) {
+    if (retainedSquad && !valid_retained_squad_lease(lease, leaseGeneration)) {
         return refuse_override("retained_lease");
     }
     server::activity::host::ScriptableTarget pendingTarget{};
@@ -306,12 +369,23 @@ build_roster_snapshot(Session& session,
     }
     std::array<std::size_t, message::kPublishedGroupCapacity> retainedGroupPositions{};
     retainedGroupPositions.fill(snapshot.roster.groups.size());
+    // A group the private link's public link publishes is left out here with its bodies.
+    std::array<bool, message::kPublishedGroupCapacity> retainedElsewhere{};
     for (std::size_t index = 0; retainedSquad && index < lease.groupCount; ++index) {
         const RetainedSquadGroup& retainedGroup = lease.groups[index];
         if (!retainedGroup.scopeTarget.stateLocalRoster) {
             continue;
         }
-        if (!msg1_selects_region(layout, retainedGroup.region)) {
+        if (session.activity.role == ActivityClientRole::privateCurrent
+            && publishes_on_public(session, retainedGroup.scopeTarget)) {
+            retainedElsewhere[index] = true;
+            continue;
+        }
+        if (owner != nullptr && !note_owner_key(scratch, retainedGroup.scopeTarget.registryKey)) {
+            return refuse_override("owner_key_capacity");
+        }
+        // An owner's group names a region of the owner's world.
+        if (!msg1_selects_region(owner != nullptr ? ownerLayout : layout, retainedGroup.region)) {
             return refuse_override("retained_region");
         }
         const std::uint32_t bubble = static_cast<std::uint32_t>(retainedGroup.region)
@@ -345,6 +419,9 @@ build_roster_snapshot(Session& session,
             return refuse_override("retained_auth");
         }
         const RetainedSquadAuth& retained = lease.authBodies[index];
+        if (retainedElsewhere[retained.groupIndex]) {
+            continue;
+        }
         const RetainedSquadGroup& retainedGroup = lease.groups[retained.groupIndex];
         const bool replace =
             authOverride != nullptr && same_retained_target(retainedGroup, retained, pendingTarget);
@@ -365,63 +442,34 @@ build_roster_snapshot(Session& session,
             return refuse_override("retained_auth_install");
         }
     }
-    // Each included Auth slot is replaced, so snapshots must carry its complete retained value.
-    // Squads stay in their lease, which also owns group admission and per-group revisions.
-    for (const server::activity::host::PendingScriptableOverride& retained : authEstate) {
-        if (retained.kind == server::activity::host::ScriptableOverrideKind::squad
-            || retained.kind == server::activity::host::ScriptableOverrideKind::lifetime) {
-            continue;
+    if (const char* refusal = append_retained_auth_estate(session,
+                                                          nullptr,
+                                                          0,
+                                                          layout,
+                                                          region,
+                                                          scratch,
+                                                          snapshot,
+                                                          authEstate,
+                                                          session.activityDialogueRevision)) {
+        return refuse_override(refusal);
+    }
+    if (ownerBubbles != 0) {
+        std::vector<server::activity::host::PendingScriptableOverride> ownerEstate{};
+        if (!server::activity::host::scriptable_auth_estate(
+                owner->activity.session, owner->activity.bindingGeneration, ownerEstate)) {
+            return refuse_override("owner_auth_estate");
         }
-        // A dialogue body is a pulse: the client plays one line of the cue each time it applies
-        // the body, and it applies every body of every msg 5. So it goes out once, in the push
-        // that delivers it, and the slot then carries no body.
-        if (retained.kind == server::activity::host::ScriptableOverrideKind::dialogue) {
-            continue;
-        }
-        const server::activity::host::ScriptableTarget& target = retained.target;
-        if (!target.stateLocalRoster) {
-            const CanonicalGroupStatus status =
-                canonical_group_status(layout, region, target.rosterGroupIndex);
-            if (status == CanonicalGroupStatus::inactive) {
-                continue;
-            }
-            if (status == CanonicalGroupStatus::unknown) {
-                return refuse_override("canonical_group_unknown");
-            }
-        }
-        if (target.stateLocalRoster) {
-            if (!layouts::valid_roster_group(retained.stateLocalRosterGroup)
-                || target.stateLocalRegion < 0
-                || target.rosterGroupIndex != server::activity::host::kGeneratedRosterGroupIndex
-                || target.sdkObjectIndex == server::activity::host::kNoSdkObjectIndex) {
-                return refuse_override("retained_state_local_target");
-            }
-            const std::uint32_t bubble =
-                static_cast<std::uint32_t>(target.stateLocalRegion)
-                / middleware::content::packages::tables::kSliceSetIndexFactor;
-            std::size_t position = snapshot.roster.groups.size();
-            const ExistingGroup existing = find_existing_group(
-                retained.stateLocalRosterGroup, scratch, snapshot.roster, position);
-            if (existing == ExistingGroup::conflict
-                || (existing == ExistingGroup::exact
-                    && !activate_existing_group(position, bubble, scratch, snapshot.roster))
-                || (existing == ExistingGroup::missing
-                    && !append_state_local_group(
-                        retained.stateLocalRosterGroup, bubble, scratch, snapshot.roster))) {
-                return refuse_override("retained_group_install");
-            }
-        }
-        message::AuthOverride value{};
-        if (!make_auth_override(retained, value)
-            || !install_auth_override(layout,
-                                      region,
-                                      scratch,
-                                      snapshot,
-                                      value,
-                                      target.rosterGroupIndex,
-                                      target.rosterSlotOffset,
-                                      target.stateLocalRoster)) {
-            return refuse_override("retained_auth_apply");
+        if (const char* refusal =
+                append_retained_auth_estate(session,
+                                            owner,
+                                            ownerBubbles,
+                                            layout,
+                                            region,
+                                            scratch,
+                                            snapshot,
+                                            ownerEstate,
+                                            session.activityPublicOwner.dialogueRevision)) {
+            return refuse_override(refusal);
         }
     }
     // The pending override's group goes after the retained estate, where the next push will place
@@ -434,6 +482,9 @@ build_roster_snapshot(Session& session,
         if (stateLocalRosterGroup != nullptr) {
             existing = find_existing_group(
                 *stateLocalRosterGroup, scratch, snapshot.roster, pendingGroupPosition);
+        }
+        if (existing == ExistingGroup::conflict && owner_key(scratch, pendingTarget.registryKey)) {
+            report_owner_key_conflict(owner, pendingTarget);
         }
         if (existing == ExistingGroup::conflict
             || (existing == ExistingGroup::exact
@@ -494,11 +545,11 @@ build_roster_snapshot(Session& session,
     // carries matches nothing.
     snapshot.playerKey = published_player_key(session);
     snapshot.lifetime = lifetimeState;
-    // Hold the native spawn gate until the ws-702 world state reads 8. A spawn before the fade
-    // arms leaves the screen black.
+    snapshot.activityFlags = activityFlags;
+    // Each player owns its committed region readiness; a local writeback cannot ready peers.
     // A program that opens on a cutscene holds the spawn too, so no body exists to place.
     snapshot.awaitClientSync =
-        !client_in_world(session, refresh)
+        !client_region_ready(session, refresh)
         || state::activity::membership::program_spawn_hold(session.activity.source.sessionId);
     // Player_BindComponents walks every type-13 reference and the player datum can name any one of
     // them. So every participation record carries the same player key. Selecting the first slot
@@ -507,6 +558,15 @@ build_roster_snapshot(Session& session,
     // The participation record's `+0` latches only when the region index is known.
     snapshot.region = static_cast<std::uint32_t>(region.index);
     snapshot.hasRegion = true;
+    state::activity::membership::PendingMutation members{};
+    if (state::activity::membership::prepare_refresh(
+            session.activity.session.sessionId,
+            state::activity::membership::kAbsentRevision,
+            state::activity::membership::kMinimumRefreshBubble,
+            members)
+        && members.hasSnapshot) {
+        fill_member_roster(snapshot, members.memberDirectory, members.snapshot.identity.opaqueSoid);
+    }
     // The override names the slice set the client is in. The client applies a pair only there, and
     // a forced set with no point in that slice set leaves the biped picker with no transform.
     snapshot.spawnSliceSet =
@@ -525,10 +585,20 @@ build_roster_snapshot(Session& session,
     const std::uint16_t setAnswers = programOwnsSpawn
                                          ? static_cast<std::uint16_t>(snapshot.spawnSliceSet)
                                          : static_cast<std::uint16_t>(region.arrival);
+    // The program's set is declared by its own destination. A public link runs another one, whose
+    // tables do not list the set and so cannot say where it has points.
+    const state::activity::destination::DestinationSelection& setOwner =
+        programOwnsSpawn ? session.activity.source.destination : selection;
     if (snapshot.spawnSliceSet
         != state::activity::destination::spawn_set_slice_set(
-            selection, snapshot.spawnSetHash, setAnswers)) {
+            setOwner, snapshot.spawnSetHash, setAnswers)) {
         snapshot.spawnSetHash = message::kAbsentSpawnSetHash;
+    }
+    // A host teleport that named a spawn set leaves it as this region's arrival point.
+    const std::uint32_t teleported = state::activity::membership::host_spawn_set(
+        session.activity.source.sessionId, region.index);
+    if (teleported != 0) {
+        snapshot.spawnSetHash = teleported;
     }
     // An armed wipe respawns at its checkpoint spawn set, not at the arrival override.
     const std::uint32_t checkpoint = state::activity::membership::checkpoint_spawn_hash(
@@ -597,6 +667,41 @@ build_roster_snapshot(Session& session,
     if (pendingStateLocal && pendingGroupPosition >= snapshot.roster.groupCount) {
         return refuse_override("pending_group_position");
     }
+    // Only this recipient's own native recovery reports are replayed. Retire departed
+    // connections without letting a newer guest evict another live member's reports. A departed
+    // holder's reports stay until the bubble it released is granted again.
+    namespace authority = state::activity::bubble_authority;
+    std::array<std::uint64_t, core::network_capacity::kConnections + authority::kAuthoritySlotCount>
+        liveSources{};
+    std::size_t liveCount{};
+    bool completeSources = true;
+    for (const auto& peer : sessions()) {
+        if (!mission_seed_recipient(peer, session.activity.session)) {
+            continue;
+        }
+        if (liveCount == core::network_capacity::kConnections) {
+            completeSources = false;
+            break;
+        }
+        liveSources[liveCount++] = peer.activity.bindingGeneration;
+    }
+    authority::GrantHolders releasers{};
+    authority::grant_releasers(session.activity.session.sessionId, releasers);
+    for (const std::uint64_t releaser : releasers) {
+        if (releaser != 0) {
+            liveSources[liveCount++] = releaser;
+        }
+    }
+    if (completeSources) {
+        // Reports are stamped with the attempt they arrived in, read the same way.
+        state::activity::mission::InputSequenceSnapshot attempt{};
+        static_cast<void>(
+            state::activity::mission::input_sequence_snapshot(session.activity.session, attempt));
+        server::activity::host::retain_squad_sense_generations(
+            session.activity.session,
+            std::span(liveSources).first(liveCount),
+            attempt.attemptGeneration);
+    }
     std::size_t senseCount = 0;
     for (const message::AuthOverride& auth : snapshot.authOverrides) {
         if (auth.slotType != 1) {
@@ -605,12 +710,17 @@ build_roster_snapshot(Session& session,
         server::activity::host::SenseObservationKey key{};
         key.registryKey = auth.key;
         key.objectTag = auth.objectTag;
-        key.senseSchema = 0x80807ECCU;
+        key.senseSchema = middleware::bap::activity_message::squad_sense::kSchema;
         key.slotIndex = auth.slotIndex;
         key.slotType = auth.slotType;
+        // The owner's mission records its groups' reports under the owner's own link.
+        const bool ownerGroup = owner != nullptr && owner_key(scratch, auth.key);
         middleware::bap::activity_message::squad_sense::State recovered{};
         if (!server::activity::host::snapshot_squad_sense(
-                session.activity.session, session.activity.bindingGeneration, key, recovered)) {
+                ownerGroup ? owner->activity.session : session.activity.session,
+                ownerGroup ? owner->activity.bindingGeneration : session.activity.bindingGeneration,
+                key,
+                recovered)) {
             continue;
         }
         message::SenseOverride& sense = scratch.rosterSenseOverrides[senseCount];
@@ -644,7 +754,9 @@ build_roster_snapshot(Session& session,
         key.slotIndex = auth.slotIndex;
         key.slotType = auth.slotType;
         server::activity::host::GhostLinkLevel level{};
-        if (!server::activity::host::ghost_link_scan(session.activity.session, key, level)) {
+        const bool ownerGroup = owner != nullptr && owner_key(scratch, auth.key);
+        if (!server::activity::host::ghost_link_scan(
+                ownerGroup ? owner->activity.session : session.activity.session, key, level)) {
             continue;
         }
         message::SenseOverride& sense = scratch.rosterSenseOverrides[senseCount];
@@ -666,6 +778,132 @@ build_roster_snapshot(Session& session,
     }
     snapshot.senseOverrides = std::span(scratch.rosterSenseOverrides).first(senseCount);
     return RosterOutcome::published;
+}
+
+namespace {
+
+/**
+ * @return True when one squad slot names a squad authored in the given bubble. A slot that more
+ * than one squad row places counts when any of them is.
+ */
+[[nodiscard]] bool squad_in_bubble(const state::activity_sdk::BoundView& view,
+                                   const server::activity::host::SenseObservationKey& squad,
+                                   std::uint8_t bubble) noexcept {
+    namespace squads = server::activity::activity_sdk_squads;
+    const auto rows = view.catalog->squads();
+    const auto slots = view.catalog->slots();
+    const auto objects = view.catalog->objects();
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        const std::uint32_t slotRow = rows[row].slotIndex;
+        if (slotRow >= slots.size() || slots[slotRow].objectIndex >= objects.size()
+            || objects[slots[slotRow].objectIndex].objectKey != squad.registryKey
+            || slots[slotRow].slotIndex != squad.slotIndex
+            || slots[slotRow].slotType != squad.slotType) {
+            continue;
+        }
+        std::uint8_t authored = 0;
+        if (squads::authored_bubble(view, static_cast<std::uint32_t>(row), authored)
+                == squads::Status::ready
+            && authored == bubble) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+namespace {
+
+/** @return How many slots of the roster declare this squad's Sense; the encoder needs one. */
+[[nodiscard]] std::size_t
+sense_slots(const message::Roster& roster,
+            const server::activity::host::SenseObservationKey& squad) noexcept {
+    std::size_t matches = 0;
+    for (const message::Group& group : std::span(roster.groups).first(roster.groupCount)) {
+        if (group.key != squad.registryKey || group.objectTag != squad.objectTag) {
+            continue;
+        }
+        for (std::size_t slot = 0; slot < group.slotTypes.size(); ++slot) {
+            if (group.slotTypes[slot] == squad.slotType
+                && group.slotIndices[slot] == squad.slotIndex
+                && (group.slotFlags[slot] & message::kSlotSenseFlag) != 0) {
+                ++matches;
+            }
+        }
+    }
+    return matches;
+}
+
+} // namespace
+
+void append_handover_squad_sense(const Session& session,
+                                 Scratch& scratch,
+                                 message::Snapshot& snapshot,
+                                 std::uint8_t bubble,
+                                 std::uint64_t releaser,
+                                 HandoverSquadSense& output) noexcept {
+    namespace sdk = state::activity_sdk;
+    namespace squadSense = middleware::bap::activity_message::squad_sense;
+    output = {};
+    output.releaser = releaser;
+    output.bubble = bubble;
+    const sdk::Snapshot catalog = sdk::snapshot();
+    sdk::BoundView view{};
+    const sdk::Selection selection{session.activity.session, 1, session.activity.bindingGeneration};
+    if (catalog == nullptr || sdk::resolve(catalog, selection, view) != sdk::Status::ready
+        || view.catalog == nullptr) {
+        return;
+    }
+    // The releaser's and the recipient's records name every squad either ran, with or without an
+    // Auth in this body.
+    std::array<server::activity::host::SenseObservationKey, kHandoverSquadCapacity> released{};
+    const std::size_t releasedCount = server::activity::host::handover_squad_sense_keys(
+        session.activity.session, session.activity.bindingGeneration, releaser, released);
+    std::size_t count = snapshot.senseOverrides.size();
+    for (const auto& key : std::span(released).first(releasedCount)) {
+        if (key.slotType != squadSense::kSlotType || key.senseSchema != squadSense::kSchema
+            || !squad_in_bubble(view, key, bubble) || sense_slots(snapshot.roster, key) != 1) {
+            continue;
+        }
+        squadSense::State recovered{};
+        if (!server::activity::host::snapshot_handover_squad_sense(
+                session.activity.session,
+                session.activity.bindingGeneration,
+                releaser,
+                bubble,
+                key,
+                recovered)) {
+            continue;
+        }
+        // The handover replaces this body's replay of the recipient's older own record.
+        const auto present = std::span(scratch.rosterSenseOverrides).first(count);
+        const auto existing =
+            std::find_if(present.begin(), present.end(), [&](const message::SenseOverride& sense) {
+                return sense.key == key.registryKey && sense.objectTag == key.objectTag
+                       && sense.slotIndex == key.slotIndex && sense.slotType == key.slotType;
+            });
+        if (existing == present.end() && count == scratch.rosterSenseOverrides.size()) {
+            continue;
+        }
+        message::SenseOverride sense{};
+        // A body that does not encode is left out; the recipient then starts the squad natively.
+        if (!squadSense::encode(recovered, sense.body, sense.byteCount, sense.bitCount)) {
+            continue;
+        }
+        sense.key = key.registryKey;
+        sense.objectTag = key.objectTag;
+        sense.slotIndex = key.slotIndex;
+        sense.slotType = key.slotType;
+        sense.counter = recovered.counter;
+        if (existing != present.end()) {
+            *existing = sense;
+        } else {
+            scratch.rosterSenseOverrides[count++] = sense;
+        }
+        output.keys[output.count++] = key;
+    }
+    snapshot.senseOverrides = std::span(scratch.rosterSenseOverrides).first(count);
 }
 
 /** The player key this link's message 5 binds: the join character's SOID, or its identity. */

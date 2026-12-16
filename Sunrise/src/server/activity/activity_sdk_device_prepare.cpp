@@ -14,6 +14,7 @@
 #include "../../middleware/bap/activity_message/volume_toggle_auth.h"
 #include "../../middleware/content/packages/tables/region_reader.h"
 #include "../../state/activity/runtime.h"
+#include "activity_sdk_behavior_scope.h"
 #include "activity_sdk_device_internal.h"
 
 namespace sunrise::server::activity::activity_sdk_devices::detail {
@@ -69,6 +70,16 @@ namespace {
     return matches == 1;
 }
 
+/** Where the destination's canonical roster rows carry one object. */
+enum class CanonicalRow : std::uint8_t {
+    /** No canonical row carries it, so its group is generated. */
+    none,
+    /** A row registered in the client's bubble carries it. */
+    active,
+    /** Only rows of other bubbles carry it. */
+    inactive,
+};
+
 /** Resolves a materialized occurrence group to at most one canonical roster row. */
 [[nodiscard]] Status canonical_target(const sdk::BoundView& view,
                                       const format::Scenario& scenario,
@@ -76,9 +87,9 @@ namespace {
                                       const layouts::RosterGroup& generatedGroup,
                                       std::int32_t effectiveRegion,
                                       host::ScriptableTarget& output,
-                                      bool& found) noexcept {
+                                      CanonicalRow& row) noexcept {
     output = {};
-    found = false;
+    row = CanonicalRow::none;
     if (view.binding.destination.packageNameLength == 0
         || view.binding.destination.packageNameLength
                > view.binding.destination.packageName.size()) {
@@ -116,6 +127,8 @@ namespace {
                 // lanes. That is one target; only a distinct active table is ambiguous.
                 activeMatches = 2;
             }
+        } else {
+            row = CanonicalRow::inactive;
         }
         return true;
     };
@@ -149,7 +162,7 @@ namespace {
     output.rosterSlotOffset = slotOffset;
     output.slotIndex = static_cast<std::uint16_t>(slot.slotIndex);
     output.slotType = static_cast<std::uint8_t>(slot.slotType);
-    found = true;
+    row = CanonicalRow::active;
     return Status::ready;
 }
 
@@ -174,7 +187,7 @@ namespace {
     if (!state::activity::binding_matches(view.binding)) {
         return Status::staleBinding;
     }
-    (void)server::bap::activity_link_view(view.binding, link);
+    (void)server::bap::activity_link_view(view.binding, view.activityClientGeneration, link);
     switch (
         sdk::revalidate(view, view.binding, link.matchingLinks, link.activityClientGeneration)) {
     case sdk::Status::ready:
@@ -198,7 +211,10 @@ namespace {
     return Status::invalidView;
 }
 
-/** Resolves one SDK slot through a published canonical group or its exact live occurrence. */
+/**
+ * Resolves one SDK slot through a published canonical group or its exact occurrence: the one in
+ * the client's region, else the one outside the client's bubble.
+ */
 [[nodiscard]] Status
 prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& output) noexcept {
     output = {};
@@ -238,7 +254,7 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
         return Status::invalidSlot;
     }
 
-    bool canonical = false;
+    CanonicalRow canonical = CanonicalRow::none;
     const Status canonicalStatus = canonical_target(view,
                                                     *scenario,
                                                     slot,
@@ -250,13 +266,14 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
         output = {};
         return canonicalStatus;
     }
-    if (canonical) {
+    if (canonical == CanonicalRow::active) {
         return finish_prepared(view, link, output);
     }
 
+    const auto scenarioOccurrences = sdk::scenario_occurrences(catalog, *scenario);
     const format::Occurrence* selected = nullptr;
     std::uint32_t selectedState = format::kAbsentIndex;
-    for (const format::Occurrence& occurrence : sdk::scenario_occurrences(catalog, *scenario)) {
+    for (const format::Occurrence& occurrence : scenarioOccurrences) {
         if (occurrence.scenarioIndex != view.scenarioRow || &occurrence < occurrences.data()
             || &occurrence >= occurrences.data() + occurrences.size()) {
             return Status::invalidView;
@@ -289,7 +306,18 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
         }
     }
     if (selected == nullptr) {
-        return Status::targetUnavailable;
+        // A bubble the client is not in takes the write in the object's own state, and the client
+        // applies it when it next holds that bubble. The roster installs a canonical row's Auth
+        // only while the row is registered in the client's bubble, so such an object waits.
+        const behavior_scope::Selection unheld = behavior_scope::select_unheld(
+            scenarioOccurrences, states, view.scenarioRow, slot.objectIndex, link.effectiveRegion);
+        if (canonical == CanonicalRow::inactive || unheld.row == format::kAbsentIndex) {
+            return Status::targetUnavailable;
+        }
+        if (unheld.ambiguous) {
+            return Status::ambiguousTarget;
+        }
+        selected = &scenarioOccurrences[unheld.row];
     }
     if (selected->stateIndex >= states.size() || selected->bubbleIndex >= bubbles.size()
         || selected->objectIndex >= objects.size()) {
@@ -310,7 +338,7 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
     output.target.rosterSlotOffset = slotOffset;
     output.target.slotIndex = static_cast<std::uint16_t>(slot.slotIndex);
     output.target.sdkObjectIndex = selected->objectIndex;
-    output.target.stateLocalRegion = link.effectiveRegion;
+    output.target.stateLocalRegion = behavior_scope::state_region(state);
     output.target.slotType = static_cast<std::uint8_t>(slot.slotType);
     output.target.stateLocalRoster = true;
     output.stateRow = selected->stateIndex;
@@ -395,7 +423,7 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
     return prepare_slot(view, slotRow, output);
 }
 
-/** Verifies exact SDK identity and schema-decodes one retained Auth body. */
+/** Verifies exact SDK identity and admits one Auth body by its slot. */
 [[nodiscard]] Status validate_auth(const sdk::BoundView& view,
                                    std::uint32_t slotRow,
                                    std::uint32_t objectTag,
@@ -479,31 +507,32 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
             format::kSquadSlotType, format::kSquadComponentClass, message::squad_objective::kSchema)
         || typed(message::map_generator_auth::kSlotType,
                  message::map_generator_auth::kComponentClass,
-                 message::map_generator_auth::kSchema)
-        || typed(auth::kType2SlotType, auth::kType2ComponentClass, auth::kType2Schema);
+                 message::map_generator_auth::kSchema);
     const bool occupancy = slotType == format::kOccupancySlotType
                            && authSchema == format::kOccupancyAuthSchema
                            && bitCount == kOccupancyAuthBits && body.size() == kOccupancyAuthBytes;
-    const bool directive =
-        slotType == middleware::bap::activity_message::scriptable_auth::kType68SlotType
-        && authSchema == middleware::bap::activity_message::scriptable_auth::kType68Schema
-        && middleware::bap::activity_message::scriptable_auth::validate_type68_body(body, bitCount);
-    const bool engagement =
-        slotType == middleware::bap::activity_message::scriptable_auth::kType70SlotType
-        && authSchema == middleware::bap::activity_message::scriptable_auth::kType70Schema
-        && middleware::bap::activity_message::scriptable_auth::validate_type70_body(body, bitCount);
-    const bool publicEvent =
-        slotType == middleware::bap::activity_message::scriptable_auth::kType71SlotType
-        && authSchema == middleware::bap::activity_message::scriptable_auth::kType71Schema
-        && middleware::bap::activity_message::scriptable_auth::validate_type71_body(body, bitCount);
-    const bool performance =
-        slotType == middleware::bap::activity_message::scriptable_auth::kType42SlotType
-        && authSchema == middleware::bap::activity_message::scriptable_auth::kType42Schema
-        && middleware::bap::activity_message::scriptable_auth::validate_type42_body(body, bitCount);
-    const bool combatant =
-        slotType == middleware::bap::activity_message::scriptable_auth::kType2SlotType
-        && authSchema == middleware::bap::activity_message::scriptable_auth::kType2Schema
-        && middleware::bap::activity_message::scriptable_auth::validate_type2_body(body, bitCount);
+    const auto exact = [&](std::uint8_t type, std::uint32_t schema) {
+        return slotType == type && authSchema == schema;
+    };
+    const bool scriptable = exact(auth::kType68SlotType, auth::kType68Schema)
+                            || exact(auth::kType71SlotType, auth::kType71Schema)
+                            || exact(auth::kType42SlotType, auth::kType42Schema)
+                            || exact(auth::kType2SlotType, auth::kType2Schema);
+    auth::Type70Preset engagementBody{};
+    bool engagement =
+        slotType == auth::kType70SlotType && slot.componentClass == auth::kType70ComponentClass
+        && authSchema == auth::kType70Schema && auth::decode_type70(body, bitCount, engagementBody);
+    for (std::size_t index = 0; engagement && index < engagementBody.volumeCount; ++index) {
+        const auth::Type2LaneClientRef& volume = engagementBody.volumes[index];
+        // The native audience reader dereferences each volume's player mask without a null guard.
+        const std::ptrdiff_t matches =
+            std::count_if(slots.begin(), slots.end(), [&](const format::Slot& target) {
+                return target.objectIndex == slot.objectIndex
+                       && target.slotType == auth::kType60SlotType
+                       && target.slotIndex == static_cast<std::uint16_t>(volume.slotIndex);
+            });
+        engagement = volume.registryKey == registryKey && matches == 1;
+    }
     auth::Type32VolumeBody volumeBody{};
     bool volumeToggle = slotType == auth::kType32SlotType && authSchema == auth::kType32Schema
                         && slot.componentClass == auth::kType32ComponentClass
@@ -518,8 +547,15 @@ prepare_slot(const sdk::BoundView& view, std::uint32_t slotRow, PreparedDevice& 
         });
         volumeToggle = matches == 1;
     }
-    if (!typedSdkBody && !occupancy && !directive && !engagement && !publicEvent && !performance
-        && !combatant && !volumeToggle) {
+    auth::Type24Body channels{};
+    const bool objectChannels =
+        typed(auth::kType24SlotType, auth::kType24ComponentClass, auth::kType24Schema)
+        && slot.senseSchema == auth::kType24SenseSchema
+        && (slot.flags & format::kSlotObjectChannelsExact) != 0
+        && auth::decode_type24(body, bitCount, channels) && channels.count > 0
+        && channels.count <= slot.reserved;
+    if (!typedSdkBody && !occupancy && !scriptable && !engagement && !volumeToggle
+        && !objectChannels) {
         return Status::invalidBody;
     }
     return Status::ready;

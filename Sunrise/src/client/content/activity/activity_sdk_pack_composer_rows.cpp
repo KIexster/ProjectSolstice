@@ -8,6 +8,7 @@
 #include "activity_sdk_actor_rsat_inventory.h"
 #include "activity_sdk_authored_scene_inventory.h"
 #include "activity_sdk_behavior_inventory.h"
+#include "activity_sdk_incident_inventory.h"
 #include "activity_sdk_pack_composer_internal.h"
 #include "activity_sdk_policy_inventory.h"
 #include "activity_sdk_squad_inventory.h"
@@ -256,7 +257,9 @@ append_binding_locators(std::span<const activity_inventory::PackageLocator> sour
         target.senseSchema = linked.senseSchema;
         target.authSchema = linked.authSchema;
         target.flags = linked.flags;
-        target.reserved = linked.dialogueCueCount;
+        target.reserved = (linked.flags & format::kSlotObjectChannelsExact) != 0
+                              ? linked.objectChannelCount
+                              : linked.dialogueCueCount;
         target.aliases = policy.slotAliases[index];
         target.capabilities = ranges.slotCapabilities[index];
         if (!link_text(linker, source.id, target.id) || !link_text(linker, linked.name, target.name)
@@ -405,7 +408,6 @@ translate_native_rows(const Inputs& inputs, const detail::StringResolver& linker
         target.actorClassIndex = input.actorClassIndex;
         target.behaviorConfigTag = input.behaviorConfigTag;
         target.behaviorConfigClass = input.behaviorConfigClass;
-        target.behaviorConfigOffset = input.behaviorConfigOffset;
         target.defaultFaction = input.defaultFaction;
         target.behaviorProvenance = input.behaviorProvenance;
         target.factionProvenance = input.factionProvenance;
@@ -456,6 +458,8 @@ translate_native_rows(const Inputs& inputs, const detail::StringResolver& linker
     output.actorSequenceBindings = actorRsat.sequenceBindings;
     output.actorAbilities = actorRsat.actorAbilities;
     output.actorAbilityTargets = actorRsat.actorAbilityTargets;
+    output.actorTemperaments = actorRsat.actorTemperaments;
+    output.actorChannels = actorRsat.actorChannels;
     output.actorSequenceEntries.reserve(actorRsat.sequenceEntries.size());
     for (const auto& input : actorRsat.sequenceEntries) {
         auto row = input.row;
@@ -613,6 +617,22 @@ translate_native_rows(const Inputs& inputs, const detail::StringResolver& linker
         target.reserved = input.reserved;
         if (!link_text(linker, input.id, target.id)) {
             return false;
+        }
+    }
+
+    if (inputs.incidents != nullptr) {
+        const auto& incidents = inputs.incidents->definitions;
+        output.incidentDefinitions.resize(incidents.size());
+        for (std::size_t index = 0; index < incidents.size(); ++index) {
+            const incident_inventory::Definition& input = incidents[index];
+            format::IncidentDefinition& target = output.incidentDefinitions[index];
+            target.target = input.target;
+            target.nameHash = input.nameHash;
+            target.containerTag = input.containerTag;
+            target.typeCode = input.typeCode;
+            if (!link_text(linker, input.text, target.text)) {
+                return false;
+            }
         }
     }
 

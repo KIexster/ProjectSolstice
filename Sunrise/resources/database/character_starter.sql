@@ -17,6 +17,14 @@ CREATE TABLE IF NOT EXISTS starter_items (
     PRIMARY KEY (class, position)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS starter_unlocks (
+    bank INTEGER NOT NULL CHECK (bank IN (2, 4, 5, 7)),
+    slot INTEGER NOT NULL CHECK (slot >= 0),
+    lane INTEGER NOT NULL CHECK (lane BETWEEN 0 AND 2),
+    value INTEGER NOT NULL CHECK (value BETWEEN -2147483648 AND 2147483647),
+    PRIMARY KEY (bank, slot, lane)
+) STRICT;
+
 INSERT OR IGNORE INTO starter_character VALUES (1, 50, 1, 1.0, 308080871, 1);
 INSERT OR IGNORE INTO starter_items VALUES (0, 0, 3105935002);
 INSERT OR IGNORE INTO starter_items VALUES (1, 0, 3635991036);

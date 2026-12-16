@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../runtime/host_environment.h"
 #include "path.h"
 
 namespace sunrise::core::path {
@@ -41,8 +42,6 @@ constexpr DWORD kAlphabeticHexadecimalOffset = 10;
 constexpr std::size_t kMaximumEntriesPerSweep = 64;
 /** 8 removals spread stale-file cleanup across later writes. */
 constexpr std::size_t kMaximumRemovalsPerSweep = 8;
-/** A zero-duration wait observes process state without blocking a write. */
-constexpr DWORD kNonBlockingWaitMilliseconds = 0;
 /** Windows FILETIME stores 10 million 100-nanosecond ticks per second. */
 constexpr ULONGLONG kFileTimeTicksPerSecond = 10'000'000ULL;
 /** One hour keeps recent ownership transitions outside crash-residue cleanup. */
@@ -151,21 +150,6 @@ parse_owner(std::wstring_view finalName, std::wstring_view candidate, DWORD& pro
 }
 
 /**
- * Confirms an owner has stopped without guessing through access failures.
- * @param processId Process id parsed from the temporary name.
- * @return True only when Windows reports no process or a signaled process object.
- */
-[[nodiscard]] bool owner_stopped(DWORD processId) noexcept {
-    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, processId);
-    if (process == nullptr) {
-        return GetLastError() == ERROR_INVALID_PARAMETER;
-    }
-    const DWORD waitResult = WaitForSingleObject(process, kNonBlockingWaitMilliseconds);
-    (void)CloseHandle(process);
-    return waitResult == WAIT_OBJECT_0;
-}
-
-/**
  * Rebuilds an enumerated sibling path below the final file's directory.
  * @param finalPath Complete final file path.
  * @param leafOffset Offset of the final leaf within that path.
@@ -258,6 +242,36 @@ bool publish_sibling(const wchar_t* temporaryPath, const wchar_t* finalPath) noe
            != FALSE;
 }
 
+/** A failed write deletes its sibling and leaves the old file in place. */
+bool replace_file(std::wstring_view finalPath, std::string_view bytes) noexcept {
+    Buffer target;
+    Buffer temporary;
+    if (bytes.size() > (std::numeric_limits<DWORD>::max)() || !assign(target, finalPath)
+        || !temporary_sibling(finalPath, temporary)) {
+        return false;
+    }
+    const HANDLE file = CreateFileW(temporary.chars.data(),
+                                    GENERIC_WRITE,
+                                    0,
+                                    nullptr,
+                                    CREATE_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const auto size = static_cast<DWORD>(bytes.size());
+    bool complete = WriteFile(file, bytes.data(), size, &written, nullptr) != FALSE
+                    && written == size && FlushFileBuffers(file) != FALSE;
+    complete = CloseHandle(file) != FALSE && complete;
+    complete = complete && publish_sibling(temporary.chars.data(), target.chars.data());
+    if (!complete) {
+        (void)DeleteFileW(temporary.chars.data());
+    }
+    return complete;
+}
+
 /** Removes bounded, old writer-owned temporary siblings whose process has stopped. */
 void remove_stale_siblings(const wchar_t* finalPath) noexcept {
     if (finalPath == nullptr) {
@@ -297,7 +311,8 @@ void remove_stale_siblings(const wchar_t* finalPath) noexcept {
         DWORD ownerProcessId = 0;
         if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
             || !parse_owner(finalName, candidateName, ownerProcessId)
-            || !old_enough(entry.ftLastWriteTime, now) || !owner_stopped(ownerProcessId)) {
+            || !old_enough(entry.ftLastWriteTime, now)
+            || !runtime::process_stopped(ownerProcessId)) {
             continue;
         }
 
