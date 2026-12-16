@@ -12,7 +12,7 @@ la siguiente entrada en órbita solicita `city_tower_social_d2`. El viaje termin
 En la Torre se puede aceptar el encargo de Amanda Holliday para [la Guerra Roja](RED_WAR.md).
 
 Hace falta la carpeta de [SunriseMissions](https://github.com/stanuwu/SunriseMissions/tree/f360baf)
-en `bin\x64\Sunrise\scripts`, incluido `mission_launchpad\mission_launchpad.lua` y las bibliotecas de
+en `bin\x64\Solstice\scripts` (antes `bin\x64\Sunrise\scripts`, que se sigue leyendo mientras no exista la nueva), incluido `mission_launchpad\mission_launchpad.lua` y las bibliotecas de
 `lib`. El guion de referencia todavía carece de algunas escenas, movimientos y entregas de objetos.
 Se conserva el equipo inicial de clase para evitar depender de las entregas pendientes.
 

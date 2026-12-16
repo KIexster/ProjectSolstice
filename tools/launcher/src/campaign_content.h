@@ -44,8 +44,18 @@ struct Report {
     }
 };
 
+/**
+ * The folder the runtime reads: bin\x64\Solstice\scripts, or the legacy bin\x64\Sunrise\scripts while
+ * only that one exists. Same rule as core::path::scripts_directory in the DLL.
+ */
 [[nodiscard]] inline std::filesystem::path scripts(const std::filesystem::path& root) {
-    return root / "bin" / "x64" / "Sunrise" / "scripts";
+    const auto bin = root / "bin" / "x64";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(bin / "Solstice" / "scripts", ec)
+        && std::filesystem::is_directory(bin / "Sunrise" / "scripts", ec)) {
+        return bin / "Sunrise" / "scripts";
+    }
+    return bin / "Solstice" / "scripts";
 }
 
 [[nodiscard]] inline Status inspect(const std::filesystem::path& path, std::string_view digest) {

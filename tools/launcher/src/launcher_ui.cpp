@@ -1539,7 +1539,7 @@ void draw_campaigns(const Snapshot& state, const Assets& assets, float scale, fl
     actions.importCampaigns = info_row("import", tr("Carpeta local", "Local folder"), importHint, kMutedText,
         state.gameRunning ? nullptr : tr("IMPORTAR", "IMPORT"), assets, scale, width);
     actions.checkCampaigns = info_row("verify", tr("Verificar archivos", "Verify files"),
-        state.campaignMessage.empty() ? "bin/x64/Sunrise/scripts" : state.campaignMessage, kMutedText,
+        state.campaignMessage.empty() ? "bin/x64/Solstice/scripts" : state.campaignMessage, kMutedText,
         tr("VERIFICAR", "VERIFY"), assets, scale, width);
 }
 

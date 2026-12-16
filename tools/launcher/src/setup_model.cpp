@@ -62,7 +62,13 @@ namespace {
         {"Installed Project Solstice", "Instalado Project Solstice"},
     };
     if (line.rfind("Kept:", 0) == 0) {
-        return "Se conservan: bin\\x64\\Sunrise (cuenta, mods, scripts y ajustes), las carpetas de Dawn y la configuración de pantalla.";
+        return "Se conservan: bin\\x64\\Sunrise (cuenta, mods y ajustes), las carpetas de Dawn y la configuración de pantalla.";
+    }
+    if (line.rfind("Move:", 0) == 0) {
+        return "Se moverá bin\\x64\\Sunrise\\scripts entera a bin\\x64\\Solstice\\scripts (con su clon de git, si lo hay).";
+    }
+    if (line.rfind("Moved bin\\x64\\Sunrise\\scripts", 0) == 0) {
+        return "bin\\x64\\Sunrise\\scripts se ha movido a bin\\x64\\Solstice\\scripts.";
     }
     if (line.rfind("Root:", 0) == 0) {
         return "La steam_api64.dll de la raíz del juego se mueve a la copia de seguridad para que cargue la de bin\\x64.";

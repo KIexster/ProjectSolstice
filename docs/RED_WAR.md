@@ -17,7 +17,7 @@ La pestaña [Campañas](NEW_LIGHT.md#comprobación-previa-en-launcher-101) compr
    y volver a órbita o volver a entrar con el mismo personaje.
 
 La secuencia requiere los guiones de [SunriseMissions](https://github.com/stanuwu/SunriseMissions/tree/f360baf)
-en `bin\x64\Sunrise\scripts`, incluida la carpeta `lib`. La ruta usa los 16 identificadores de su
+en `bin\x64\Solstice\scripts`, incluida la carpeta `lib`. La ruta usa los 16 identificadores de su
 [mapa de campaña](https://github.com/stanuwu/SunriseMissions/blob/f360baf/RED_WAR.md).
 El proyecto de origen describe esos guiones como borradores. Por ejemplo, Adieu documenta teletransportes
 pendientes. Si un guion se atasca, la secuencia espera la confirmación real y conserva la misión pendiente.

@@ -3,12 +3,17 @@
 #include <Windows.h>
 
 #include <cstring>
+#include <initializer_list>
 
 namespace sunrise::core::path {
 namespace {
 
 /** One owned folder prevents generated files from accumulating beside game binaries. */
 constexpr std::wstring_view kArtifactDirectorySuffix = L"Sunrise";
+/** Mission scripts live apart from the generated artifacts. */
+constexpr std::wstring_view kScriptsDirectory = L"Solstice\\scripts";
+/** Where Sunrise, and earlier Solstice builds, kept the mission scripts. */
+constexpr std::wstring_view kLegacyScriptsDirectory = L"Sunrise\\scripts";
 /** A full path that starts with two backslashes is a UNC path. */
 constexpr std::wstring_view kUncPrefix = L"\\\\";
 
@@ -63,6 +68,36 @@ bool artifact_directory(void* module, Buffer& output) noexcept {
     // ERROR_ALREADY_EXISTS also covers files, so verify the existing object is a directory.
     const DWORD attributes = GetFileAttributesW(output.chars.data());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+/** Resolves the script folder, preferring the Solstice one. */
+bool scripts_directory(Buffer& output) noexcept {
+    HMODULE self{};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&scripts_directory),
+                           &self)
+            == FALSE
+        || self == nullptr) {
+        return false;
+    }
+    Buffer base{};
+    if (!module_directory(self, base)) {
+        return false;
+    }
+    for (const std::wstring_view folder : {kScriptsDirectory, kLegacyScriptsDirectory}) {
+        Buffer candidate = base;
+        if (!append(candidate, folder)) {
+            return false;
+        }
+        const DWORD attributes = GetFileAttributesW(candidate.chars.data());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            output = candidate;
+            return true;
+        }
+    }
+    output = base;
+    return append(output, kScriptsDirectory);
 }
 
 /** Resolves one Sunrise-owned file beside this DLL. */

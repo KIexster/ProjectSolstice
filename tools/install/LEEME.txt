@@ -20,11 +20,16 @@ Instalar
 
 Solo se reemplaza bin\x64\steam_api64.dll (por ejemplo, el de Project Rising). Si hay un
 steam_api64.dll en la carpeta principal del juego, se aparta a la copia de seguridad.
-No se tocan bin\x64\Sunrise (cuenta, mods, guiones, ajustes), las carpetas de Dawn ni los
-ajustes de pantalla.
+No se tocan bin\x64\Sunrise (cuenta, mods, ajustes), las carpetas de Dawn ni los ajustes de
+pantalla.
+
+Los guiones de misión están en bin\x64\Solstice\scripts. Si existe bin\x64\Sunrise\scripts,
+el instalador la mueve entera a la nueva ubicación, incluido un clon de git y los archivos
+personalizados. Restaurar esa instalación la devuelve a su sitio. Si no se puede mover (por
+ejemplo, porque un editor la tiene abierta), se sigue usando la carpeta anterior.
 
 El paquete completo incluye los guiones Lua de la campaña (SunriseMissions, GPL-3.0) y solo
-añade a bin\x64\Sunrise\scripts los que faltan. Los existentes no se sustituyen. Restaurar y
+añade a bin\x64\Solstice\scripts los que faltan. Los existentes no se sustituyen. Restaurar y
 desinstalar los conservan. Si al terminar sigue faltando alguno o está vacío, el instalador lo
 avisa: Nueva Luz y la Guerra Roja no arrancan hasta corregirlo desde el launcher, en
 Campañas > Importar.

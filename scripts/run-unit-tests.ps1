@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)." }
 & $exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# The fixture creates its own Sunrise/scripts and campaigns.ini beside the test binary.
+# The fixture creates its own Solstice/scripts and Sunrise/campaigns.ini beside the test binary.
 $campaign = Join-Path $OutputDirectory ('red-war-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $campaign | Out-Null
 $source = Join-Path $repo 'Sunrise\src'

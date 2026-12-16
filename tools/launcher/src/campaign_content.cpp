@@ -6,12 +6,14 @@ namespace solstice::launcher::campaigns {
 
 std::size_t import_missing(const std::filesystem::path& root, const std::filesystem::path& source) {
     std::size_t copied = 0;
+    // Resolved once, so every file goes to the same folder even when the first one creates it.
+    const auto folder = scripts(root).lexically_relative(root);
     for (const auto& file : files) {
         const auto from = source / file.path;
         if (inspect(from, file.digest) != Status::verified) {
             continue;
         }
-        const auto relative = scripts({}) / file.path;
+        const auto relative = folder / file.path;
         auto directory = root;
         bool safe = true;
         for (const auto& segment : relative.parent_path()) {

@@ -50,7 +50,7 @@ Launcher 1.0.0 y Solstice 0.2.8 con revisión de Git. El paquete de distribució
 |---|---|---|
 | Nueva Luz → Torre | SQLite temporal y Director simulado | Cliente 86657 y contenido real desde instalación limpia |
 | Guerra Roja | 16 solicitudes simuladas. Dos casos reproducidos de pérdida de confirmación en simulación | Amanda, objetivos y 16 finales jugados |
-| Distribución y mods | 25 comprobaciones del instalador, incluidos los guiones de campaña incluidos y su aviso, y 5 de dependencias aprobadas | Asistente gráfico, contenido Lua externo y prueba con partidas representativas |
+| Distribución y mods | 28 comprobaciones del instalador, incluidos los guiones de campaña, su aviso y el traslado a `Solstice\scripts`, y 5 de dependencias aprobadas | Asistente gráfico, contenido Lua externo y prueba con partidas representativas |
 
 Consultar la [auditoría](AUDIT_0_2_8.md) y el [roadmap de campañas](ROADMAP_0_2_9_0_3_0.md) para conocer el alcance de las pruebas y los criterios de publicación.
 

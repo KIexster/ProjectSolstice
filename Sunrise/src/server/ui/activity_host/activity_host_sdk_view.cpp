@@ -68,7 +68,7 @@ void draw_script_runtime(const host::InstanceSnapshot& hostInstance) noexcept {
                                       : attach != nullptr ? attach->activityRow
                                                           : 0;
     if (activityRow != 0 && mission::controller_file_name(activityRow, controller)) {
-        ImGui::Text("File Sunrise/scripts/%s", controller.data());
+        ImGui::Text("File Solstice/scripts/%s", controller.data());
     }
     if (attach != nullptr) {
         ImGui::Text("Attach %s", attach->result.data());
