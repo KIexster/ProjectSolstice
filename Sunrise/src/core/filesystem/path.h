@@ -41,6 +41,14 @@ struct Buffer {
  */
 [[nodiscard]] bool artifact_file(std::wstring_view relative, Buffer& output) noexcept;
 
+/**
+ * Resolves the mission script folder beside this DLL without creating it: `Solstice\scripts`, or the
+ * legacy `Sunrise\scripts` while only that one exists (an installation the installer has not migrated).
+ * @param output Receives the full path, without a trailing separator.
+ * @return True when the path fits.
+ */
+[[nodiscard]] bool scripts_directory(Buffer& output) noexcept;
+
 /** Appends one suffix without exceeding fixed path storage. */
 [[nodiscard]] bool append(Buffer& path, std::wstring_view suffix) noexcept;
 

@@ -183,7 +183,7 @@ void check_completion(std::uint64_t now) noexcept {
 
 [[nodiscard]] bool has_script(std::string_view package) noexcept {
     core::path::Buffer path{};
-    if (!core::path::artifact_file(L"scripts", path)) {
+    if (!core::path::scripts_directory(path)) {
         return false;
     }
     wchar_t suffix[128]{};

@@ -1,5 +1,6 @@
 // Run in an empty output directory. Only the account, catalog, clock and launch client are simulated.
 #include "client/activity/red_war.h"
+#include "core/filesystem/path.h"
 #include "core/logging/log.h"
 #include "solstice/red_war.h"
 #include "state/build_data/activities/activity_catalog.h"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 
 namespace campaign = solstice::red_war;
 namespace client = sunrise::client::activity::red_war;
@@ -219,11 +221,17 @@ static void test_intro(const fs::path& database) {
     std::string("city_tower_social_d2").copy(rows[17].package.data(), 20);
     orbit(-1); // Missing script leaves the intro pending.
     assert(client::notice() == client::Notice::missingScript);
+    // Once Solstice\scripts exists, a script left in the legacy folder is not read.
     fs::create_directories("Sunrise/scripts/mission_launchpad");
-    std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua").close();
+    std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua") << "-- legacy";
     orbit(-1);
     assert(client::notice() == client::Notice::missingScript);
-    std::ofstream("Sunrise/scripts/mission_launchpad/mission_launchpad.lua") << "-- test";
+    fs::remove_all("Sunrise/scripts");
+    fs::create_directories("Solstice/scripts/mission_launchpad");
+    std::ofstream("Solstice/scripts/mission_launchpad/mission_launchpad.lua").close();
+    orbit(-1);
+    assert(client::notice() == client::Notice::missingScript);
+    std::ofstream("Solstice/scripts/mission_launchpad/mission_launchpad.lua") << "-- test";
     const auto automatic = [](int index) {
         requested = -1;
         client::poll(false, false, 0);
@@ -346,9 +354,26 @@ static void test_late_and_unsaved() {
     std::puts("PASS Red War: late and queued confirmations, failed save retried");
 }
 
+/** Solstice\scripts wins; Sunrise\scripts is read only while it is the only one. */
+static void test_script_folder() {
+    const auto resolved = [] {
+        sunrise::core::path::Buffer folder{};
+        assert(sunrise::core::path::scripts_directory(folder));
+        return std::wstring(folder.chars.data(), folder.length);
+    };
+    assert(resolved().ends_with(L"\\Solstice\\scripts") && !fs::exists("Solstice"));
+    fs::create_directories("Sunrise/scripts");
+    assert(resolved().ends_with(L"\\Sunrise\\scripts"));
+    fs::create_directories("Solstice/scripts");
+    assert(resolved().ends_with(L"\\Solstice\\scripts"));
+    fs::remove_all("Sunrise");
+    std::puts("PASS script folder: Solstice first, legacy Sunrise fallback");
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     assert(!fs::exists("Sunrise"));
+    test_script_folder();
     account.primarySoid = 42;
     account.characterCount = 1;
     auto& guardian = account.characters[0];
@@ -360,7 +385,7 @@ int main(int argc, char** argv) {
         row.index = i;
         const std::string name(campaign::kRoute[i].package);
         name.copy(row.package.data(), row.package.size() - 1);
-        const auto folder = fs::path("Sunrise/scripts") / name;
+        const auto folder = fs::path("Solstice/scripts") / name;
         fs::create_directories(folder);
         std::ofstream(folder / (name + ".lua")) << "-- test";
     }
@@ -372,9 +397,9 @@ int main(int argc, char** argv) {
     item.instanceSoid = 9;
     item.definitionHash = campaign::kQuest;
     item.quantity = 1;
-    fs::rename("Sunrise/scripts/mission_towerfall", "Sunrise/scripts/paused");
+    fs::rename("Solstice/scripts/mission_towerfall", "Solstice/scripts/paused");
     orbit(-1);
-    fs::rename("Sunrise/scripts/paused", "Sunrise/scripts/mission_towerfall");
+    fs::rename("Solstice/scripts/paused", "Solstice/scripts/mission_towerfall");
     rows[0].hash = 0xF07A75D3U;
     orbit(-1);
     rows[0].hash = campaign::kRoute[0].hash;

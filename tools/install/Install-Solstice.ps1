@@ -12,10 +12,12 @@ folder, so an installation replaces only:
   - steam_api64.dll           a root copy is moved aside (never replaced): it loads before
                               bin\x64 and would hide Project Solstice;
   - .solstice\release.json, .solstice\licenses and .solstice\launcher (the launcher, from release 0.2).
-The bin\x64\Sunrise folder (account, mods, mission scripts, settings), the Dawn folders and the
-display preferences are never replaced. A full package only adds the SunriseMissions campaign scripts
-that are absent from bin\x64\Sunrise\scripts; existing scripts, custom or not, are kept, and
--Restore and -Uninstall leave the added scripts in place.
+The bin\x64\Sunrise folder (account, mods, settings), the Dawn folders and the
+display preferences are never replaced. Mission scripts live in bin\x64\Solstice\scripts: installing the
+runtime moves an existing bin\x64\Sunrise\scripts folder there whole (a git clone included), and
+restoring that installation moves it back. A full package then adds the SunriseMissions campaign
+scripts that are absent; existing scripts, custom or not, are kept, and -Restore and -Uninstall leave
+the added scripts in place.
 
 Every run stages and hashes the release first, then moves each target through a persistent
 journal under .solstice\release-backups, so an interrupted run can be rolled back with -Restore.
@@ -48,6 +50,9 @@ $script:Marker = 'PROJECT SOLSTICE'
 $script:Targets = @('bin/x64/steam_api64.dll', 'steam_api64.dll', '.solstice/release.json', '.solstice/licenses', '.solstice/launcher')
 # Journals written before the launcher joined the release list only the first four targets.
 $script:LegacyTargetCount = 4
+# Mission scripts. The runtime and the launcher read the legacy folder only while the new one is absent.
+$script:ScriptsPath = 'bin/x64/Solstice/scripts'
+$script:LegacyScriptsPath = 'bin/x64/Sunrise/scripts'
 # Targets an installation empties without placing anything new.
 $script:MovedAside = @('steam_api64.dll')
 
@@ -161,6 +166,28 @@ function Get-ComponentTargets([string] $Kind) {
     }
 }
 
+# Same rule as core::path::scripts_directory in the runtime.
+function Get-ScriptsRoot([string] $Root) {
+    $current = Join-SafePath $Root $script:ScriptsPath
+    $legacy = Join-SafePath $Root $script:LegacyScriptsPath
+    if (-not (Test-Path -LiteralPath $current -PathType Container) -and (Test-Path -LiteralPath $legacy -PathType Container)) {
+        return $legacy
+    }
+    return $current
+}
+
+# Renames one script folder whole, so a git clone and custom files move with it. Never merges.
+function Move-ScriptsFolder([string] $Root, [string] $From, [string] $To) {
+    $source = Join-SafePath $Root $From
+    $target = Join-SafePath $Root $To
+    Assert-PlainPath $source
+    Assert-PlainPath $target
+    if (-not (Test-Path -LiteralPath $source -PathType Container) -or (Test-Path -LiteralPath $target)) { return $false }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+    [IO.Directory]::Move($source, $target)
+    return $true
+}
+
 # Campaign scripts shipped in <package>\campaign\scripts (SunriseMissions, GPL-3.0, ADR-008).
 function Read-Campaign([string] $PackageRoot, $Manifest) {
     if (-not $Manifest.PSObject.Properties['campaign']) { return }
@@ -185,7 +212,7 @@ function Read-Campaign([string] $PackageRoot, $Manifest) {
 
 # Keep this list in step with tools/launcher/src/campaign_content.h.
 function Get-MissingCampaignScripts([string] $Root) {
-    $scripts = Join-SafePath $Root 'bin/x64/Sunrise/scripts'
+    $scripts = Get-ScriptsRoot $Root
     foreach ($name in 'lib/campaign.lua', 'lib/flow.lua', 'lib/mission_lib.lua', 'mission_launchpad/mission_launchpad.lua',
         'mission_towerfall/mission_towerfall.lua', 'mission_journey/mission_journey.lua') {
         $file = Join-SafePath $scripts $name
@@ -306,6 +333,18 @@ function Restore-Transaction([string] $Root, [string] $Transaction) {
         $operation.phase = 'restored'
         Write-Json $journalPath $journal
     }
+    # This installation moved the scripts: the runtime it restores reads only the legacy folder.
+    if (Test-Path -LiteralPath (Join-SafePath $Transaction 'scripts-moved.json') -PathType Leaf) {
+        try {
+            if (Move-ScriptsFolder $Root $script:ScriptsPath $script:LegacyScriptsPath) {
+                Write-Host 'Moved bin\x64\Solstice\scripts back to bin\x64\Sunrise\scripts.'
+                $parent = Join-SafePath $Root 'bin/x64/Solstice'
+                if (-not @(Get-ChildItem -LiteralPath $parent -Force).Count) { Remove-Item -LiteralPath $parent }
+            } elseif (Test-Path -LiteralPath (Join-SafePath $Root $script:ScriptsPath)) {
+                Write-Warning 'bin\x64\Sunrise\scripts exists again, so bin\x64\Solstice\scripts was kept. Move its files back by hand.'
+            }
+        } catch { Write-Warning "The scripts folder was not moved back: $($_.Exception.Message)" }
+    }
     $journal.state = 'restored'
     Write-Json $journalPath $journal
 }
@@ -358,8 +397,9 @@ function Invoke-SolsticeInstall {
         $release = Read-Release $PSScriptRoot
         $kind = if ($release.PSObject.Properties['component']) { $release.component } else { 'Setup' }
         $campaign = @(if ($kind -eq 'Setup') { Read-Campaign $PSScriptRoot $release })
-        $scriptsRoot = Join-SafePath $root 'bin/x64/Sunrise/scripts'
+        $scriptsRoot = Get-ScriptsRoot $root
         Assert-PlainPath $scriptsRoot
+        $migrate = $kind -ne 'Launcher' -and $scriptsRoot -eq (Join-SafePath $root $script:LegacyScriptsPath)
         $newScripts = @($campaign | Where-Object { -not (Test-Path -LiteralPath (Join-SafePath $scriptsRoot $_.path)) })
         $targetsForUpdate = @(Get-ComponentTargets $kind)
         foreach ($relative in $targetsForUpdate) {
@@ -440,7 +480,8 @@ function Invoke-SolsticeInstall {
         $rootDll = Join-SafePath $root 'steam_api64.dll'
         Write-Host "Release: Project Solstice $($release.release)"
         Write-Host "Game:    $root"
-        Write-Host 'Kept:    bin\x64\Sunrise (account, mods, mission scripts, settings), the Dawn folders and display settings.'
+        Write-Host 'Kept:    bin\x64\Sunrise (account, mods, settings), the Dawn folders and display settings.'
+        if ($migrate) { Write-Host 'Move:    bin\x64\Sunrise\scripts to bin\x64\Solstice\scripts, whole (a git clone moves with it).' }
         if ($campaign.Count) {
             Write-Host "Scripts: adds $($newScripts.Count) of $($campaign.Count) SunriseMissions scripts ($($release.campaign.revision.Substring(0, 7))) that are missing. Existing scripts are kept."
         }
@@ -547,6 +588,16 @@ function Invoke-SolsticeInstall {
         Write-Host "Installed Project Solstice $($release.release)."
         Write-Host "Backup: $transaction"
         Write-Host 'Launch destiny2.exe normally. The top-left card reads PROJECT SOLSTICE.'
+        if ($migrate) {
+            # After the runtime is in place, which reads either folder. A failure keeps the legacy one in use.
+            try {
+                if (Move-ScriptsFolder $root $script:LegacyScriptsPath $script:ScriptsPath) {
+                    Write-Json (Join-Path $transaction 'scripts-moved.json') ([ordered]@{ from = $script:LegacyScriptsPath; to = $script:ScriptsPath })
+                    Write-Host 'Moved bin\x64\Sunrise\scripts to bin\x64\Solstice\scripts.'
+                }
+            } catch { Write-Warning "bin\x64\Sunrise\scripts was not moved and stays in use: $($_.Exception.Message)" }
+            $scriptsRoot = Get-ScriptsRoot $root
+        }
         if ($newScripts.Count) {
             # After the runtime is in place: a failure here leaves a working install and the warning below.
             $added = New-Object 'System.Collections.Generic.List[string]'
@@ -561,15 +612,15 @@ function Invoke-SolsticeInstall {
             Write-Json (Join-Path $transaction 'campaign-added.json') ([ordered]@{
                 revision = $release.campaign.revision; files = $added.ToArray()
             })
-            Write-Host "Added $($added.Count) campaign scripts to bin\x64\Sunrise\scripts."
+            Write-Host "Added $($added.Count) campaign scripts to $($scriptsRoot.Substring($root.Length + 1))."
         }
         $missing = @(Get-MissingCampaignScripts $root)
         if ($missing.Count) {
-            Write-Warning ("Campaign scripts missing or empty in bin\x64\Sunrise\scripts: " + ($missing -join ', ') +
+            Write-Warning ("Campaign scripts missing or empty in $($scriptsRoot.Substring($root.Length + 1)): " + ($missing -join ', ') +
                 '. New Light and the Red War will not start. Open the Solstice launcher, Campaigns, and use Import.')
             # This file stays ASCII for Windows PowerShell 5.1: n tilde, a and i acute by code.
             $n = [char]0xF1; $a = [char]0xE1; $i = [char]0xED
-            Write-Warning ("Faltan guiones de campa${n}a o est${a}n vac${i}os en bin\x64\Sunrise\scripts. Nueva Luz y la " +
+            Write-Warning ("Faltan guiones de campa${n}a o est${a}n vac${i}os en $($scriptsRoot.Substring($root.Length + 1)). Nueva Luz y la " +
                 "Guerra Roja no arrancar${a}n. Abre el launcher de Solstice, Campa${n}as, y usa Importar.")
         }
     } finally { $lock.Dispose() }

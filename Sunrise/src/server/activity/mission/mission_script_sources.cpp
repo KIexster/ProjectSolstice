@@ -327,8 +327,7 @@ bool resolve_script_paths() noexcept {
     // sit between the generated modules and the base scripts.
     const bool resolved =
         module != nullptr && core::path::artifact_directory(module, artifact)
-        && core::path::assign(g_scriptRoot, {artifact.chars.data(), artifact.length})
-        && core::path::append(g_scriptRoot, L"\\scripts")
+        && core::path::scripts_directory(g_scriptRoot)
         && core::path::append(sdkLua, {artifact.chars.data(), artifact.length})
         && core::path::append(sdkLua, L"\\sdk\\lua\\?.lua;");
     if (resolved) {

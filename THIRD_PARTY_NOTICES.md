@@ -25,7 +25,7 @@ Source: https://github.com/stanuwu/SunriseMissions (revision `f360baf2b49f2da084
 License: GPL-3.0, the same as Project Sunrise. The repository does not yet carry a LICENSE file; its
 author, stan (stanuwu), confirmed to the Project Solstice maintainer that it is licensed like Sunrise
 (see ADR-008). Copyright: stan (stanuwu) and the SunriseMissions contributors, including Confetti3 and
-Gage Fulwood. The full installer adds the unmodified `.lua` files to `bin\x64\Sunrise\scripts` when
+Gage Fulwood. The full installer adds the unmodified `.lua` files to `bin\x64\Solstice\scripts` when
 they are missing.
 
 ## SQLite

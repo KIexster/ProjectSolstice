@@ -54,5 +54,18 @@ int main() {
     std::ofstream(scripts / content::files[0].path).close();
     const auto empty = content::check(scripts);
     assert(empty.issue(3) == 0 && empty.issue(4) == 0 && empty.issue(5) == 0);
+    assert(scripts == root / "bin" / "x64" / "Solstice" / "scripts");
+
+    // An installation not yet migrated keeps using its legacy folder, also for imports.
+    const auto legacyRoot = fs::current_path() / "legacy";
+    const auto legacy = legacyRoot / "bin" / "x64" / "Sunrise" / "scripts";
+    fs::create_directories(legacy);
+    assert(content::scripts(legacyRoot) == legacy);
+    assert(content::import_missing(legacyRoot, source) == content::files.size());
+    assert(content::check(legacy).issue(5) == content::files.size());
+    assert(!fs::exists(legacyRoot / "bin" / "x64" / "Solstice"));
+    fs::create_directories(legacyRoot / "bin" / "x64" / "Solstice" / "scripts");
+    assert(content::scripts(legacyRoot) == legacyRoot / "bin" / "x64" / "Solstice" / "scripts");
     std::puts("PASS independent checks, partial import, missing libraries, changed files and custom scripts");
+    std::puts("PASS Solstice script folder, legacy Sunrise folder until migrated");
 }
