@@ -5,6 +5,7 @@
 struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
 struct D3D11_TEXTURE2D_DESC;
 
@@ -20,6 +21,17 @@ namespace sunrise::client::hooks::graphics::renderer::splash_invert {
  */
 [[nodiscard]] bool
 draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* context) noexcept;
+
+/**
+ * Draws character creation's dark backdrop into the bound render target, before the game draws its interface over
+ * it (called by select_key_light once the scene passes are done, at the first sprite or text). Saves and restores
+ * the state it changes.
+ * @param scene The scene as composited, before the interface.
+ * @param depth The scene depth.
+ * @return True when it was drawn; false before the first selection frame or without the shader.
+ */
+[[nodiscard]] bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene,
+                                 ID3D11ShaderResourceView* depth, unsigned width, unsigned height) noexcept;
 
 /** Frees the layer's device objects. Presentation thread, before the device is released. */
 void release() noexcept;

@@ -24,6 +24,20 @@ void update(IDXGISwapChain* swapChain) noexcept;
 [[nodiscard]] ID3D11ShaderResourceView* scene_depth() noexcept;
 
 /**
+ * This frame's character screen just before the game's interface drew over it, copied from the back buffer at the
+ * first sprite or text drawn after the scene. Only while the key light turn is attached. Presentation thread. The view stays owned by
+ * this module and lives until shutdown.
+ * @return The colour view, or null when this frame has no copy.
+ */
+[[nodiscard]] ID3D11ShaderResourceView* scene_color() noexcept;
+
+/**
+ * @return True when character creation's dark backdrop was drawn before the interface of the frame being presented
+ * (splash_invert::draw_backdrop()), so the presented frame needs no backdrop of its own.
+ */
+[[nodiscard]] bool backdrop_drawn() noexcept;
+
+/**
  * Removes the upload detours for good, before the graphics hooks are removed.
  * @return True when no detour is left attached. False asks the caller to retry later.
  */
