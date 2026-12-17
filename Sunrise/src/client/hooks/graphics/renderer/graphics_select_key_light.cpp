@@ -99,6 +99,8 @@ unsigned g_ambientFrame{};
 unsigned g_wallFrame{};
 /** Frame (plus one) whose room quads are done: an effect other than them was drawn. Game thread. */
 unsigned g_wallDone{};
+/** Frame (plus one) whose first effect after the room quads was seen (skip_fog()). Game thread. */
+unsigned g_fogFrame{};
 /** Our copy of the room quads' blend state, with their light scaled, and the game state it copies. */
 ID3D11BlendState* g_wallBlend{};
 const ID3D11BlendState* g_wallBlendFor{};
@@ -1006,6 +1008,38 @@ struct WallPaint {
     return paint;
 }
 
+/**
+ * Before an instanced draw: the first effect drawn into the scene's light buffer after the room quads is the room's
+ * ground fog (6 indices, a few hundred instances). Invisible on the white room, it showed as grey smoke at the
+ * figure's feet on the dark one: it is not drawn.
+ * @return True to skip the draw.
+ */
+[[nodiscard]] bool skip_fog(ID3D11DeviceContext* context, UINT count, UINT instances) noexcept {
+    constexpr UINT kFogIndices = 6;
+    constexpr UINT kFogInstances = 100;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    if (t_ownDraw || g_wallFrame != frame + 1U || g_fogFrame == frame + 1U) {
+        return false;
+    }
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    D3D11_RENDER_TARGET_VIEW_DESC view{};
+    if (targets[0] != nullptr) {
+        targets[0]->GetDesc(&view);
+    }
+    const bool lightBuffer = targets[0] != nullptr && targets[1] == nullptr && depth != nullptr
+                             && view.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+    release_com(targets[0]);
+    release_com(targets[1]);
+    release_com(depth);
+    if (!lightBuffer) {
+        return false;
+    }
+    g_fogFrame = frame + 1U;
+    return count == kFogIndices && instances >= kFogInstances;
+}
+
 /** After a room quad: puts the game's blend state back. */
 void restore_wall(ID3D11DeviceContext* context, WallPaint& paint) noexcept {
     if (paint.game != nullptr) {
@@ -1127,6 +1161,10 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_instanced_body(ID3D11De
                                                                          UINT first) noexcept {
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
+    if (skip_fog(context, count, instances)) {
+        g_calls.fetch_sub(1, std::memory_order_acq_rel);
+        return;
+    }
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, false);
     original<DrawIndexedInstancedFn>(5)(context, count, instances, start, base, first);
