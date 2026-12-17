@@ -150,7 +150,7 @@ constexpr UINT kSceneSlot = 3;
 /** The scene stencil, whose figure bit tells character creation's floor from the figure. */
 constexpr UINT kStencilSlot = 4;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 24576;
+constexpr std::size_t kShaderSourceCapacity = 32768;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -584,6 +584,26 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
     }
     float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
     float masked = backdrop;
+    // The shaft lights the floor around the feet: on the dark room it read as a grey pool. The floor (the backdrop
+    // with a surface) takes the dark wall's tone just above the floor's edge, read to the right, away from the
+    // shaft's pool and the figure, so no edge shows; coloured light on it (the Warlock's energy) is kept.
+    [branch] if (wallDark && masked > 0.5 && depthAt(pos) > 0)
+    {
+        float3 tone = 0.035;
+        [unroll] for (int k = 0; k < 3; ++k)
+        {
+            float2 at = (float2(k == 0 ? 1350 : (k == 1 ? 1500 : 1700), 680) - float2(960,540)) * emblemBox.z
+                      + emblemBox.xy;
+            if (depthAt(at) <= 0)
+            {
+                tone = sceneAt(at);
+                break;
+            }
+        }
+        float low = min(raw.r, min(raw.g, raw.b));
+        float chroma = max(raw.r, max(raw.g, raw.b)) - low;
+        base = tone + (raw - low) * smoothstep(0.05, 0.12, chroma);
+    }
     backdrop = 1 - cover;
     base = selectionBackdrop(q, base, true, backdrop);
     // Light the figure gives off over the wall (the Warlock's energy, effects that write no depth) would read as wall
