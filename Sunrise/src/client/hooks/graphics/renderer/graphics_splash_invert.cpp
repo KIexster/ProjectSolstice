@@ -454,6 +454,67 @@ float sceneLum(float2 pos)
     return dot(sceneAt(pos), float3(0.3,0.59,0.11));
 }
 
+// The light wall behind a pixel, without the light the figure gives off: the brightest grey wall around it, on two
+// rings (wider than the Warlock's orb), so the wall's own shading never reads as light. Grey: the room is neutral and
+// that light is coloured. Raw when none is found.
+float3 wallBehind(float2 pos, float3 raw)
+{
+    float3 best = raw;
+    float bestLum = -1;
+    uint fw, fh;
+    frame.GetDimensions(fw, fh);
+    float2 size = float2(fw, fh);
+    [unroll] for (int ring = 0; ring < 2; ++ring)
+    {
+        float radius = ring == 0 ? 90.0 : 170.0;
+        [unroll] for (int k = 0; k < 8; ++k)
+        {
+            float angle = (k + 0.5 * ring) * 0.785398;
+            float2 at = pos + radius * float2(cos(angle), sin(angle));
+            if (any(at < 0) || any(at >= size))
+                continue;
+            float3 c = sceneAt(at);
+            float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+            float lum = dot(c, float3(0.3,0.59,0.11));
+            if (backdropAt(at) > 0.5 && chroma < 0.03 && lum > bestLum)
+            {
+                best = c;
+                bestLum = lum;
+            }
+        }
+    }
+    return best;
+}
+
+// Light the figure gives off over the wall (the Warlock's orb and its sparks, effects that write no depth): added to
+// the light wall by the game, so it is what the pixel has above that wall. Its colour alone (above the pixel's grey)
+// keeps saturated light that clipped on the white wall; its excess over the wall keeps the orb's white-hot core; and
+// the gaps between sparks, which only showed the wall, take part of the light around them so the orb stays whole.
+float3 wallGlow(float2 pos, float3 raw)
+{
+    float3 wall = wallBehind(pos, raw);
+    float low = min(raw.r, min(raw.g, raw.b));
+    float chroma = max(raw.r, max(raw.g, raw.b)) - low;
+    float3 colour = (raw - low) * 1.8 * smoothstep(0.03, 0.09, chroma);
+    float3 excess = max(raw - wall, 0);
+    float3 glow = max(colour, excess * 3.0 * smoothstep(0.06, 0.18, dot(excess, float3(0.3,0.59,0.11))));
+    float3 around = 0;
+    [unroll] for (int k = 0; k < 8; ++k)
+    {
+        float angle = k * 0.785398;
+        float2 at = pos + 3 * float2(cos(angle), sin(angle));
+        if (backdropAt(at) < 0.5)
+            continue;
+        float3 c = sceneAt(at);
+        float cLow = min(c.r, min(c.g, c.b));
+        float cChroma = max(c.r, max(c.g, c.b)) - cLow;
+        float3 e = max(c - wall, 0);
+        around = max(around, max((c - cLow) * 1.8 * smoothstep(0.03, 0.09, cChroma),
+                                 e * 3.0 * smoothstep(0.06, 0.18, dot(e, float3(0.3,0.59,0.11)))));
+    }
+    return max(glow, 0.6 * around);
+}
+
 float3 creationOverlay(float2 pos, float2 q, float3 d)
 {
     const float3 raw = sceneAt(pos);
@@ -484,7 +545,10 @@ float3 creationOverlay(float2 pos, float2 q, float3 d)
     }
     // The figure's own colour at this pixel, without the wall's part.
     float3 s = cover > 0.02 ? saturate((raw - (1 - cover) * wall) / cover) : raw;
-    [branch] if (cover > 0.02)
+    // The filters below are for the white room's reflections, which are grey; coloured light on the figure (the
+    // Warlock's energy and its glow on the armour) is left alone.
+    float sChroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+    [branch] if (cover > 0.02 && sChroma < 0.12)
     {
         float lum = dot(s, float3(0.3,0.59,0.11));
         // Sparkles: the armour's bevels catch the bright room in single pixels, which flicker as white specks and
@@ -523,11 +587,10 @@ float3 creationOverlay(float2 pos, float2 q, float3 d)
     // Light the figure gives off over the wall (the Warlock's energy, effects that write no depth) would read as wall
     // and be dimmed away at the silhouette. The light wall is grey (chroma under 0.03), so the colour it carries is
     // that light: it is added back over the dark wall.
-    float low = min(raw.r, min(raw.g, raw.b));
-    float glowChroma = max(raw.r, max(raw.g, raw.b)) - low;
     // At the silhouette the colour is the figure's own, already put back by the unmixing above.
     float nearFigure = dot(dir, dir) > 0 ? 1 : 0;
-    base += masked * backdrop * (1 - nearFigure) * (raw - low) * 1.8 * smoothstep(0.03, 0.09, glowChroma);
+    [branch] if (masked > 0.5)
+        base += backdrop * (1 - nearFigure) * wallGlow(pos, raw);
     // Where the frame differs from the scene, the interface was drawn over it and is kept.
     float3 diff = abs(d - raw);
     return lerp(base, d, smoothstep(0.008, 0.03, max(diff.r, max(diff.g, diff.b))));
