@@ -93,6 +93,9 @@ constexpr std::size_t kTaggedCount = 32;
 std::array<Tagged, kTaggedCount> g_tagged{};
 /** frame + 1 of the last frame whose floor was drawn with the bit: the stencil can be read for that frame. */
 std::atomic_uint g_floorFrame{};
+/** frame + 1 of the last frame whose ambient light was scaled on the figure (once a frame). */
+unsigned g_ambientFrame{};
+std::atomic_bool g_loggedAmbient{};
 
 /**
  * The game's frame just before its interface draws: the scene composite and the passes after it, copied at the first
@@ -795,6 +798,103 @@ struct Untag {
     return untag;
 }
 
+/** The game's ambient light pass found before a draw: its two targets, to scale after it. */
+struct Ambient {
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    UINT width{};
+    UINT height{};
+};
+
+/** Releases what find_ambient() holds. */
+void release_ambient(Ambient& ambient) noexcept {
+    for (ID3D11RenderTargetView*& target : ambient.targets) {
+        release_com(target);
+    }
+}
+
+/**
+ * Before a full-screen draw on character creation, once the figure bit is in this frame's stencil: the game's ambient
+ * light pass, which lights every surface from the room's environment (a cube map, in pixel-shader slot 6), into two
+ * full-size R11G11B10 targets (its diffuse and specular light) with no depth buffer bound. The pass before it, with a
+ * third target, is overwritten by it.
+ * @return Its targets, or none.
+ */
+[[nodiscard]] Ambient find_ambient(ID3D11DeviceContext* context, UINT count) noexcept {
+    Ambient ambient{};
+    constexpr UINT kAmbientSlot = 6;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    if (t_ownDraw || count != 4U || g_ambientFrame == frame + 1U || !creation_recent()
+        || g_floorFrame.load(std::memory_order_acquire) != frame + 1U || g_depthView == nullptr
+        || g_stencilView == nullptr) {
+        return ambient;
+    }
+    std::array<ID3D11RenderTargetView*, 3> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    bool found = depth == nullptr && targets[0] != nullptr && targets[1] != nullptr && targets[2] == nullptr;
+    D3D11_TEXTURE2D_DESC scene{};
+    if (found && g_depthTexture != nullptr) {
+        g_depthTexture->GetDesc(&scene);
+    }
+    for (std::size_t index = 0; found && index < 2; ++index) {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        targets[index]->GetDesc(&view);
+        ID3D11Resource* resource = nullptr;
+        targets[index]->GetResource(&resource);
+        D3D11_TEXTURE2D_DESC shape{};
+        D3D11_RESOURCE_DIMENSION dimension{};
+        if (resource != nullptr) {
+            resource->GetType(&dimension);
+        }
+        if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            static_cast<ID3D11Texture2D*>(resource)->GetDesc(&shape);
+        }
+        release_com(resource);
+        found = view.Format == DXGI_FORMAT_R11G11B10_FLOAT && shape.Width == scene.Width
+                && shape.Height == scene.Height && shape.Width != 0;
+    }
+    if (found) {
+        ID3D11ShaderResourceView* environment = nullptr;
+        context->PSGetShaderResources(kAmbientSlot, 1, &environment);
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        if (environment != nullptr) {
+            environment->GetDesc(&view);
+        }
+        release_com(environment);
+        found = view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE;
+    }
+    release_com(depth);
+    release_com(targets[2]);
+    if (!found) {
+        release_com(targets[0]);
+        release_com(targets[1]);
+        return ambient;
+    }
+    g_ambientFrame = frame + 1U;
+    ambient.targets = {targets[0], targets[1]};
+    ambient.width = scene.Width;
+    ambient.height = scene.Height;
+    return ambient;
+}
+
+/** After the ambient light pass: scales it on the figure (splash_invert::draw_ambient()). */
+void scale_ambient(ID3D11DeviceContext* context, Ambient& ambient) noexcept {
+    if (ambient.targets[0] == nullptr) {
+        return;
+    }
+    t_ownDraw = true;
+    const bool drawn = splash_invert::draw_ambient(context, ambient.targets.data(),
+                                                   static_cast<unsigned>(ambient.targets.size()), g_depthView,
+                                                   g_stencilView, ambient.width, ambient.height);
+    t_ownDraw = false;
+    release_ambient(ambient);
+    if (drawn && !g_loggedAmbient.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=ambient width=%u height=%u result=ok", ambient.width,
+                          ambient.height);
+    }
+}
+
 /** After a tagged draw: puts the game's depth-stencil state back. */
 void untag_surface(ID3D11DeviceContext* context, Untag& untag) noexcept {
     if (untag.state != nullptr) {
@@ -893,7 +993,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_body(ID3D11DeviceContext* conte
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, false);
+    Ambient ambient = find_ambient(context, count);
     original<DrawFn>(4)(context, count, start);
+    scale_ambient(context, ambient);
     untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
