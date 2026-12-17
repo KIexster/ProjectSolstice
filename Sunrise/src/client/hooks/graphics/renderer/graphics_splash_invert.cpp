@@ -66,6 +66,7 @@
 #include <imgui_impl_dx11.h>
 
 #include "../../../../core/logging/log.h"
+#include "graphics_select_key_light.h"
 
 namespace sunrise::client::hooks::graphics::renderer::splash_invert {
 namespace {
@@ -142,8 +143,12 @@ constexpr float kChannelCount = 3.0F;
 constexpr float kColourScale = 255.0F;
 /** Texture slot the shader reads the frame copy from; slot 0 is Dear ImGui's own. */
 constexpr UINT kFrameSlot = 1;
+/** The scene depth copy, for character creation's backdrop. */
+constexpr UINT kDepthSlot = 2;
+/** The scene before the game's interface drew over it, for character creation. */
+constexpr UINT kSceneSlot = 3;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 12288;
+constexpr std::size_t kShaderSourceCapacity = 24576;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -243,12 +248,15 @@ constexpr float kTintLuma = 0.299F * kBootTintRed + 0.587F * kBootTintGreen + 0.
 constexpr const char* kShaderTemplate = R"(
 struct PS_INPUT { float4 pos : SV_POSITION; float4 col : COLOR0; float2 uv : TEXCOORD0; };
 Texture2D frame : register(t%u);
+Texture2D<float> sceneDepth : register(t%u);
+Texture2D<float4> sceneColor : register(t%u);
 cbuffer Emblem : register(b0)
 {
     float4 emblem;      // strength (0..1), tint red / blue ratio, selection backdrop pass, light cycle
     float4 emblemRamp;  // red-minus-ratio-blue low, high (stored values), luma cap, gain
     float4 emblemBox;   // loading bounds, or selection centre xy, scale, fade
-    float4 emblemTint;  // the boot tint at unit luma, unused
+    float4 emblemTint;  // the boot tint at unit luma (unused); w: 0 no scene copies, 2 the depth and the scene,
+                        // 3 the creation backdrop before the interface, 4 that backdrop already drawn
 };
 // Pixel distances in the centred 1080-high menu canvas. The native character
 // cards and action popups must stay interactive, including at other aspect ratios.
@@ -317,27 +325,20 @@ float dustLayer(float2 uv, float cycle, float softness)
     return saturate(1 - dot(offset,offset)) * smoothstep(0.18,0.9,seed);
 }
 
-float3 selectionBackdrop(float2 q, float3 d)
+// The light shaft from the top left, in centred 1080p canvas pixels: its
+// strength and the dust drifting in it, animated over a 64-second cycle.
+float shaftAcross(float2 p)
 {
-    float3 c = d * 255;
-    float high = max(c.r, max(c.g, c.b));
-    float chroma = high - min(c.r, min(c.g, c.b));
-    if (q.y > 460 && (q.x < -580 || q.x > 455))
-        return d;
-    if (q.x > 180 && q.x < 690 && q.y > -304 && q.y < -185 && chroma < 4)
-    {
-        // Increase contrast on the native player name and its rules.
-        float name = smoothstep(30, 92, high) * (1 - smoothstep(120, 170, high));
-        return d * (1 + 0.72 * name);
-    }
-    // Use the same centred 1080p coordinates as the native selection layout.
-    float2 p = q + float2(960,540);
+    return (p.x - (245 + 0.36 * p.y)) / (138 + 0.09 * p.y);
+}
+
+float shaft(float2 p, out float motes)
+{
     float cycle = emblem.w;
     float angle = 6.283185 * cycle;
-    float axis = p.x - (245 + 0.36 * p.y);
-    float u = axis / (138 + 0.09 * p.y);
+    float u = shaftAcross(p);
     float beam = 0;
-    float motes = 0;
+    motes = 0;
     [branch] if (p.x > 0 && p.x < 625 && p.y >= 0 && p.y < 760)
     {
         float2 drift = float2(sin(4*angle), cos(3*angle));
@@ -352,10 +353,139 @@ float3 selectionBackdrop(float2 q, float3 d)
         motes = beam * (dustLayer(dust/16,cycle,0.088)
                       + 0.65*dustLayer(dust/27 + 9.7,cycle*2,0.092));
     }
+    return beam;
+}
+
+// Character creation shares the selection state but keeps the native light
+// backdrop. Sample three empty corners of the unmodified frame to tell them apart.
+bool brightBackdrop()
+{
+    float3 a = frame.Load(int3(emblemBox.xy + float2(-900,-500) * emblemBox.z, 0)).rgb;
+    float3 b = frame.Load(int3(emblemBox.xy + float2(900,500) * emblemBox.z, 0)).rgb;
+    float3 c = frame.Load(int3(emblemBox.xy + float2(-120,500) * emblemBox.z, 0)).rgb;
+    return dot(a + b + c, float3(0.299,0.587,0.114)) > 1.2;
+}
+
+// On the light wall the shaft cannot brighten white, so the wall around it is
+// shaded a little and the shaft itself is warmed, with its dust on top.
+float3 creationLight(float2 q, float3 d)
+{
+    float2 p = q + float2(960,540);
+    float motes = 0;
+    float beam = shaft(p, motes);
+    float3 warm = float3(1,0.93,0.80);
+    float region = (1-smoothstep(560,900,p.x)) * (1-0.5*smoothstep(700,1080,p.y));
+    float3 c = d * (1 - 0.20 * region * (1 - saturate(1.6 * beam)));
+    c = lerp(c, saturate(c * warm * 1.08 + warm * 0.10 * beam), saturate(beam));
+    return saturate(c + warm * 0.25 * motes);
+}
+
+float luma(float3 c)
+{
+    return dot(c, float3(0.299,0.587,0.114));
+}
+
+// The scene depth at a frame pixel. Reversed depth: 0 is the far plane, where the
+// backdrop is drawn; the figure and the floor are nearer.
+float depthAt(float2 pos)
+{
+    uint w, h, fw, fh;
+    sceneDepth.GetDimensions(w, h);
+    frame.GetDimensions(fw, fh);
+    return sceneDepth.Load(int3(pos * float2(w,h) / float2(fw,fh), 0));
+}
+
+// The selection backdrop's own rule for its marble (the bootflow dim), applied to the frame.
+float3 dimWall(float3 c)
+{
+    return 3.0/255 + 18.0/255 * pow(saturate(c / 0.878), 2.2);
+}
+
+// The floor's depth at a pixel: a plane through three floor points right of the figure
+// (depth is linear across the screen on a plane). 0 when there is none.
+float floorDepth(float2 pos)
+{
+    float2 a = emblemBox.xy + float2(760, 300) * emblemBox.z;
+    float2 b = emblemBox.xy + float2(760, 500) * emblemBox.z;
+    float2 c = emblemBox.xy + float2(60, 500) * emblemBox.z;
+    float za = depthAt(a);
+    float zb = depthAt(b);
+    float zc = depthAt(c);
+    if (za <= 0 || zb <= 0 || zc <= 0)
+        return 0;
+    return za + (zb - za) * (pos.y - a.y) / (b.y - a.y) + (zb - zc) * (pos.x - b.x) / (b.x - c.x);
+}
+
+// 1 where a pixel shows the backdrop (the far wall or the floor), 0 on the figure.
+float backdropAt(float2 pos)
+{
+    float z = depthAt(pos);
+    if (z <= 0)
+        return 1;
+    float zf = floorDepth(pos);
+    return zf > 0 ? 1 - smoothstep(0.04, 0.12, (z - zf) / zf) : 0;
+}
+
+float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask);
+
+// Character creation's dark backdrop, from the scene as it was before the interface drew
+// over it: the wall and the floor take the selector's dark marble, the figure keeps its
+// colours. Drawn into the frame before the interface (mode 3, frame = scene), so the
+// shields, the class symbol, the text and the cursor are drawn over it by the game and
+// keep their edges; their colours are changed as they are drawn. As a fallback over the
+// finished frame (mode 2), what the interface added is kept: it differs from the scene.
+float3 creationOverlay(float2 pos, float2 q, float3 d)
+{
+    uint fw, fh, sw, sh;
+    frame.GetDimensions(fw, fh);
+    sceneColor.GetDimensions(sw, sh);
+    float3 s = sceneColor.Load(int3(pos * float2(sw, sh) / float2(fw, fh), 0)).rgb;
+    float backdrop = backdropAt(pos);
+    float3 base = lerp(s, dimWall(s), backdrop);
+    [branch] if (backdrop < 1)
+    {
+        // Edge pixels blend the figure with the white wall and floor: dim them too.
+        float far = 0.25 * (backdropAt(pos + float2(1.5,0)) + backdropAt(pos - float2(1.5,0))
+                          + backdropAt(pos + float2(0,1.5)) + backdropAt(pos - float2(0,1.5)));
+        base = lerp(base, dimWall(s), 0.7 * far * (1 - backdrop));
+    }
+    base = selectionBackdrop(q, base, true, backdrop);
+    // Light the figure gives off over the wall (the Warlock's energy, effects that write no depth) would read as wall
+    // and be dimmed away at the silhouette. The light wall is grey (chroma under 0.03), so the colour it carries is
+    // that light: it is added back over the dark wall.
+    float low = min(s.r, min(s.g, s.b));
+    float glowChroma = max(s.r, max(s.g, s.b)) - low;
+    base += backdrop * (s - low) * 1.8 * smoothstep(0.03, 0.09, glowChroma);
+    float3 diff = abs(d - s);
+    return lerp(base, d, smoothstep(0.008, 0.03, max(diff.r, max(diff.g, diff.b))));
+}
+
+// creation: character creation, whose own layout has no name, list or footer to
+// work around. ground: where the etched ground may show (the backdrop, not a figure).
+float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
+{
+    float3 c = d * 255;
+    float high = max(c.r, max(c.g, c.b));
+    float chroma = high - min(c.r, min(c.g, c.b));
+    if (!creation && q.y > 460 && (q.x < -580 || q.x > 455))
+        return d;
+    if (!creation && q.x > 180 && q.x < 690 && q.y > -304 && q.y < -185 && chroma < 4)
+    {
+        // Increase contrast on the native player name and its rules.
+        float name = smoothstep(30, 92, high) * (1 - smoothstep(120, 170, high));
+        return d * (1 + 0.72 * name);
+    }
+    // Use the same centred 1080p coordinates as the native selection layout.
+    float2 p = q + float2(960,540);
+    float cycle = emblem.w;
+    float angle = 6.283185 * cycle;
+    float u = shaftAcross(p);
+    float motes = 0;
+    float beam = shaft(p, motes);
     // The SDR frame already includes cast shadows. Compress highlights on
     // the fill side while keeping dark folds and the charcoal crests intact.
     float3 lit = d;
-    [branch] if (p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
+    [branch] if (!creation && p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
     {
         float bounds = smoothstep(310,420,p.x) * (1-smoothstep(715,815,p.x))
                      * smoothstep(0,45,p.y) * (1-smoothstep(905,1010,p.y));
@@ -371,7 +501,7 @@ float3 selectionBackdrop(float2 q, float3 d)
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
-    float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma));
+    float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
     float fleck = smoothstep(0.79, 0.99, cloud(p / 3.4)) * (0.3 + grainFine);
@@ -392,8 +522,8 @@ float3 selectionBackdrop(float2 q, float3 d)
     float mesh = min(lines.x, lines.y);
     etching += stroke(mesh * 27) * 2 * smoothstep(490, 880, abs(q.x));
     light += etching * (0.6 + 0.85 * mottling);
-    float listFade = max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
-    float footerFade = max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
+    float listFade = creation ? 1 : max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
+    float footerFade = creation ? 1 : max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
     return saturate(lit + listFade * footerFade * ((1-lit) * veil + ground * light) / 255);
 }
 
@@ -418,15 +548,31 @@ float4 main(PS_INPUT input) : SV_Target
     if (emblem.z > 0.0)
     {
         float2 q = (input.pos.xy - emblemBox.xy) / emblemBox.z;
+        // Mode 3: character creation's backdrop, drawn under its interface. The light-wall test is not needed (the
+        // caller knows it is creation) and must not run: some poses (the Hunter's knife throw) darken the corners it
+        // samples, which left the white wall undimmed for those frames. No dialog is in the scene yet either.
+        if (emblemTint.w > 2.5 && emblemTint.w < 3.5)
+            return float4(lerp(d, creationOverlay(input.pos.xy, q, d), emblemBox.w), 1);
         // Leave the entire dialog untouched and suppress all three badges,
         // including the bottom badge that extends below the dialog.
         [branch] if (abs(q.y) <= 122 || (q.x > 110 && abs(q.y - 26) <= 171))
         {
             if (exitPrompt()) return float4(d, 1);
         }
+        // Mode 4: character creation's backdrop was drawn before its interface; the frame is done.
+        if (emblemTint.w > 3.5)
+            return float4(d, 1);
+        if (brightBackdrop())
+        {
+            // With the scene copies, the selection's dark backdrop; without them (no light
+            // turn), the shaft over the game's light backdrop.
+            if (emblemTint.w > 1.5)
+                return float4(lerp(d, creationOverlay(input.pos.xy, q, d), emblemBox.w), 1);
+            return float4(lerp(d, creationLight(q, d), emblemBox.w), 1);
+        }
         if (q.x > 110 && abs(q.y - 26) <= 171)
             return float4(lerp(d, slotOrnament(q, d), emblemBox.w), 1);
-        return float4(lerp(d, selectionBackdrop(q, d), emblemBox.w), 1);
+        return float4(lerp(d, selectionBackdrop(q, d, false, 1), emblemBox.w), 1);
     }
     float luma = dot(d, float3(0.299, 0.587, 0.114));
     float strength = input.col.r;
@@ -510,7 +656,7 @@ struct alignas(16) EmblemParams {
     float strength, ratio, selection, lightCycle;
     float chromaLow, chromaHigh, lumaCap, gain;
     float left, top, right, bottom;
-    float tintRed, tintGreen, tintBlue, padding2;
+    float tintRed, tintGreen, tintBlue, sceneDepth;
 };
 static_assert(sizeof(EmblemParams) % 16 == 0, "constant buffers are sized in 16-byte rows");
 
@@ -530,6 +676,22 @@ ID3D11Buffer* g_params{};
 /** A copy of the back buffer the shader reads, remade when the back buffer changes. */
 ID3D11Texture2D* g_frameCopy{};
 ID3D11ShaderResourceView* g_frameView{};
+/** This frame's scene depth view (owned by select_key_light), or null. */
+ID3D11ShaderResourceView* g_sceneDepth{};
+/** This frame's scene before the interface (owned by select_key_light), or null. */
+ID3D11ShaderResourceView* g_sceneColor{};
+/**
+ * Character creation's backdrop pass, drawn by the game's thread in the middle of its frame (draw_backdrop()):
+ * a full-screen triangle, its own states, and the last selection frame's parameters in mode 3.
+ */
+ID3D11VertexShader* g_backdropVertex{};
+bool g_backdropTried{};
+ID3D11Buffer* g_backdropParams{};
+ID3D11RasterizerState* g_backdropRaster{};
+ID3D11DepthStencilState* g_backdropDepth{};
+SRWLOCK g_selectionLock{SRWLOCK_INIT};
+EmblemParams g_selectionParams{};
+bool g_haveSelection{};
 D3D11_TEXTURE2D_DESC g_frameCopyDesc{};
 /** Tick of the first frame the layer saw, which starts the boot limit. */
 ULONGLONG g_firstFrameTick{};
@@ -815,6 +977,8 @@ void create_shader(ID3D11Device* device) noexcept {
                                       source.size(),
                                       kShaderTemplate,
                                       static_cast<unsigned>(kFrameSlot),
+                                      static_cast<unsigned>(kDepthSlot),
+                                      static_cast<unsigned>(kSceneSlot),
                                       static_cast<double>(kBootLineStart),
                                       static_cast<double>(kClosingLineStart),
                                       static_cast<double>(kBootLineFull),
@@ -1086,8 +1250,8 @@ void set_shader_state(const ImDrawList* /*parent*/, const ImDrawCmd* /*command*/
     }
     ID3D11DeviceContext* context = state->DeviceContext;
     context->PSSetShader(g_shader, nullptr, 0);
-    ID3D11ShaderResourceView* views[]{g_frameView};
-    context->PSSetShaderResources(kFrameSlot, 1, views);
+    ID3D11ShaderResourceView* views[]{g_frameView, g_sceneDepth, g_sceneColor};
+    context->PSSetShaderResources(kFrameSlot, 3, views);
     if (g_params != nullptr) {
         ID3D11Buffer* buffers[]{g_params};
         context->PSSetConstantBuffers(kParamsSlot, 1, buffers);
@@ -1102,8 +1266,8 @@ void clear_shader_state(const ImDrawList* /*parent*/, const ImDrawCmd* /*command
     if (state == nullptr || state->DeviceContext == nullptr) {
         return;
     }
-    ID3D11ShaderResourceView* views[]{nullptr};
-    state->DeviceContext->PSSetShaderResources(kFrameSlot, 1, views);
+    ID3D11ShaderResourceView* views[]{nullptr, nullptr, nullptr};
+    state->DeviceContext->PSSetShaderResources(kFrameSlot, 3, views);
     ID3D11Buffer* buffers[]{nullptr};
     state->DeviceContext->PSSetConstantBuffers(kParamsSlot, 1, buffers);
 }
@@ -1135,6 +1299,61 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     background->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
 }
 
+/** A triangle that covers the viewport, with the vertex colour and texture coordinate the shader takes. */
+constexpr const char* kBackdropVertexSource = R"(
+struct VS_OUTPUT { float4 pos : SV_POSITION; float4 col : COLOR0; float2 uv : TEXCOORD0; };
+VS_OUTPUT main(uint id : SV_VertexID)
+{
+    VS_OUTPUT o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    o.col = float4(1, 1, 1, 1);
+    o.uv = uv;
+    return o;
+}
+)";
+
+/** Makes the backdrop pass's own objects, once. @return True when they are ready. */
+[[nodiscard]] bool ensure_backdrop(ID3D11Device* device) noexcept {
+    if (g_backdropVertex != nullptr) {
+        return g_backdropParams != nullptr && g_backdropRaster != nullptr && g_backdropDepth != nullptr;
+    }
+    if (g_backdropTried) {
+        return false;
+    }
+    g_backdropTried = true;
+    ID3DBlob* code = nullptr;
+    const HRESULT compiled = D3DCompile(kBackdropVertexSource, std::strlen(kBackdropVertexSource),
+                                        "solstice_creation_backdrop", nullptr, nullptr, "main", "vs_4_0", 0, 0,
+                                        &code, nullptr);
+    if (SUCCEEDED(compiled) && code != nullptr) {
+        (void)device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                         &g_backdropVertex);
+    }
+    release_com(code);
+    D3D11_BUFFER_DESC buffer{};
+    buffer.ByteWidth = sizeof(EmblemParams);
+    buffer.Usage = D3D11_USAGE_DEFAULT;
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    (void)device->CreateBuffer(&buffer, nullptr, &g_backdropParams);
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    (void)device->CreateRasterizerState(&raster, &g_backdropRaster);
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = FALSE;
+    depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    depth.StencilEnable = FALSE;
+    (void)device->CreateDepthStencilState(&depth, &g_backdropDepth);
+    const bool ready = g_backdropVertex != nullptr && g_backdropParams != nullptr && g_backdropRaster != nullptr
+                       && g_backdropDepth != nullptr;
+    core::log::writef(core::log::Channel::client, ready ? core::log::Level::info : core::log::Level::warn,
+                      "ev=splash_invert stage=creation_backdrop result=%s", ready ? "ok" : "fail");
+    return ready;
+}
+
 // Reuse the frame copy and shader bindings after the title screen.
 [[nodiscard]] bool draw_selection(const ImGuiViewport& viewport, ID3D11DeviceContext* context,
                                   ID3D11Texture2D* buffer, const D3D11_TEXTURE2D_DESC& shape) noexcept {
@@ -1156,6 +1375,32 @@ void draw_shader_pass(const ImGuiViewport& viewport, const Controls& controls) n
     params.top = static_cast<float>(shape.Height) * 0.5F;
     params.right = scale;
     params.bottom = select_light::level();
+    g_sceneDepth = select_key_light::scene_depth();
+    g_sceneColor = g_sceneDepth != nullptr ? select_key_light::scene_color() : nullptr;
+    // 0: no scene copies (or only the depth); 2: the depth and the scene before the interface; 4: character
+    // creation's backdrop was drawn before the interface this frame (draw_backdrop()), so the frame is final;
+    // 3: a creation frame with no interface at all, which is its scene: the backdrop is drawn over it here.
+    const bool drawn = select_key_light::backdrop_drawn();
+    ID3D11ShaderResourceView* const bareDepth = drawn ? nullptr : select_key_light::bare_creation_depth();
+    if (drawn) {
+        // Also on the first frames of a class turning, which reuse the last depth copy.
+        params.sceneDepth = 4.0F;
+    } else if (bareDepth != nullptr) {
+        g_sceneDepth = bareDepth;
+        g_sceneColor = g_frameView;
+        params.sceneDepth = 3.0F;
+    } else if (g_sceneDepth == nullptr || g_sceneColor == nullptr) {
+        g_sceneDepth = nullptr;
+        g_sceneColor = nullptr;
+        params.sceneDepth = 0.0F;
+    } else {
+        params.sceneDepth = 2.0F;
+    }
+    AcquireSRWLockExclusive(&g_selectionLock);
+    g_selectionParams = params;
+    g_selectionParams.sceneDepth = 3.0F;
+    g_haveSelection = true;
+    ReleaseSRWLockExclusive(&g_selectionLock);
     context->UpdateSubresource(g_params, 0, nullptr, &params, 0, 0);
     context->CopyResource(g_frameCopy, buffer);
     draw_shader_pass(viewport, Controls{});
@@ -1237,6 +1482,8 @@ void begin_closing(const char* reason, ULONGLONG ruleInMs) noexcept {
 bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* context) noexcept {
     g_covering = false;
     g_acting = false;
+    g_sceneDepth = nullptr;
+    g_sceneColor = nullptr;
     const bool selection = select_light::selecting() && released();
     if (phase() == Phase::done && !selection) {
         return false;
@@ -1368,8 +1615,100 @@ bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* 
     return drawn;
 }
 
+bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene, ID3D11ShaderResourceView* depth,
+                   unsigned width, unsigned height) noexcept {
+    if (context == nullptr || scene == nullptr || depth == nullptr || g_shader == nullptr
+        || g_opaqueBlend == nullptr) {
+        return false;
+    }
+    AcquireSRWLockShared(&g_selectionLock);
+    const bool haveSelection = g_haveSelection;
+    const EmblemParams params = g_selectionParams;
+    ReleaseSRWLockShared(&g_selectionLock);
+    ID3D11Device* device = nullptr;
+    context->GetDevice(&device);
+    const bool ready = haveSelection && device != nullptr && ensure_backdrop(device);
+    release_com(device);
+    if (!ready) {
+        return false;
+    }
+    // The game's state, put back after the draw.
+    ID3D11InputLayout* layout = nullptr;
+    D3D11_PRIMITIVE_TOPOLOGY topology{};
+    ID3D11VertexShader* vertex = nullptr;
+    ID3D11GeometryShader* geometry = nullptr;
+    ID3D11PixelShader* pixel = nullptr;
+    std::array<ID3D11ShaderResourceView*, 3> views{};
+    ID3D11Buffer* buffer = nullptr;
+    ID3D11BlendState* blend = nullptr;
+    std::array<float, 4> factor{};
+    UINT mask = 0;
+    ID3D11DepthStencilState* depthState = nullptr;
+    UINT stencil = 0;
+    ID3D11RasterizerState* raster = nullptr;
+    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports{};
+    UINT viewportCount = static_cast<UINT>(viewports.size());
+    context->IAGetInputLayout(&layout);
+    context->IAGetPrimitiveTopology(&topology);
+    context->VSGetShader(&vertex, nullptr, nullptr);
+    context->GSGetShader(&geometry, nullptr, nullptr);
+    context->PSGetShader(&pixel, nullptr, nullptr);
+    context->PSGetShaderResources(kFrameSlot, static_cast<UINT>(views.size()), views.data());
+    context->PSGetConstantBuffers(kParamsSlot, 1, &buffer);
+    context->OMGetBlendState(&blend, factor.data(), &mask);
+    context->OMGetDepthStencilState(&depthState, &stencil);
+    context->RSGetState(&raster);
+    context->RSGetViewports(&viewportCount, viewports.data());
+
+    context->UpdateSubresource(g_backdropParams, 0, nullptr, &params, 0, 0);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(g_backdropVertex, nullptr, 0);
+    context->GSSetShader(nullptr, nullptr, 0);
+    context->PSSetShader(g_shader, nullptr, 0);
+    // The scene is both the frame (mode 3 reads no interface) and the scene the backdrop is made from.
+    std::array<ID3D11ShaderResourceView*, 3> ours{scene, depth, scene};
+    context->PSSetShaderResources(kFrameSlot, static_cast<UINT>(ours.size()), ours.data());
+    context->PSSetConstantBuffers(kParamsSlot, 1, &g_backdropParams);
+    context->OMSetBlendState(g_opaqueBlend, nullptr, kAllSamples);
+    context->OMSetDepthStencilState(g_backdropDepth, 0);
+    context->RSSetState(g_backdropRaster);
+    const D3D11_VIEWPORT viewport{0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height), 0.0F, 1.0F};
+    context->RSSetViewports(1, &viewport);
+    context->Draw(3, 0);
+
+    context->IASetInputLayout(layout);
+    context->IASetPrimitiveTopology(topology);
+    context->VSSetShader(vertex, nullptr, 0);
+    context->GSSetShader(geometry, nullptr, 0);
+    context->PSSetShader(pixel, nullptr, 0);
+    context->PSSetShaderResources(kFrameSlot, static_cast<UINT>(views.size()), views.data());
+    context->PSSetConstantBuffers(kParamsSlot, 1, &buffer);
+    context->OMSetBlendState(blend, factor.data(), mask);
+    context->OMSetDepthStencilState(depthState, stencil);
+    context->RSSetState(raster);
+    context->RSSetViewports(viewportCount, viewports.data());
+    release_com(layout);
+    release_com(vertex);
+    release_com(geometry);
+    release_com(pixel);
+    for (auto*& view : views) {
+        release_com(view);
+    }
+    release_com(buffer);
+    release_com(blend);
+    release_com(depthState);
+    release_com(raster);
+    return true;
+}
+
 /** Frees the layer's device objects. The phase survives, so a device change mid-boot carries on. */
 void release() noexcept {
+    release_com(g_backdropVertex);
+    release_com(g_backdropParams);
+    release_com(g_backdropRaster);
+    release_com(g_backdropDepth);
+    g_backdropTried = false;
     release_com(g_frameView);
     release_com(g_frameCopy);
     g_frameCopyDesc = {};
