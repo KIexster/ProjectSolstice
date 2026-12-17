@@ -95,7 +95,15 @@ std::array<Tagged, kTaggedCount> g_tagged{};
 std::atomic_uint g_floorFrame{};
 /** frame + 1 of the last frame whose ambient light was scaled on the figure (once a frame). */
 unsigned g_ambientFrame{};
+/** Frame (plus one) whose room quads were drawn dark (dim_wall()). Game thread. */
+unsigned g_wallFrame{};
+/** Frame (plus one) whose room quads are done: an effect other than them was drawn. Game thread. */
+unsigned g_wallDone{};
+/** Our copy of the room quads' blend state, with their light scaled, and the game state it copies. */
+ID3D11BlendState* g_wallBlend{};
+const ID3D11BlendState* g_wallBlendFor{};
 std::atomic_bool g_loggedAmbient{};
+std::atomic_bool g_loggedWall{};
 
 /**
  * The game's frame just before its interface draws: the scene composite and the passes after it, copied at the first
@@ -185,6 +193,8 @@ void release_copy() noexcept {
     release_com(g_scene);
     g_sceneDesc = {};
     release_com(g_colourCopy);
+    release_com(g_wallBlend);
+    g_wallBlendFor = nullptr;
 }
 
 /** @return The colour format a view of this back buffer format reads. */
@@ -895,6 +905,115 @@ void scale_ambient(ID3D11DeviceContext* context, Ambient& ambient) noexcept {
     }
 }
 
+/**
+ * Character creation's white room is painted into the scene's light buffer by two blended quads, the first effects
+ * drawn once the room and the figure are lit (one R11G11B10 target the depth buffer's size, with the depth bound,
+ * pre-multiplied blending). Drawn as they are, the Warlock's energy and its glow land on a white wall, and the
+ * backdrop drawn later could only guess them back. Their light is scaled down as they are drawn instead, so the game
+ * draws the energy, its glow and its bloom over a dark room itself.
+ */
+struct WallPaint {
+    ID3D11BlendState* game{};
+    std::array<float, 4> factor{};
+    UINT mask{};
+};
+
+/** Before an indexed draw: when it is one of the room's quads, draws it with its light scaled (kWallLight). */
+[[nodiscard]] WallPaint dim_wall(ID3D11DeviceContext* context, UINT count) noexcept {
+    WallPaint paint{};
+    constexpr float kWallLight = 0.03F;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    // After this frame's ambient light pass, and only the quads before the first other effect.
+    if (t_ownDraw || g_wallDone == frame + 1U || g_ambientFrame != frame + 1U || !creation_recent()
+        || g_depthTexture == nullptr) {
+        return paint;
+    }
+    ID3D11BlendState* blend = nullptr;
+    std::array<float, 4> factor{};
+    UINT mask = 0;
+    context->OMGetBlendState(&blend, factor.data(), &mask);
+    D3D11_BLEND_DESC blending{};
+    if (blend != nullptr) {
+        blend->GetDesc(&blending);
+    }
+    if (blending.RenderTarget[0].BlendEnable == FALSE) {
+        release_com(blend);
+        return paint;
+    }
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    D3D11_TEXTURE2D_DESC scene{};
+    g_depthTexture->GetDesc(&scene);
+    D3D11_TEXTURE2D_DESC shape{};
+    D3D11_RENDER_TARGET_VIEW_DESC view{};
+    if (targets[0] != nullptr) {
+        targets[0]->GetDesc(&view);
+        ID3D11Resource* resource = nullptr;
+        targets[0]->GetResource(&resource);
+        D3D11_RESOURCE_DIMENSION dimension{};
+        if (resource != nullptr) {
+            resource->GetType(&dimension);
+        }
+        if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            static_cast<ID3D11Texture2D*>(resource)->GetDesc(&shape);
+        }
+        release_com(resource);
+    }
+    const bool lightBuffer = targets[0] != nullptr && targets[1] == nullptr && depth != nullptr
+                             && view.Format == DXGI_FORMAT_R11G11B10_FLOAT && shape.Width == scene.Width
+                             && shape.Height == scene.Height;
+    release_com(targets[0]);
+    release_com(targets[1]);
+    release_com(depth);
+    if (!lightBuffer) {
+        release_com(blend);
+        return paint;
+    }
+    const D3D11_RENDER_TARGET_BLEND_DESC& room = blending.RenderTarget[0];
+    if (count != 4U || room.SrcBlend != D3D11_BLEND_ONE || room.DestBlend != D3D11_BLEND_INV_SRC_ALPHA) {
+        // The first other effect: the room is done for this frame.
+        g_wallDone = frame + 1U;
+        release_com(blend);
+        return paint;
+    }
+    if (g_wallBlend == nullptr || g_wallBlendFor != blend) {
+        release_com(g_wallBlend);
+        D3D11_BLEND_DESC scaled = blending;
+        scaled.RenderTarget[0].SrcBlend = D3D11_BLEND_BLEND_FACTOR;
+        ID3D11Device* device = nullptr;
+        context->GetDevice(&device);
+        if (device != nullptr) {
+            (void)device->CreateBlendState(&scaled, &g_wallBlend);
+            device->Release();
+        }
+        g_wallBlendFor = blend;
+    }
+    if (g_wallBlend == nullptr) {
+        release_com(blend);
+        return paint;
+    }
+    const std::array<float, 4> light{kWallLight, kWallLight, kWallLight, 1.0F};
+    context->OMSetBlendState(g_wallBlend, light.data(), mask);
+    paint.game = blend;
+    paint.factor = factor;
+    paint.mask = mask;
+    g_wallFrame = frame + 1U;
+    if (!g_loggedWall.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=wall width=%u height=%u result=ok", shape.Width, shape.Height);
+    }
+    return paint;
+}
+
+/** After a room quad: puts the game's blend state back. */
+void restore_wall(ID3D11DeviceContext* context, WallPaint& paint) noexcept {
+    if (paint.game != nullptr) {
+        context->OMSetBlendState(paint.game, paint.factor.data(), paint.mask);
+        release_com(paint.game);
+    }
+}
+
 /** After a tagged draw: puts the game's depth-stencil state back. */
 void untag_surface(ID3D11DeviceContext* context, Untag& untag) noexcept {
     if (untag.state != nullptr) {
@@ -958,7 +1077,7 @@ void capture_scene(ID3D11DeviceContext* context) noexcept {
             if (creation() && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
                 t_ownDraw = true;
                 if (splash_invert::draw_backdrop(context, g_sceneView, g_depthView, g_stencilView, shape.Width,
-                                                 shape.Height)) {
+                                                 shape.Height, g_wallFrame == frame + 1U)) {
                     g_backdropFrame.store(frame + 1U, std::memory_order_release);
                 }
                 t_ownDraw = false;
@@ -980,10 +1099,12 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_body(ID3D11DeviceContex
                                                                INT base) noexcept {
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
+    WallPaint wall = dim_wall(context, count);
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, count == 4U);
     original<DrawIndexedFn>(3)(context, count, start, base);
     untag_surface(context, untag);
+    restore_wall(context, wall);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);

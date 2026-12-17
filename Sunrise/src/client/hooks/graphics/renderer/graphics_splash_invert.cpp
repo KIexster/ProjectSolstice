@@ -515,7 +515,9 @@ float3 wallGlow(float2 pos, float3 raw)
     return max(glow, 0.6 * around);
 }
 
-float3 creationOverlay(float2 pos, float2 q, float3 d)
+// wallDark: the game drew the room dark (select_key_light scales its light as it is drawn), with the figure's light,
+// glow and bloom over it; the wall is kept as drawn, and the edges, mixed with the dark wall, need no unmixing.
+float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
 {
     const float3 raw = sceneAt(pos);
     float backdrop = backdropAt(pos);
@@ -528,7 +530,7 @@ float3 creationOverlay(float2 pos, float2 q, float3 d)
                         backdropAt(pos + float2(0,1)) - backdropAt(pos - float2(0,1)))
                + 0.5 * float2(backdropAt(pos + float2(2,0)) - backdropAt(pos - float2(2,0)),
                               backdropAt(pos + float2(0,2)) - backdropAt(pos - float2(0,2)));
-    [branch] if (dot(dir, dir) > 0)
+    [branch] if (!wallDark && dot(dir, dir) > 0)
     {
         dir = normalize(dir);
         float2 outside = pos + dir * 3;
@@ -580,7 +582,7 @@ float3 creationOverlay(float2 pos, float2 q, float3 d)
             }
         }
     }
-    float3 base = cover * s + (1 - cover) * dimWall(wall);
+    float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
     float masked = backdrop;
     backdrop = 1 - cover;
     base = selectionBackdrop(q, base, true, backdrop);
@@ -589,7 +591,7 @@ float3 creationOverlay(float2 pos, float2 q, float3 d)
     // that light: it is added back over the dark wall.
     // At the silhouette the colour is the figure's own, already put back by the unmixing above.
     float nearFigure = dot(dir, dir) > 0 ? 1 : 0;
-    [branch] if (masked > 0.5)
+    [branch] if (masked > 0.5 && !wallDark)
         base += backdrop * (1 - nearFigure) * wallGlow(pos, raw);
     // Where the frame differs from the scene, the interface was drawn over it and is kept.
     float3 diff = abs(d - raw);
@@ -688,7 +690,7 @@ float4 main(PS_INPUT input) : SV_Target
         // caller knows it is creation) and must not run: some poses (the Hunter's knife throw) darken the corners it
         // samples, which left the white wall undimmed for those frames. No dialog is in the scene yet either.
         if (emblemTint.w > 2.5 && emblemTint.w < 3.5)
-            return float4(lerp(d, creationOverlay(input.pos.xy, q, d), emblemBox.w), 1);
+            return float4(lerp(d, creationOverlay(input.pos.xy, q, d, emblemTint.w > 3.1), emblemBox.w), 1);
         // Modes 5 and 6: character creation's ambient light, diffuse and specular, multiplied into the game's
         // (frame = depth).
         if (emblemTint.w > 4.5)
@@ -1883,13 +1885,13 @@ namespace {
 } // namespace
 
 bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene, ID3D11ShaderResourceView* depth,
-                   ID3D11ShaderResourceView* stencilView, unsigned width, unsigned height) noexcept {
+                   ID3D11ShaderResourceView* stencilView, unsigned width, unsigned height, bool wallDark) noexcept {
     if (scene == nullptr || depth == nullptr || stencilView == nullptr) {
         return false;
     }
     // The scene is both the frame (mode 3 reads no interface) and the scene the backdrop is made from.
     const std::array<ID3D11ShaderResourceView*, 4> ours{scene, depth, scene, stencilView};
-    return draw_pass(context, ours, 3.0F, g_opaqueBlend, nullptr, 0, width, height);
+    return draw_pass(context, ours, wallDark ? 3.25F : 3.0F, g_opaqueBlend, nullptr, 0, width, height);
 }
 
 bool draw_ambient(ID3D11DeviceContext* context, ID3D11RenderTargetView* const* targets, unsigned targetCount,

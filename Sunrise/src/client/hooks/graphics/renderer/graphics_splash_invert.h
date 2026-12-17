@@ -30,11 +30,12 @@ draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* conte
  * @param scene The scene as composited, before the interface.
  * @param depth The scene depth.
  * @param stencilView The scene stencil, with the figure bit (select_key_light::scene_stencil()).
+ * @param wallDark The room was drawn dark this frame (its light scaled as the game drew it).
  * @return True when it was drawn; false before the first selection frame or without the shader.
  */
 [[nodiscard]] bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene,
                                  ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* stencilView, unsigned width,
-                                 unsigned height) noexcept;
+                                 unsigned height, bool wallDark) noexcept;
 
 /**
  * Scales character creation's ambient light on the figure to the dark room's, brighter and warm where the shaft
