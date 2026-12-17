@@ -548,6 +548,11 @@ float4 main(PS_INPUT input) : SV_Target
     if (emblem.z > 0.0)
     {
         float2 q = (input.pos.xy - emblemBox.xy) / emblemBox.z;
+        // Mode 3: character creation's backdrop, drawn under its interface. The light-wall test is not needed (the
+        // caller knows it is creation) and must not run: some poses (the Hunter's knife throw) darken the corners it
+        // samples, which left the white wall undimmed for those frames. No dialog is in the scene yet either.
+        if (emblemTint.w > 2.5 && emblemTint.w < 3.5)
+            return float4(lerp(d, creationOverlay(input.pos.xy, q, d), emblemBox.w), 1);
         // Leave the entire dialog untouched and suppress all three badges,
         // including the bottom badge that extends below the dialog.
         [branch] if (abs(q.y) <= 122 || (q.x > 110 && abs(q.y - 26) <= 171))
@@ -1373,10 +1378,17 @@ VS_OUTPUT main(uint id : SV_VertexID)
     g_sceneDepth = select_key_light::scene_depth();
     g_sceneColor = g_sceneDepth != nullptr ? select_key_light::scene_color() : nullptr;
     // 0: no scene copies (or only the depth); 2: the depth and the scene before the interface; 4: character
-    // creation's backdrop was drawn before the interface this frame (draw_backdrop()), so the frame is final.
-    if (select_key_light::backdrop_drawn()) {
+    // creation's backdrop was drawn before the interface this frame (draw_backdrop()), so the frame is final;
+    // 3: a creation frame with no interface at all, which is its scene: the backdrop is drawn over it here.
+    const bool drawn = select_key_light::backdrop_drawn();
+    ID3D11ShaderResourceView* const bareDepth = drawn ? nullptr : select_key_light::bare_creation_depth();
+    if (drawn) {
         // Also on the first frames of a class turning, which reuse the last depth copy.
         params.sceneDepth = 4.0F;
+    } else if (bareDepth != nullptr) {
+        g_sceneDepth = bareDepth;
+        g_sceneColor = g_frameView;
+        params.sceneDepth = 3.0F;
     } else if (g_sceneDepth == nullptr || g_sceneColor == nullptr) {
         g_sceneDepth = nullptr;
         g_sceneColor = nullptr;

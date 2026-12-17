@@ -877,6 +877,21 @@ bool backdrop_drawn() noexcept {
     return attached() && g_backdropFrame.load(std::memory_order_acquire) == g_frame.load(std::memory_order_acquire);
 }
 
+ID3D11ShaderResourceView* bare_creation_depth() noexcept {
+    // While the class turns the game hides the whole interface for a few frames, so no shield marks them as
+    // creation: a shield within the last second is enough, as only a frame without any interface gets here.
+    constexpr unsigned kCreationGrace = 60;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    const unsigned seen = g_creationFrame.load(std::memory_order_acquire);
+    if (!attached() || seen == 0 || seen + kCreationGrace < frame
+        || g_armedFrame.load(std::memory_order_acquire) != frame
+        || g_sceneFrame.load(std::memory_order_acquire) == frame
+        || g_backdropFrame.load(std::memory_order_acquire) == frame) {
+        return nullptr;
+    }
+    return g_copyDepth;
+}
+
 bool shutdown() noexcept {
     AcquireSRWLockExclusive(&g_lock);
     g_closed = true;

@@ -38,6 +38,14 @@ void update(IDXGISwapChain* swapChain) noexcept;
 [[nodiscard]] bool backdrop_drawn() noexcept;
 
 /**
+ * @return The depth to draw character creation's dark backdrop from, over the finished frame being presented, when
+ * its scene reached the back buffer but no interface was drawn over it (the game hides the interface for a few frames
+ * as the class turns), so no backdrop was drawn under one; the presented frame is then the scene. Null otherwise.
+ * It may be the last frame's depth, as when the lighting pass is late.
+ */
+[[nodiscard]] ID3D11ShaderResourceView* bare_creation_depth() noexcept;
+
+/**
  * Removes the upload detours for good, before the graphics hooks are removed.
  * @return True when no detour is left attached. False asks the caller to retry later.
  */
