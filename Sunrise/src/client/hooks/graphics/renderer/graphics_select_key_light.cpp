@@ -63,17 +63,36 @@ float g_depth[16]{};
 bool g_haveDepth{};
 
 /**
- * The copy of the scene depth (32-bit depth and 8-bit stencil) the lighting pass reads, made once per presented
- * frame. The game's thread writes it under the lock; the presentation thread only reads the view.
+ * The scene depth buffer (32-bit depth and 8-bit stencil) the lighting pass reads, with two views of our own on it:
+ * its depth and its stencil. They are read in place, in the frame that wrote them, after the game has unbound it.
+ * The game's thread replaces them under the lock; the presentation thread only reads the views.
  */
 SRWLOCK g_copyLock{SRWLOCK_INIT};
-ID3D11Texture2D* g_copy{};
-ID3D11ShaderResourceView* g_copyDepth{};
-D3D11_TEXTURE2D_DESC g_copyDesc{};
-/** Presented frames, and the frame of the last copy. */
+ID3D11Texture2D* g_depthTexture{};
+ID3D11ShaderResourceView* g_depthView{};
+ID3D11ShaderResourceView* g_stencilView{};
+/** Presented frames, and the frame (plus one) the lighting pass last read the depth buffer in. */
 std::atomic_uint g_frame{};
-std::atomic_uint g_copyFrame{};
+std::atomic_uint g_depthFrame{};
 std::atomic_bool g_loggedCopy{};
+
+/**
+ * Character creation's floor, told from the figure in the scene's own stencil. On creation every draw that writes
+ * the scene's depth also writes bit 6 of its stencil, which no pass of the game writes or tests: 0 for the floor (one
+ * quad among the opaque surfaces) and 1 for anything else (the figure's parts, and effects drawn later with depth,
+ * such as the Warlock's energy). A pixel's bit is that of the draw that wrote its depth last, so it is exact per
+ * pixel; the far wall has no surface and no depth. The backdrop reads it instead of guessing the floor from depth.
+ */
+constexpr UINT8 kFigureBit = 0x40U;
+/** A depth-stencil state of the game's and our copy of it that also writes the figure bit. */
+struct Tagged {
+    ID3D11DepthStencilState* game{};
+    ID3D11DepthStencilState* ours{};
+};
+constexpr std::size_t kTaggedCount = 32;
+std::array<Tagged, kTaggedCount> g_tagged{};
+/** frame + 1 of the last frame whose floor was drawn with the bit: the stencil can be read for that frame. */
+std::atomic_uint g_floorFrame{};
 
 /**
  * The game's frame just before its interface draws: the scene composite and the passes after it, copied at the first
@@ -150,11 +169,15 @@ template <typename Object> void release_com(Object*& object) noexcept {
     }
 }
 
-/** Releases the copy and its views. Under g_copyLock. */
+/** Releases the depth views, the scene copy and our state copies. Under g_copyLock. */
 void release_copy() noexcept {
-    release_com(g_copyDepth);
-    release_com(g_copy);
-    g_copyDesc = {};
+    release_com(g_stencilView);
+    release_com(g_depthView);
+    release_com(g_depthTexture);
+    for (Tagged& entry : g_tagged) {
+        release_com(entry.game);
+        release_com(entry.ours);
+    }
     release_com(g_sceneView);
     release_com(g_scene);
     g_sceneDesc = {};
@@ -212,34 +235,34 @@ void release_copy() noexcept {
     return true;
 }
 
-/** Makes the copy for this depth buffer shape. Under g_copyLock. @return True when it is ready. */
-[[nodiscard]] bool ensure_copy(ID3D11Texture2D* source, const D3D11_TEXTURE2D_DESC& shape) noexcept {
-    if (g_copy != nullptr && g_copyDesc.Width == shape.Width && g_copyDesc.Height == shape.Height) {
+/** Makes our views of this depth buffer. Under g_copyLock. @return True when they are ready. */
+[[nodiscard]] bool ensure_views(ID3D11Texture2D* texture) noexcept {
+    if (texture == g_depthTexture && g_depthView != nullptr && g_stencilView != nullptr) {
         return true;
     }
-    release_copy();
+    release_com(g_stencilView);
+    release_com(g_depthView);
+    release_com(g_depthTexture);
     ID3D11Device* device = nullptr;
-    source->GetDevice(&device);
+    texture->GetDevice(&device);
     if (device == nullptr) {
         return false;
     }
-    D3D11_TEXTURE2D_DESC desc = shape;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    desc.MiscFlags = 0;
-    bool ready = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &g_copy)) && g_copy != nullptr;
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
     view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     view.Texture2D.MipLevels = 1;
     view.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    ready = ready && SUCCEEDED(device->CreateShaderResourceView(g_copy, &view, &g_copyDepth));
+    bool ready = SUCCEEDED(device->CreateShaderResourceView(texture, &view, &g_depthView));
+    view.Format = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+    ready = ready && SUCCEEDED(device->CreateShaderResourceView(texture, &view, &g_stencilView));
     device->Release();
     if (!ready) {
-        release_copy();
+        release_com(g_stencilView);
+        release_com(g_depthView);
         return false;
     }
-    g_copyDesc = desc;
+    texture->AddRef();
+    g_depthTexture = texture;
     return true;
 }
 
@@ -265,12 +288,13 @@ void release_copy() noexcept {
 }
 
 /**
- * Copies the depth buffer the lighting pass reads, once per frame. Game thread, inside an upload. The light shaders
- * read it from a pixel-shader slot; the slot varies with the light, so all of them are searched.
+ * Finds the depth buffer the lighting pass reads, once per frame, and keeps views of it. Game thread, inside an
+ * upload. The light shaders read it from a pixel-shader slot; the slot varies with the light, so all of them are
+ * searched.
  */
 void capture_depth(ID3D11DeviceContext* context) noexcept {
     const unsigned frame = g_frame.load(std::memory_order_acquire);
-    if (g_copyFrame.load(std::memory_order_acquire) == frame + 1U) {
+    if (g_depthFrame.load(std::memory_order_acquire) == frame + 1U) {
         return;
     }
     constexpr UINT kSlots = 16;
@@ -297,9 +321,8 @@ void capture_depth(ID3D11DeviceContext* context) noexcept {
     if (TryAcquireSRWLockExclusive(&g_copyLock)) {
         D3D11_TEXTURE2D_DESC shape{};
         texture->GetDesc(&shape);
-        if (ensure_copy(texture, shape)) {
-            context->CopyResource(g_copy, texture);
-            g_copyFrame.store(frame + 1U, std::memory_order_release);
+        if (ensure_views(texture)) {
+            g_depthFrame.store(frame + 1U, std::memory_order_release);
             if (!g_loggedCopy.exchange(true)) {
                 core::log::writef(core::log::Channel::client, core::log::Level::info,
                                   "ev=select_key_light stage=depth width=%u height=%u result=ok", shape.Width,
@@ -629,6 +652,157 @@ __declspec(noinline) void STDMETHODCALLTYPE update_body(ID3D11DeviceContext* con
     return stride == 16U || stride == 20U;
 }
 
+/** While the class turns the game hides its whole interface for a few frames: a shield within a second is enough. */
+constexpr unsigned kCreationGrace = 60;
+
+/** @return True on character creation, or within a second of its last shield. */
+[[nodiscard]] bool creation_recent() noexcept {
+    const unsigned seen = g_creationFrame.load(std::memory_order_acquire);
+    return seen != 0 && seen + kCreationGrace >= g_frame.load(std::memory_order_acquire) + 1U;
+}
+
+/** @return Our copy of a game depth-stencil state, as described, cached per state, or null. Game thread. */
+[[nodiscard]] ID3D11DepthStencilState* tagged_state(ID3D11DeviceContext* context, ID3D11DepthStencilState* game,
+                                                    const D3D11_DEPTH_STENCIL_DESC& ours) noexcept {
+    for (const Tagged& entry : g_tagged) {
+        if (entry.game == game) {
+            return entry.ours;
+        }
+    }
+    Tagged* free = nullptr;
+    for (Tagged& entry : g_tagged) {
+        if (entry.game == nullptr) {
+            free = &entry;
+            break;
+        }
+    }
+    if (free == nullptr || !TryAcquireSRWLockExclusive(&g_copyLock)) {
+        return nullptr;
+    }
+    ID3D11Device* device = nullptr;
+    context->GetDevice(&device);
+    if (device != nullptr && SUCCEEDED(device->CreateDepthStencilState(&ours, &free->ours)) && free->ours != nullptr) {
+        game->AddRef();
+        free->game = game;
+    }
+    release_com(device);
+    ReleaseSRWLockExclusive(&g_copyLock);
+    return free->ours;
+}
+
+/** Makes a stencil face write only the figure bit where the draw passes, leaving the rest of the stencil alone. */
+void bit_only(D3D11_DEPTH_STENCILOP_DESC& face) noexcept {
+    face.StencilFailOp = D3D11_STENCIL_OP_KEEP;
+    face.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+    face.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+}
+
+/**
+ * Changes a game state's description so that it also writes the figure bit.
+ * @return False when it cannot: a state that writes no depth, or whose stencil use would change.
+ */
+[[nodiscard]] bool tag_desc(D3D11_DEPTH_STENCIL_DESC& desc) noexcept {
+    if (!desc.DepthEnable || desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL
+        || (desc.StencilReadMask & kFigureBit) != 0 || (desc.StencilWriteMask & kFigureBit) != 0) {
+        return false;
+    }
+    if (desc.StencilEnable && desc.StencilWriteMask != 0) {
+        // The surfaces: they replace their bits where they pass; ours rides along.
+        if (desc.FrontFace.StencilPassOp != D3D11_STENCIL_OP_REPLACE
+            || desc.BackFace.StencilPassOp != D3D11_STENCIL_OP_REPLACE) {
+            return false;
+        }
+        desc.StencilWriteMask = static_cast<UINT8>(desc.StencilWriteMask | kFigureBit);
+        return true;
+    }
+    if (!desc.StencilEnable) {
+        desc.StencilEnable = TRUE;
+        desc.StencilReadMask = 0;
+        desc.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+        desc.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+    }
+    desc.StencilWriteMask = kFigureBit;
+    bit_only(desc.FrontFace);
+    bit_only(desc.BackFace);
+    return true;
+}
+
+/** @return True when a depth view is of the scene's depth buffer. Game thread. */
+[[nodiscard]] bool scene_depth_target(ID3D11DepthStencilView* view) noexcept {
+    ID3D11Resource* resource = nullptr;
+    view->GetResource(&resource);
+    const bool scene = resource != nullptr && resource == g_depthTexture;
+    release_com(resource);
+    return scene;
+}
+
+/** The game's depth-stencil state, put back after a tagged draw. */
+struct Untag {
+    ID3D11DepthStencilState* state{};
+    UINT reference{};
+};
+
+/**
+ * Before a draw on character creation: a draw that writes the depth of the scene (its surface buffers, three
+ * targets with an sRGB colour first, or the depth buffer the lighting pass reads) also writes the figure bit: 0 for
+ * the floor, 1 for anything else.
+ * @param floor True for the floor's quad (an indexed draw of 4 indices; the figure's meshes are far larger).
+ * @return What to put back after the draw; its state is null when nothing changed.
+ */
+[[nodiscard]] Untag tag_surface(ID3D11DeviceContext* context, bool floor) noexcept {
+    Untag untag{};
+    if (t_ownDraw || !creation_recent()) {
+        return untag;
+    }
+    std::array<ID3D11RenderTargetView*, 3> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    D3D11_RENDER_TARGET_VIEW_DESC first{};
+    if (targets[0] != nullptr) {
+        targets[0]->GetDesc(&first);
+    }
+    const bool surfaces = depth != nullptr && targets[2] != nullptr && targets[1] != nullptr
+                          && first.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const bool scene = surfaces || (depth != nullptr && scene_depth_target(depth));
+    for (ID3D11RenderTargetView*& target : targets) {
+        release_com(target);
+    }
+    release_com(depth);
+    if (!scene) {
+        return untag;
+    }
+    ID3D11DepthStencilState* state = nullptr;
+    UINT reference = 0;
+    context->OMGetDepthStencilState(&state, &reference);
+    if (state == nullptr) {
+        return untag;
+    }
+    D3D11_DEPTH_STENCIL_DESC desc{};
+    state->GetDesc(&desc);
+    const bool own = desc.StencilEnable && desc.StencilWriteMask != 0;
+    ID3D11DepthStencilState* ours = tag_desc(desc) ? tagged_state(context, state, desc) : nullptr;
+    if (ours == nullptr) {
+        state->Release();
+        return untag;
+    }
+    const bool isFloor = floor && surfaces && own;
+    context->OMSetDepthStencilState(ours, isFloor ? (reference & ~UINT{kFigureBit}) : (reference | kFigureBit));
+    if (isFloor) {
+        g_floorFrame.store(g_frame.load(std::memory_order_acquire) + 1U, std::memory_order_release);
+    }
+    untag.state = state;
+    untag.reference = reference;
+    return untag;
+}
+
+/** After a tagged draw: puts the game's depth-stencil state back. */
+void untag_surface(ID3D11DeviceContext* context, Untag& untag) noexcept {
+    if (untag.state != nullptr) {
+        context->OMSetDepthStencilState(untag.state, untag.reference);
+        release_com(untag.state);
+    }
+}
+
 /**
  * After a draw: the first draw into the back buffer once the lighting pass has run, other than the interface's own
  * sprites and text (a few glyph runs can come first while a class turns), is the scene composite. It only arms the
@@ -640,10 +814,10 @@ void arm_scene(ID3D11DeviceContext* context) noexcept {
         return;
     }
     const unsigned frame = g_frame.load(std::memory_order_acquire);
-    // On character creation the first frames of a class turning have no lighting pass of their own: the depth of the
-    // last one still serves the backdrop.
-    const bool lit = g_copyFrame.load(std::memory_order_acquire) == frame + 1U
-                     || (creation() && g_copyDepth != nullptr);
+    // On character creation the first frames of a class turning have no lighting pass of their own: the depth buffer
+    // found by the last one is still the scene's.
+    const bool lit = g_depthFrame.load(std::memory_order_acquire) == frame + 1U
+                     || (creation() && g_depthView != nullptr);
     if (!lit || g_armedFrame.load(std::memory_order_acquire) == frame + 1U || interface_draw(context)) {
         return;
     }
@@ -680,9 +854,11 @@ void capture_scene(ID3D11DeviceContext* context) noexcept {
         if (ensure_scene(texture, shape)) {
             context->CopyResource(g_scene, texture);
             copied = true;
-            if (creation()) {
+            // The figure bit is only there once this frame's floor was drawn with it.
+            if (creation() && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
                 t_ownDraw = true;
-                if (splash_invert::draw_backdrop(context, g_sceneView, g_copyDepth, shape.Width, shape.Height)) {
+                if (splash_invert::draw_backdrop(context, g_sceneView, g_depthView, g_stencilView, shape.Width,
+                                                 shape.Height)) {
                     g_backdropFrame.store(frame + 1U, std::memory_order_release);
                 }
                 t_ownDraw = false;
@@ -705,7 +881,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_body(ID3D11DeviceContex
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
+    Untag untag = tag_surface(context, count == 4U);
     original<DrawIndexedFn>(3)(context, count, start, base);
+    untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);
@@ -714,7 +892,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_body(ID3D11DeviceContext* conte
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
+    Untag untag = tag_surface(context, false);
     original<DrawFn>(4)(context, count, start);
+    untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);
@@ -725,7 +905,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_instanced_body(ID3D11De
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
+    Untag untag = tag_surface(context, false);
     original<DrawIndexedInstancedFn>(5)(context, count, instances, start, base, first);
+    untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);
@@ -735,7 +917,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_instanced_body(ID3D11DeviceCont
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
+    Untag untag = tag_surface(context, false);
     original<DrawInstancedFn>(6)(context, count, instances, start, first);
+    untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);
@@ -857,20 +1041,8 @@ void update(IDXGISwapChain* swapChain) noexcept {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-ID3D11ShaderResourceView* scene_depth() noexcept {
-    // A copy made during the frame being presented (the counter moved on at the start of its present).
-    if (!attached() || g_copyFrame.load(std::memory_order_acquire) != g_frame.load(std::memory_order_acquire)) {
-        return nullptr;
-    }
-    return g_copyDepth;
-}
-
-ID3D11ShaderResourceView* scene_color() noexcept {
-    if (!attached() || g_sceneFrame.load(std::memory_order_acquire) != g_frame.load(std::memory_order_acquire)
-        || g_copyFrame.load(std::memory_order_acquire) != g_frame.load(std::memory_order_acquire)) {
-        return nullptr;
-    }
-    return g_sceneView;
+ID3D11ShaderResourceView* scene_stencil() noexcept {
+    return attached() ? g_stencilView : nullptr;
 }
 
 bool backdrop_drawn() noexcept {
@@ -880,16 +1052,16 @@ bool backdrop_drawn() noexcept {
 ID3D11ShaderResourceView* bare_creation_depth() noexcept {
     // While the class turns the game hides the whole interface for a few frames, so no shield marks them as
     // creation: a shield within the last second is enough, as only a frame without any interface gets here.
-    constexpr unsigned kCreationGrace = 60;
     const unsigned frame = g_frame.load(std::memory_order_acquire);
     const unsigned seen = g_creationFrame.load(std::memory_order_acquire);
     if (!attached() || seen == 0 || seen + kCreationGrace < frame
         || g_armedFrame.load(std::memory_order_acquire) != frame
         || g_sceneFrame.load(std::memory_order_acquire) == frame
-        || g_backdropFrame.load(std::memory_order_acquire) == frame) {
+        || g_backdropFrame.load(std::memory_order_acquire) == frame
+        || g_floorFrame.load(std::memory_order_acquire) != frame) {
         return nullptr;
     }
-    return g_copyDepth;
+    return g_depthView;
 }
 
 bool shutdown() noexcept {
