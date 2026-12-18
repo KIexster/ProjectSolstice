@@ -547,15 +547,21 @@ void restore_colour(ID3D11DeviceContext* context, ID3D11Buffer* source) noexcept
  * armour shone on the side away from the shaft. Its light rig (the key light and the other spotlights aimed at the
  * figure) is turned by kCreationTurnDegrees about the figure: the vertical axis through the point the key light aims
  * at, at the camera's height. Turned about the world's origin, as on character select, it missed the figure. The
- * angle and the gain were chosen in the game, with the three classes, against the shaft (2026-12-18).
+ * angle and the gains were chosen in the game, with the three classes, against the shaft (2026-12-18): the key light
+ * comes from the figure's left as seen, and the ambient light is shaded across the figure in graphics_splash_invert.
  */
-constexpr float kCreationTurnDegrees = -45.0F;
+constexpr float kCreationTurnDegrees = -115.0F;
 /**
  * The key light's colour is scaled by this: on the dark room the figure is lit by it alone, without the white room's
  * light and reflections. Floats kKeyColourFirst..kKeyColourLast of its lighting buffer hold its colour, scaled by its
  * intensity (two rows, 80 and a warm 80, 67, 55 on character creation).
  */
-constexpr float kCreationKeyGain = 3.0F;
+constexpr float kCreationKeyGain = 1.2F;
+/**
+ * The other spotlights of the rig fill the figure's right side, which is to stay dark: their colour is scaled by this.
+ * Light the figure gives off (the Warlock's orb) is not theirs and is left alone.
+ */
+constexpr float kCreationFillGain = 0.0F;
 constexpr std::size_t kKeyColourFirst = 56;
 constexpr std::size_t kKeyColourLast = 62;
 /** Directions of the rig's other spotlights this visit, as the game gives them, to know their depth buffers. */
@@ -637,6 +643,9 @@ bool turn_creation(float* data, UINT bytes) noexcept {
         } else if (g_rig.ready && math::is_spot(matrix)) {
             const std::array<float, 3> direction = light_direction(matrix);
             turned = math::turn_lighting_about(data, yaw, g_rig.eye.data(), g_rig.pivot);
+            for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
+                data[index] *= kCreationFillGain;
+            }
             if (turned) {
                 note_rig_light(direction);
             }

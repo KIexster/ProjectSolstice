@@ -431,8 +431,19 @@ float3 creationAmbient(float2 pos, float2 q, bool specular)
     float u = shaftAcross(p);
     float beam = exp2(-0.9*u*u) * (1-smoothstep(120,1080,p.y));
     float3 warm = beam * float3(1,0.92,0.78);
+    // The shaft falls from the left, so the figure's left side (as seen) keeps its light and its right side falls
+    // into shadow: how far across its silhouette a pixel lies, from the figure around it on its row.
+    float stepX = 24 * emblemBox.z;
+    float left = 0, right = 0;
+    [unroll] for (int i = 1; i <= 16; ++i)
+    {
+        left += 1 - backdropAt(pos - float2(i * stepX, 0));
+        right += 1 - backdropAt(pos + float2(i * stepX, 0));
+    }
+    float across = (left + 0.5) / (left + right + 1);
+    float side = lerp(2.2, 0.15, smoothstep(0.2, 0.8, across));
     // Reflections of the white room on metal and visors are the strongest tell: they keep less of it.
-    return specular ? 0.24 + 0.6 * warm : 0.5 + 0.7 * warm;
+    return side * (specular ? 0.24 + 0.6 * warm : 0.5 + 0.7 * warm);
 }
 
 // Character creation's dark backdrop, from the scene as it was before the interface drew
