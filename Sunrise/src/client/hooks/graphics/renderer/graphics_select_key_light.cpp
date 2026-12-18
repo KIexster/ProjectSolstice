@@ -558,6 +558,7 @@ void restore_colour(ID3D11DeviceContext* context, ID3D11Buffer* source) noexcept
 }
 
 [[nodiscard]] bool creation_recent() noexcept;
+[[nodiscard]] bool customize() noexcept;
 
 /**
  * Character creation's shaft falls from the top left, but the game lights the figure from the right, so its visor and
@@ -858,6 +859,15 @@ constexpr unsigned kCreationGrace = 60;
     return seen != 0 && seen + kCreationGrace >= g_frame.load(std::memory_order_acquire) + 1U;
 }
 
+/**
+ * @return True on Customize: creation's room (its right spotlight lit this frame or the one before) with no class
+ * shield for a second. Only its backdrop is darkened there; the figure's lights, which light the face, are the game's.
+ */
+[[nodiscard]] bool customize() noexcept {
+    const unsigned spot = g_spotFrame.load(std::memory_order_acquire);
+    return spot != 0 && spot + 2U >= g_frame.load(std::memory_order_acquire) + 1U && !creation_recent();
+}
+
 /** @return Our copy of a game depth-stencil state, as described, cached per state, or null. Game thread. */
 [[nodiscard]] ID3D11DepthStencilState* tagged_state(ID3D11DeviceContext* context, ID3D11DepthStencilState* game,
                                                     const D3D11_DEPTH_STENCIL_DESC& ours) noexcept {
@@ -948,7 +958,7 @@ struct Untag {
  */
 [[nodiscard]] Untag tag_surface(ID3D11DeviceContext* context, bool floor) noexcept {
     Untag untag{};
-    if (t_ownDraw || !creation_recent()) {
+    if (t_ownDraw || (!creation_recent() && !customize())) {
         return untag;
     }
     std::array<ID3D11RenderTargetView*, 3> targets{};
@@ -1252,7 +1262,7 @@ void arm_scene(ID3D11DeviceContext* context) noexcept {
     // On character creation the first frames of a class turning have no lighting pass of their own: the depth buffer
     // found by the last one is still the scene's.
     const bool lit = g_depthFrame.load(std::memory_order_acquire) == frame + 1U
-                     || (creation() && g_depthView != nullptr);
+                     || ((creation() || customize()) && g_depthView != nullptr);
     if (!lit || g_armedFrame.load(std::memory_order_acquire) == frame + 1U || interface_draw(context)) {
         return;
     }
@@ -1290,7 +1300,7 @@ void capture_scene(ID3D11DeviceContext* context) noexcept {
             context->CopyResource(g_scene, texture);
             copied = true;
             // The figure bit is only there once this frame's floor was drawn with it.
-            if (creation() && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
+            if ((creation() || customize()) && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
                 t_ownDraw = true;
                 if (splash_invert::draw_backdrop(context, g_sceneView, g_depthView, g_stencilView, shape.Width,
                                                  shape.Height, g_wallFrame == frame + 1U)) {
