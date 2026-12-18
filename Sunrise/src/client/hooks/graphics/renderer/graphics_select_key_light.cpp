@@ -546,9 +546,18 @@ void restore_colour(ID3D11DeviceContext* context, ID3D11Buffer* source) noexcept
  * Character creation's shaft falls from the top left, but the game lights the figure from the right, so its visor and
  * armour shone on the side away from the shaft. Its light rig (the key light and the other spotlights aimed at the
  * figure) is turned by kCreationTurnDegrees about the figure: the vertical axis through the point the key light aims
- * at, at the camera's height. Turned about the world's origin, as on character select, it missed the figure.
+ * at, at the camera's height. Turned about the world's origin, as on character select, it missed the figure. The
+ * angle and the gain were chosen in the game, with the three classes, against the shaft (2026-12-18).
  */
-constexpr float kCreationTurnDegrees = 60.0F;
+constexpr float kCreationTurnDegrees = -45.0F;
+/**
+ * The key light's colour is scaled by this: on the dark room the figure is lit by it alone, without the white room's
+ * light and reflections. Floats kKeyColourFirst..kKeyColourLast of its lighting buffer hold its colour, scaled by its
+ * intensity (two rows, 80 and a warm 80, 67, 55 on character creation).
+ */
+constexpr float kCreationKeyGain = 3.0F;
+constexpr std::size_t kKeyColourFirst = 56;
+constexpr std::size_t kKeyColourLast = 62;
 /** Directions of the rig's other spotlights this visit, as the game gives them, to know their depth buffers. */
 constexpr std::size_t kRigLights = 8;
 /** Two buffers of one light, a frame apart, may differ this much in direction (summed per axis): the rig moves. */
@@ -621,6 +630,9 @@ bool turn_creation(float* data, UINT bytes) noexcept {
                 g_rig.pivot = pivot;
                 g_rig.ready = true;
                 turned = math::turn_lighting_about(data, yaw, eye, pivot);
+                for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
+                    data[index] *= kCreationKeyGain;
+                }
             }
         } else if (g_rig.ready && math::is_spot(matrix)) {
             const std::array<float, 3> direction = light_direction(matrix);
@@ -633,8 +645,8 @@ bool turn_creation(float* data, UINT bytes) noexcept {
     ReleaseSRWLockExclusive(&g_depthLock);
     if (turned && !g_loggedCreation.exchange(true)) {
         core::log::writef(core::log::Channel::client, core::log::Level::info,
-                          "ev=select_key_light stage=creation degrees=%.1f pivot=%.2f,%.2f", kCreationTurnDegrees,
-                          g_rig.pivot.x, g_rig.pivot.y);
+                          "ev=select_key_light stage=creation degrees=%.1f gain=%.1f pivot=%.2f,%.2f",
+                          kCreationTurnDegrees, kCreationKeyGain, g_rig.pivot.x, g_rig.pivot.y);
     }
     return turned;
 }
