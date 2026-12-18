@@ -172,6 +172,11 @@ thread_local void* t_colourData{};
 std::atomic_uint g_armedFrame{};
 /** frame + 1 of the last frame that drew a class shield's tip (an 85x57 sprite): character creation. */
 std::atomic_uint g_creationFrame{};
+/** The last frame that drew a class shield (g_creationFrame is also set by the intro). */
+std::atomic_uint g_shieldFrame{};
+/** The last frame that lit creation's right spotlight, and the frame its scene started (see note_creation_spot()). */
+std::atomic_uint g_spotFrame{};
+std::atomic_uint g_introFrame{};
 /** frame + 1 of the last frame whose backdrop was drawn before its interface. */
 std::atomic_uint g_backdropFrame{};
 /** Set while our own backdrop pass draws, which the draw hooks leave alone. */
@@ -362,6 +367,7 @@ thread_local Pending t_pending{};
 
 std::atomic_bool g_loggedDepth{};
 std::atomic_bool g_loggedLighting{};
+std::atomic_bool g_loggedIntro{};
 
 template <typename Function> [[nodiscard]] Function original(std::size_t index) noexcept {
     return reinterpret_cast<Function>(g_handles[index].original);
@@ -457,6 +463,7 @@ void texture_size(ID3D11ShaderResourceView* view, UINT& width, UINT& height) noe
     texture_size(view, width, height);
     release_com(view);
     if (width == 85U && height == 57U) {
+        g_shieldFrame.store(frame + 1U, std::memory_order_release);
         g_creationFrame.store(frame + 1U, std::memory_order_release);
     }
     if (!creation()) {
@@ -474,7 +481,17 @@ void texture_size(ID3D11ShaderResourceView* view, UINT& width, UINT& height) noe
     UINT offset = 0;
     context->IAGetVertexBuffers(0, 1, &vertices, &stride, &offset);
     release_com(vertices);
-    if (seen == nullptr || !dark_colour(colour, stride, width, height)) {
+    // Creation's intro fades in under a light grey veil (a 1 by 1 sprite and a 128 by 1 gradient stretched over the
+    // screen), before any shield: on the dark room it fades from black instead.
+    const bool intro = g_shieldFrame.load(std::memory_order_acquire) < g_introFrame.load(std::memory_order_acquire);
+    const bool fade = intro && seen != nullptr && stride == 16U && height == 1U && (width == 1U || width == 128U)
+                      && (std::min)({colour[0], colour[1], colour[2]}) > 0.45F;
+    if (fade) {
+        colour[0] = 0.0F;
+        colour[1] = 0.0F;
+        colour[2] = 0.0F;
+    }
+    if (seen == nullptr || (!fade && !dark_colour(colour, stride, width, height))) {
         source->Release();
         return nullptr;
     }
@@ -661,10 +678,50 @@ bool turn_creation(float* data, UINT bytes) noexcept {
 }
 
 /**
+ * Character creation opens with the camera closing in on the figure, a second and a half before the class shields
+ * show, and the room was left white for those frames. Its rig's spotlight on the right (kCreationSpot) is lit from
+ * the scene's first frame, so a scene that starts with it is creation's: it is treated as creation until its shields
+ * show, for at most kCreationIntroFrames. Customize keeps the same lights, but it is never a scene's start: it opens
+ * from creation, with the spotlight lit throughout.
+ */
+constexpr std::array<float, 3> kCreationSpot{0.964F, -0.031F, -0.263F};
+constexpr float kCreationSpotTolerance = 0.03F;
+/** A gap this long without the spotlight starts a new scene. */
+constexpr unsigned kCreationSceneGap = 30;
+constexpr unsigned kCreationIntroFrames = 240;
+
+/** Notes creation's spotlight in a lighting upload, and marks the frame as creation while its intro runs. */
+void note_creation_spot(const float* data, UINT bytes) noexcept {
+    if (bytes == math::kDepthBytes) {
+        return;
+    }
+    const float* matrix = data + math::kLightingMatrix;
+    if (!math::is_light(matrix) || std::abs(matrix[3] - kCreationSpot[0]) > kCreationSpotTolerance
+        || std::abs(matrix[7] - kCreationSpot[1]) > kCreationSpotTolerance
+        || std::abs(matrix[11] - kCreationSpot[2]) > kCreationSpotTolerance) {
+        return;
+    }
+    const unsigned frame = g_frame.load(std::memory_order_acquire) + 1U;
+    const unsigned before = g_spotFrame.exchange(frame, std::memory_order_acq_rel);
+    if (before == 0U || before + kCreationSceneGap < frame) {
+        g_introFrame.store(frame, std::memory_order_release);
+    }
+    const unsigned intro = g_introFrame.load(std::memory_order_acquire);
+    const unsigned shield = g_shieldFrame.load(std::memory_order_acquire);
+    if (intro != 0U && frame < intro + kCreationIntroFrames && shield < intro) {
+        g_creationFrame.store(frame, std::memory_order_release);
+        if (!g_loggedIntro.exchange(true)) {
+            core::log::write(core::log::Channel::client, core::log::Level::info, "ev=select_key_light stage=intro");
+        }
+    }
+}
+
+/**
  * Turns the key light in one upload, in place.
  * @return True when the data changed.
  */
 bool turn(float* data, UINT bytes) noexcept {
+    note_creation_spot(data, bytes);
     if (creation_recent()) {
         return turn_creation(data, bytes);
     }

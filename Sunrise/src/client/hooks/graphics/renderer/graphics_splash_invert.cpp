@@ -596,17 +596,38 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
     float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
     float masked = backdrop;
     // The shaft lights the floor around the feet: on the dark room it read as a grey pool. The floor (the backdrop
-    // with a surface) takes the dark wall's tone a little above the floor's edge, averaged over a wide span around
-    // its column so it follows the room's falloff without the wall's panel lines; where the figure hides the wall,
-    // only the open samples count. Coloured light on the floor (the Warlock's energy) is kept.
-    [branch] if (wallDark && masked > 0.5 && depthAt(pos) > 0)
+    // with a surface) takes the dark wall's tone just above the floor's edge, averaged over a wide span around its
+    // column so it follows the room's falloff without the wall's panel lines; where the figure hides the wall, only
+    // the open samples count. The edge's height is found on the right of the room, which the figure never covers, so
+    // the wall and the floor meet without a step. A seam between the floor's pieces (a row or two where the far
+    // wall shows through) is floor too. Coloured light on the floor (the Warlock's energy) is kept.
+    float2 seam = float2(0, 3 * emblemBox.z);
+    bool floorHere = depthAt(pos) > 0 || (depthAt(pos + seam) > 0 && depthAt(pos - seam) > 0);
+    [branch] if (wallDark && masked > 0.5 && floorHere)
     {
+        float edge = 1080;
+        [loop] for (int c = 0; c < 3; ++c)
+        {
+            float column = 1560 + 120 * c;
+            float found = 1080;
+            [loop] for (int y = 1072; y >= 360; y -= 8)
+            {
+                float2 probe = (float2(column, y) - float2(960,540)) * emblemBox.z + emblemBox.xy;
+                if (depthAt(probe) <= 0 && depthAt(probe - float2(0, 16 * emblemBox.z)) <= 0)
+                {
+                    found = y;
+                    break;
+                }
+            }
+            edge = min(edge, found);
+        }
+        float wallY = clamp(edge - 6, 360, 1072);
         float3 sum = 0;
         float weight = 0;
         float x = q.x + 960;
         [loop] for (int k = -8; k <= 8; ++k)
         {
-            float2 at = (float2(clamp(x + 40 * k, 8, 1912), 680) - float2(960,540)) * emblemBox.z + emblemBox.xy;
+            float2 at = (float2(clamp(x + 40 * k, 8, 1912), wallY) - float2(960,540)) * emblemBox.z + emblemBox.xy;
             float open = (depthAt(at) <= 0 ? 1 : 0) * saturate(backdropAt(at) * 2 - 1);
             sum += sceneAt(at) * open;
             weight += open;
@@ -685,7 +706,8 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     etching += stroke((diamond - 276) * 0.707) * 4;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 274) * 0.707) * 6;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 366) * 0.707) * 4;
-    etching += stroke(abs(q.y) - 415) * 4;
+    // The registration lines cross character creation's whole screen, at the figure's feet: left out there.
+    etching += creation ? 0 : stroke(abs(q.y) - 415) * 4;
     etching += stroke(length(q - float2(0,54)) - 26) * 7;
     float2 meshUV = float2(q.x + q.y * 0.577, q.x - q.y * 0.577);
     float2 lines = abs(frac(meshUV / 27) - 0.5);
