@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "../../../../core/logging/log.h"
@@ -106,6 +107,7 @@ ID3D11BlendState* g_wallBlend{};
 const ID3D11BlendState* g_wallBlendFor{};
 std::atomic_bool g_loggedAmbient{};
 std::atomic_bool g_loggedWall{};
+std::atomic_bool g_loggedCreation{};
 
 /**
  * The game's frame just before its interface draws: the scene composite and the passes after it, copied at the first
@@ -538,11 +540,113 @@ void restore_colour(ID3D11DeviceContext* context, ID3D11Buffer* source) noexcept
     return (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 && desc.ByteWidth == kColourBytes;
 }
 
+[[nodiscard]] bool creation_recent() noexcept;
+
+/**
+ * Character creation's shaft falls from the top left, but the game lights the figure from the right, so its visor and
+ * armour shone on the side away from the shaft. Its light rig (the key light and the other spotlights aimed at the
+ * figure) is turned by kCreationTurnDegrees about the figure: the vertical axis through the point the key light aims
+ * at, at the camera's height. Turned about the world's origin, as on character select, it missed the figure.
+ */
+constexpr float kCreationTurnDegrees = 60.0F;
+/** Directions of the rig's other spotlights this visit, as the game gives them, to know their depth buffers. */
+constexpr std::size_t kRigLights = 8;
+/** Two buffers of one light, a frame apart, may differ this much in direction (summed per axis): the rig moves. */
+constexpr float kRigMatch = 0.05F;
+
+/** Under g_depthLock. */
+struct CreationRig {
+    math::Pivot pivot{};
+    std::array<float, 3> eye{};
+    bool ready{};
+    std::array<std::array<float, 3>, kRigLights> lights{};
+    std::size_t count{};
+    std::size_t next{};
+};
+CreationRig g_rig{};
+
+/** @return The direction of a light matrix: (m[3], m[7], m[11]). */
+[[nodiscard]] std::array<float, 3> light_direction(const float* matrix) noexcept {
+    return {matrix[3], matrix[7], matrix[11]};
+}
+
+/** @return The index of the rig light within kRigMatch of a direction, or kRigLights. Under g_depthLock. */
+[[nodiscard]] std::size_t rig_light(const std::array<float, 3>& direction) noexcept {
+    for (std::size_t index = 0; index < g_rig.count; ++index) {
+        const std::array<float, 3>& light = g_rig.lights[index];
+        if (std::abs(light[0] - direction[0]) + std::abs(light[1] - direction[1]) + std::abs(light[2] - direction[2])
+            < kRigMatch) {
+            return index;
+        }
+    }
+    return kRigLights;
+}
+
+/** Notes a rig light's direction from its lighting buffer. Under g_depthLock. */
+void note_rig_light(const std::array<float, 3>& direction) noexcept {
+    std::size_t index = rig_light(direction);
+    if (index == kRigLights) {
+        index = g_rig.count < kRigLights ? g_rig.count++ : (g_rig.next++ % kRigLights);
+    }
+    g_rig.lights[index] = direction;
+}
+
+/**
+ * Turns character creation's light rig in one upload, in place. The key light's lighting buffer gives the camera and
+ * the pivot; its depth buffer comes first in a frame, so the depth buffers use the latest pivot.
+ * @return True when the data changed.
+ */
+bool turn_creation(float* data, UINT bytes) noexcept {
+    static const math::Yaw yaw = math::yaw(kCreationTurnDegrees);
+    AcquireSRWLockExclusive(&g_depthLock);
+    bool turned = false;
+    if (bytes == math::kDepthBytes) {
+        if (math::is_key(data)) {
+            std::memcpy(g_depth, data, sizeof(g_depth));
+            g_haveDepth = true;
+            turned = g_rig.ready;
+        } else {
+            turned = g_rig.ready && math::is_spot(data) && rig_light(light_direction(data)) != kRigLights;
+        }
+        if (turned) {
+            math::turn_depth_about(data, yaw, g_rig.pivot);
+        }
+    } else {
+        const float* matrix = data + math::kLightingMatrix;
+        if (math::is_key(matrix)) {
+            float eye[3];
+            math::Pivot pivot{};
+            if (g_haveDepth && math::eye(g_depth, matrix, eye) && math::aim(g_depth, eye[2], pivot)) {
+                g_rig.eye = {eye[0], eye[1], eye[2]};
+                g_rig.pivot = pivot;
+                g_rig.ready = true;
+                turned = math::turn_lighting_about(data, yaw, eye, pivot);
+            }
+        } else if (g_rig.ready && math::is_spot(matrix)) {
+            const std::array<float, 3> direction = light_direction(matrix);
+            turned = math::turn_lighting_about(data, yaw, g_rig.eye.data(), g_rig.pivot);
+            if (turned) {
+                note_rig_light(direction);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_depthLock);
+    if (turned && !g_loggedCreation.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=creation degrees=%.1f pivot=%.2f,%.2f", kCreationTurnDegrees,
+                          g_rig.pivot.x, g_rig.pivot.y);
+    }
+    return turned;
+}
+
 /**
  * Turns the key light in one upload, in place.
  * @return True when the data changed.
  */
 bool turn(float* data, UINT bytes) noexcept {
+    if (creation_recent()) {
+        return turn_creation(data, bytes);
+    }
     const math::Yaw yaw{g_cosine.load(std::memory_order_relaxed), g_sine.load(std::memory_order_relaxed)};
     if (bytes == math::kDepthBytes) {
         float before[16];

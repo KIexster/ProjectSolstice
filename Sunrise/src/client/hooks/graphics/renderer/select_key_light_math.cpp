@@ -113,6 +113,53 @@ void turn_matrix(float* matrix, Yaw turn, float eyeX, float eyeY) noexcept {
     }
 }
 
+bool is_spot(const float* matrix) noexcept {
+    constexpr float kAxis = 0.99F;
+    return is_light(matrix) && std::abs(matrix[3]) < kAxis && std::abs(matrix[7]) < kAxis
+           && std::abs(matrix[11]) < kAxis;
+}
+
+bool aim(const float* matrix, float height, Pivot& output) noexcept {
+    constexpr float kLevel = 0.05F;
+    float light[3];
+    if (!is_light(matrix) || std::abs(matrix[11]) < kLevel || !centre(matrix, light)) {
+        return false;
+    }
+    const float along = (height - light[2]) / matrix[11];
+    output = {light[0] + matrix[3] * along, light[1] + matrix[7] * along};
+    return std::isfinite(output.x) && std::isfinite(output.y);
+}
+
+void turn_depth_about(float* data, Yaw turn, Pivot pivot) noexcept {
+    turn_matrix(data, turn, -pivot.x, -pivot.y);
+}
+
+bool turn_lighting_about(float* data, Yaw turn, const float* eye, Pivot pivot) noexcept {
+    float* matrix = data + kLightingMatrix;
+    float* direction = data + kLightingDirection;
+    float light[3];
+    if (!is_spot(matrix) || !near(direction[0], matrix[3], 1e-4F) || !near(direction[1], matrix[7], 1e-4F)
+        || !near(direction[2], matrix[11], 1e-4F) || !centre(matrix, light)) {
+        return false;
+    }
+    // The matrix is camera-relative: turning it about the pivot is turning it about the origin with the eye moved
+    // by the pivot.
+    turn_matrix(matrix, turn, eye[0] - pivot.x, eye[1] - pivot.y);
+    rotate(direction[0], direction[1], turn);
+    float turnedX = light[0] + eye[0] - pivot.x;
+    float turnedY = light[1] + eye[1] - pivot.y;
+    rotate(turnedX, turnedY, turn);
+    for (const std::size_t first : kLightingPositions) {
+        float* position = data + first;
+        if (near(position[0], light[0], 1e-3F) && near(position[1], light[1], 1e-3F)
+            && near(position[2], light[2], 1e-3F)) {
+            position[0] = turnedX + pivot.x - eye[0];
+            position[1] = turnedY + pivot.y - eye[1];
+        }
+    }
+    return true;
+}
+
 bool turn_depth(float* data, Yaw turn) noexcept {
     if (!is_key(data)) {
         return false;

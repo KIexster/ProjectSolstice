@@ -84,4 +84,37 @@ void turn_matrix(float* matrix, Yaw turn, float eyeX, float eyeY) noexcept;
  */
 [[nodiscard]] bool turn_lighting(float* data, const float* depth, Yaw turn) noexcept;
 
+/*
+ * Character creation lights the figure with a rig of spotlights (the key light among them) aimed at it, away from the
+ * world's origin, so turning them about the origin points them away from it. There the rig is turned about the
+ * vertical axis through the point the key light aims at, at the camera's height.
+ */
+
+/** A vertical axis to turn lights about: its world-space x and y. */
+struct Pivot {
+    float x{};
+    float y{};
+};
+
+/** @return True for a spotlight: a light that points along no axis (a point light's shadow faces each do). */
+[[nodiscard]] bool is_spot(const float* matrix) noexcept;
+
+/**
+ * Finds the point of a light's axis at a height.
+ * @param matrix A world-space light matrix (a depth buffer's).
+ * @return False when the light is about level or the matrix singular.
+ */
+[[nodiscard]] bool aim(const float* matrix, float height, Pivot& output) noexcept;
+
+/** Turns a world-space light matrix (a depth buffer's floats 0..15) about the vertical axis through pivot. */
+void turn_depth_about(float* data, Yaw turn, Pivot pivot) noexcept;
+
+/**
+ * Turns a spotlight in a lighting buffer about the vertical axis through pivot: its matrix, its direction and the
+ * position rows that hold its position.
+ * @param eye The camera's world-space position.
+ * @return False when the buffer holds no spotlight (is_spot(), with the direction of its matrix).
+ */
+[[nodiscard]] bool turn_lighting_about(float* data, Yaw turn, const float* eye, Pivot pivot) noexcept;
+
 } // namespace sunrise::client::hooks::graphics::renderer::select_key_light::math
