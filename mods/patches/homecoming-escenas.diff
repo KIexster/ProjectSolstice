@@ -1,0 +1,243 @@
+--- orig.lua	2026-12-16 04:21:38.159148218 +0000
++++ patched.lua	2026-12-16 04:35:22.692904164 +0000
+@@ -1,4 +1,7 @@
+ -- Homecoming. Native mission logic; live play remains unverified.
++-- Solstice: the Underwatch scene choreography (Cayde's Golden Gun, Shaxx's door, the wall breach,
++-- the Centurion entry, the civilian runs, the hero moment and the post-gun frames) follows the
++-- beat order of Dawn's native Homecoming (isinternets/Dawn, state/activity/vanilla/homecoming).
+ -- Absent: scene entry choreography, Zavala Wards/revival, weapon rewards and carrier flights.
+ local missions = require("missions")
+ local mission = require(missions.MISSION_TOWERFALL)
+@@ -7,6 +10,56 @@
+ local unit, line, move = campaign.unit, campaign.line, campaign.move
+ local Slot, Squad, Directive, Scene = mission.Slot, mission.Squad, mission.Directive, mission.Scene
+ local cue = mission.DialogueCue.M_DIALOG_SENSOR_80B50913
++local Input = mission.SceneInput
++
++-- A scene input is sent a moment after the activation, once its graph is waiting for it.
++local SCENE_TIMER = "towerfall.scene."
++local SCENE_INPUT_DELAY_MS = 1500
++local timed = {}
++local function after(context, id, delay, action)
++    local name = SCENE_TIMER .. id
++    timed[name] = action
++    context:start_timer(name, delay)
++end
++-- spawn: the scene creates its own cast, so its performance owns those actors (Cayde's targets
++-- die, Shaxx walks his own route). A squad placed beforehand is not the actor the scene drives.
++local function play_scene(context, scene, inputs, spawn)
++    context:scene(scene):activate{spawn = spawn == true}
++    for index, input in ipairs(inputs or {}) do
++        after(context, input.id, input.delay or (SCENE_INPUT_DELAY_MS * index), function(ctx)
++            ctx:scene(scene):send_event{key = input.key}
++        end)
++    end
++end
++local function once(context, state, key)
++    if state:variable("towerfall.once." .. key) == context.attempt_generation then return false end
++    context:set_variable("towerfall.once." .. key, context.attempt_generation)
++    return true
++end
++
++-- Cayde's Golden Gun on the three Legionaries; Shaxx's scene sets up quietly with it and waits
++-- for the player before he opens the armory door.
++local function cayde_scene(context, state)
++    if not once(context, state, "cayde") then return end
++    for _, cell in ipairs({Slot.SQ_LEGIONARYA_CELL_1, Slot.SQ_LEGIONARYB_CELL_1,
++        Slot.SQ_LEGIONARYC_CELL_1}) do
++        context:slot(cell):bind_combatant_to_squad()
++    end
++    play_scene(context, Scene.SCENE_CAYDE_GOLDEN_GUN,
++        {{id = "cayde", key = Input.SCENE_CAYDE_GOLDEN_GUN.T_START}}, true)
++    context:slot(Slot.O_SHAXX_BLOCKER):set_object_active{active = false}
++    if once(context, state, "shaxx_setup") then
++        context:scene(Scene.SCENE_SHAXX):activate{spawn = true}
++    end
++end
++
++local function shaxx_door(context, state)
++    if once(context, state, "shaxx_setup") then
++        play_scene(context, Scene.SCENE_SHAXX, {{id = "shaxx", key = Input.SCENE_SHAXX.T_START}}, true)
++    else
++        context:scene(Scene.SCENE_SHAXX):send_event{key = Input.SCENE_SHAXX.T_START}
++    end
++end
+ 
+ local pickup_state = mission.states.STATE_80B500BC_0008_0001_80B500B9
+ local ship_state = mission.states.STATE_80B500BC_0008_0000_80B500B8
+@@ -17,18 +70,26 @@
+     on_start = function(context)
+         for _, scene in ipairs({Scene.SC_CIVILIAN_CATATONIC, Scene.SC_CIVILIAN_GROUND_1,
+             Scene.SC_CIVILIAN_GROUND_2, Scene.SC_CIVILIAN_ON_KNEES_CRYING,
+-            Scene.SC_CIVILIAN_KNEEL}) do
++            Scene.SC_CIVILIAN_KNEEL, Scene.SCENE_FRAMES_VS_MOSQUITO,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_BENT_DOOR_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_BENT_INJURED_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_ARMS_WRAPPED_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_CROUCH_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_WORRIED_1_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_INJURED_WALL_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_CLASPED_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_CLASPED_FEMALE_SC_CIVILIAN_REACT,
++            Scene.PF_SC_T0_UNDERWATCH_CIVILIAN_REACT_TIRED_SC_CIVILIAN_REACT}) do
+             context:scene(scene):activate{}
+         end
++        -- The armory doors and Shaxx's blocker are authored hidden; Cayde's scene clears the blocker.
++        for _, object in ipairs({Slot.O_SHAXX_DOOR_EXIT, Slot.O_SHAXX_DOOR_ENTER, Slot.O_SHAXX_BLOCKER}) do
++            context:slot(object):set_object_active{active = true}
++        end
+     end,
+     squads = {
+-        unit(Squad.SQ_SHAXX, Slot.SQ_SHAXX),
+         unit(Squad.SQ_FRAME, Slot.SQ_FRAME),
+-        unit(Squad.SQ_CAYDE, Slot.SQ_CAYDE),
+         unit(Squad.SQ_IKORA_80B50CA7, Slot.SQ_IKORA_80B50CA7),
+-        unit(Squad.SQ_LEGIONARYA, Slot.SQ_LEGIONARYA),
+-        unit(Squad.SQ_LEGIONARYB, Slot.SQ_LEGIONARYB),
+-        unit(Squad.SQ_LEGIONARYC, Slot.SQ_LEGIONARYC),
+         unit(Squad.SQ_RED_GUARD, Slot.SQ_RED_GUARD),
+         unit(Squad.SQ_RED_GUARD_ADS, Slot.SQ_RED_GUARD_ADS),
+         unit(Squad.SQ_FRAME_FAKE_FIGHT, Slot.SQ_FRAME_FAKE_FIGHT),
+@@ -38,7 +99,6 @@
+         unit(Squad.SQ_CIVILIAN_STAND, Slot.SQ_CIVILIAN_STAND),
+         unit(Squad.SQ_CIVILIAN_WALL_SIT_A, Slot.SQ_CIVILIAN_WALL_SIT_A),
+         unit(Squad.SQ_CIVILIAN_WALL_SIT_B, Slot.SQ_CIVILIAN_WALL_SIT_B),
+-        unit(Squad.SQ_CIVILIAN_WALL_SIT_C, Slot.SQ_CIVILIAN_WALL_SIT_C),
+         unit(Squad.SQ_CIVILIAN_GROUND_1, Slot.SQ_CIVILIAN_GROUND_1),
+         unit(Squad.SQ_CIVILIAN_GROUND_2, Slot.SQ_CIVILIAN_GROUND_2),
+         unit(Squad.SQ_CIVILIAN_ON_KNEES_CRYING, Slot.SQ_CIVILIAN_ON_KNEES_CRYING),
+@@ -68,14 +128,43 @@
+         unit(Squad.SQ_CENTURION_INTRO_RUSH, Slot.SQ_CENTURION_INTRO_RUSH),
+         unit(Squad.SQ_CENTURION_INTRO_BACKUP, Slot.SQ_CENTURION_INTRO_BACKUP),
+     },
++    on_start = function(context)
++        context:slot(Slot.SQ_CENTURION_INTRO_CELL_1):bind_combatant_to_squad()
++        play_scene(context, Scene.SC_CENTURION_INTRO,
++            {{id = "centurion", key = Input.SC_CENTURION_INTRO.T_START}})
++    end,
+ }
+ 
+ local wall = {
+     id = "wall",
+     trigger = Slot.PT_WALL_EXPLODE,
+-    on_start = function(context) move(context, {Slot.D_UNDERWATCH_COLLAPSING_WALL}, "open") end,
++    on_start = function(context)
++        play_scene(context, Scene.SCENE_CABAL_FIRST_CONTACT,
++            {{id = "breach", key = Input.SCENE_CABAL_FIRST_CONTACT.T_EXPLODE_WALL}})
++        move(context, {Slot.D_UNDERWATCH_COLLAPSING_WALL}, "open")
++    end,
++}
++
++local civilian_run = {
++    id = "civilian_run",
++    trigger = Slot.PT_CIV_RUN_B,
++    on_start = function(context)
++        for _, scene in ipairs({Scene.SC_CIVILIAN_RUN_EXPLOSION, Scene.SC_CIVILIAN_RUN_FRONT_B_A,
++            Scene.SC_CIVILIAN_RUN_FRONT_B_B, Scene.SC_CIVILIAN_RUN_FRONT_B_C}) do
++            context:scene(scene):activate{}
++        end
++    end,
+ }
+ 
++local hero_moment = {
++    id = "hero_moment",
++    trigger = Slot.PT_HERO_MOMENT,
++    on_start = function(context) context:scene(Scene.SC_HERO_MOMENT_UNDERWATCH):activate{} end,
++}
++
++local cayde = {id = "cayde", trigger = Slot.PT_SHAXX_ENTERS, on_start = cayde_scene}
++local cayde_backup = {id = "cayde_backup", trigger = Slot.PT_SHAXX_ENTERS_BACKUP, on_start = cayde_scene}
++
+ local post_gun = {
+     id = "post_gun",
+     trigger = Slot.PT_POSTGUN,
+@@ -86,6 +175,12 @@
+         unit(Squad.SQ_RED_GUARD_POST_GUN, Slot.SQ_RED_GUARD_POST_GUN),
+         unit(Squad.SQ_RED_GUARD_POST_GUN_JUMP, Slot.SQ_RED_GUARD_POST_GUN_JUMP),
+     },
++    on_start = function(context)
++        play_scene(context, Scene.SC_FRAME_COVER_SHOOT_DIE, {
++            {id = "post_gun_shoot", key = Input.SC_FRAME_COVER_SHOOT_DIE.T_SHOOT},
++            {id = "post_gun_die", key = Input.SC_FRAME_COVER_SHOOT_DIE.T_DIE, delay = 6000},
++        })
++    end,
+ }
+ 
+ local hangar = {
+@@ -118,7 +213,6 @@
+ local hangar_first = {
+     id = "hangar_first", after = "hangar", objective = Slot.OBJ_HANGAR,
+     squads = {
+-        unit(Squad.SQ_MILITARY_HALLWAY_DESTRUCTION, Slot.SQ_MILITARY_HALLWAY_DESTRUCTION),
+         unit(Squad.SQ_HANGAR_OVERLOOK_A_A, Slot.SQ_HANGAR_OVERLOOK_A_A),
+         unit(Squad.SQ_HANGAR_OVERLOOK_A_A_CENT, Slot.SQ_HANGAR_OVERLOOK_A_A_CENT),
+         unit(Squad.SQ_HANGAR_OVERLOOK_A_C, Slot.SQ_HANGAR_OVERLOOK_A_C),
+@@ -126,6 +220,22 @@
+     },
+ }
+ 
++-- The hallway Cabal arrive in their drop pod when the player reaches the hangar spawn area; placed
++-- earlier they have no pod to ride and the first Amanda gate waits on them forever.
++local hallway_pod = {
++    id = "hallway_pod",
++    trigger = Slot.PT_HANGAR_SPAWN,
++    on_start = function(context)
++        context:slot(Slot.O_CABAL_DROP_POD_MILITARY_HALLWAY):set_object_active{active = true}
++        context:scene(Scene.SC_MILITARY_HALLWAY_DESTRUCTION):activate{}
++        after(context, "hallway_pod", 2000, function(ctx)
++            ctx:slot(Slot.SQ_MILITARY_HALLWAY_DESTRUCTION):assign_combat_objective{
++                objective = ctx:slot(Slot.OBJ_HANGAR)}
++            ctx:squad(Squad.SQ_MILITARY_HALLWAY_DESTRUCTION):place{}
++        end)
++    end,
++}
++
+ local hangar_second = {
+     id = "hangar_second", after = "hangar", objective = Slot.OBJ_HANGAR,
+     squads = {
+@@ -324,6 +434,7 @@
+             Slot.PT_START, Slot.PT_WEAPON, Slot.PT_PLAYER_NEAR_SHAXX, Slot.PT_WEAPON_COMPLETE,
+             Slot.PT_GOTO_MILITARY, Slot.PT_DROP_POD, Slot.PT_CENTURION_INTRO,
+             Slot.PT_WALL_EXPLODE, Slot.PT_POSTGUN,
++            Slot.PT_CIV_RUN_B, Slot.PT_HERO_MOMENT, Slot.PT_SHAXX_ENTERS, Slot.PT_SHAXX_ENTERS_BACKUP,
+         }},
+         {id = "military", state = mission.states.STATE_80B500BC_0004_0000_80B500B3, arm = {
+             Slot.PT_GOTO_PLAZA_80B50B91, Slot.PT_DIALOGUE_HANGAR_WINDOW, Slot.PT_HANGAR_SPAWN,
+@@ -351,7 +462,10 @@
+             ends = {trigger = Slot.PT_PLAYER_NEAR_SHAXX}},
+         {id = "gear", directive = Directive.GEAR_UP_FOR_THE_FIGHT,
+             navpoint = Slot.SLOT_0009_80B5168C,
+-            on_start = function(context) move(context, {Slot.D_GUN_DOOR}, "open") end,
++            on_start = function(context, state)
++                shaxx_door(context, state)
++                after(context, "gun_door", 12000, function(ctx) move(ctx, {Slot.D_GUN_DOOR}, "open") end)
++            end,
+             ends = {trigger = Slot.PT_WEAPON_COMPLETE}},
+         {id = "find", directive = Directive.FIND_ZAVALA_432D2C96,
+             navpoint = Slot.AP_GOTO_MILITARY_80B5168C,
+@@ -481,13 +595,24 @@
+             on_start = function(context)
+                 context:scene(Scene.SC_EXPLOSION_D_80B508F4):activate{}
+             end},
+-        underwatch_cast, first_contact, centurion, wall, post_gun, hangar, plaza_hold, zavala,
++        underwatch_cast, first_contact, centurion, wall, civilian_run, hero_moment, cayde,
++        cayde_backup, post_gun, hallway_pod, hangar, plaza_hold, zavala,
+         hangar_first, hangar_second, plaza_wave1, plaza_wave2, plaza_wave3,
+         ikora_cast, bazaar, ship_entry, deck, deck_boss, shield_room, turbine_guard, ghaul,
+         escape_guard,
+     },
+ }
+ 
++local timer_elapsed = program.on_event_timer_elapsed
++program.on_event_timer_elapsed = function(context, state, event)
++    local action = timed[event.timer_name]
++    if action ~= nil then
++        if event.attempt_generation == context.attempt_generation then action(context, state) end
++        return
++    end
++    if timer_elapsed ~= nil then timer_elapsed(context, state, event) end
++end
++
+ local region_changed = program.on_event_region_changed
+ program.on_event_region_changed = function(context, state, event)
+     if event.attempt_generation ~= context.attempt_generation then return end
