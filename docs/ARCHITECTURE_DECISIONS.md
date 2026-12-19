@@ -112,6 +112,9 @@ usuario ya juega, y migrar a **C** en la rama `integration/sunrise` en cuanto se
   GitHub. Con ese permiso, el paquete completo incluye los `.lua` de la revisión `f360baf` sin modificar,
   fuera del repositorio (se descargan al empaquetar), con créditos en `THIRD_PARTY_NOTICES.md`. Queda
   pendiente que el repositorio publique el LICENSE para que conste.
+- Mods derivados (19-12-2026): `mods/solstice.homecoming-escenas` guarda en el repositorio un
+  `mission_towerfall.lua` modificado de `f360baf`, con su parche (`mods/patches/`) y su origen, bajo
+  GPL-3.0. Los `.lua` sin modificar siguen fuera del repositorio.
 
 ## ADR-009 — Ubicación
 
