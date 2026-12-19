@@ -574,12 +574,12 @@ constexpr float kCreationTurnDegrees = -115.0F;
  * light and reflections. Floats kKeyColourFirst..kKeyColourLast of its lighting buffer hold its colour, scaled by its
  * intensity (two rows, 80 and a warm 80, 67, 55 on character creation).
  */
-constexpr float kCreationKeyGain = 1.2F;
+constexpr float kCreationKeyGain = 1.16F;
 /**
  * The other spotlights of the rig fill the figure's right side, which is to stay dark: their colour is scaled by this.
  * Light the figure gives off (the Warlock's orb) is not theirs and is left alone.
  */
-constexpr float kCreationFillGain = 0.0F;
+constexpr float kCreationFillGain = 0.08F;
 constexpr std::size_t kKeyColourFirst = 56;
 constexpr std::size_t kKeyColourLast = 62;
 /** Directions of the rig's other spotlights this visit, as the game gives them, to know their depth buffers. */

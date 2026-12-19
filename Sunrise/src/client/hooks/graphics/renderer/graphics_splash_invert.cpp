@@ -419,6 +419,26 @@ float backdropAt(float2 pos)
 
 float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask);
 
+// Relative reversed-depth slope toward the shaft. Prefer the smaller
+// one-sided difference to avoid treating the far wall as a helmet normal.
+float shaftFacing(float2 pos)
+{
+    float z = max(depthAt(pos), 1e-7);
+    float2 ray = normalize(float2(-0.36, -1)) * emblemBox.z;
+    float a = (depthAt(pos + ray * 3) - z) / z;
+    float b = (z - depthAt(pos - ray * 3)) / z;
+    float slope = abs(a) < abs(b) ? a : b;
+    float facing = 1.22 - 1.06 * smoothstep(-0.005, 0.003, slope);
+    // A closer lip above a recessed surface screens the extra warm light.
+    float shadow = 0;
+    [unroll] for (int i = 1; i <= 4; ++i)
+    {
+        float t = 3.0 * i * i;
+        float rise = depthAt(pos + ray * t) / z - 1;
+        shadow = max(shadow, smoothstep(0.005 + t * 0.0009, 0.028 + t * 0.0016, rise));
+    }
+    return facing * (1 - 0.8 * shadow);
+}
 // Character creation's room is lit as a white room: its ambient light and reflections come from it, so the figure
 // looked evenly lit and pasted on the dark backdrop. On the figure the game's ambient light is scaled down to the
 // dark room's, and up again where the shaft falls on it, warm like the shaft; its own lights (the key light turned
@@ -430,20 +450,18 @@ float3 creationAmbient(float2 pos, float2 q, bool specular)
     float2 p = q + float2(960,540);
     float u = shaftAcross(p);
     float beam = exp2(-0.9*u*u) * (1-smoothstep(120,1080,p.y));
-    float3 warm = beam * float3(1,0.92,0.78);
-    // The shaft falls from the left, so the figure's left side (as seen) keeps its light and its right side falls
-    // into shadow: how far across its silhouette a pixel lies, from the figure around it on its row.
-    float stepX = 24 * emblemBox.z;
-    float left = 0, right = 0;
-    [unroll] for (int i = 1; i <= 16; ++i)
-    {
-        left += 1 - backdropAt(pos - float2(i * stepX, 0));
-        right += 1 - backdropAt(pos + float2(i * stepX, 0));
-    }
-    float across = (left + 0.5) / (left + right + 1);
-    float side = lerp(2.2, 0.15, smoothstep(0.2, 0.8, across));
+    float facing = shaftFacing(pos);
+    float3 warm = facing * beam * float3(1,0.92,0.78);
+    // A continuous penumbra in scene coordinates. Counting silhouette samples on
+    // each row made the shading jump whenever a gun or limb entered that row.
+    float side = lerp(1.95, 0.32, smoothstep(255, 590, p.x - 0.055 * (p.y - 360)));
     // Reflections of the white room on metal and visors are the strongest tell: they keep less of it.
-    return side * (specular ? 0.24 + 0.6 * warm : 0.5 + 0.7 * warm);
+    if (specular)
+        return side * (0.24 + 0.6 * warm);
+    // Use the animated shaft for diffuse light without projecting airborne dust.
+    float unusedDust;
+    float incident = shaft(p, unusedDust);
+    return side * (0.5 + 0.7 * warm + 0.84 * facing * incident * float3(1, 0.94, 0.84));
 }
 
 // Character creation's dark backdrop, from the scene as it was before the interface drew
@@ -593,49 +611,34 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
             }
         }
     }
+    // Dark metal has little room light to multiply. Reflect the broad shaft
+    // after edge cleanup, using the same depth slope and lip shadow as ambient.
+    float2 crownPos = q + float2(960,540);
+    float upper = 1 - smoothstep(104, 211, crownPos.y);
+    [branch] if (wallDark && cover > 0 && upper > 0)
+    {
+        float dustUnused;
+        float direct = shaft(crownPos, dustUnused);
+        float across = shaftAcross(crownPos);
+        float incident = upper * (0.74 * exp2(-0.52 * across * across) + 0.6 * direct);
+        float facing = saturate(shaftFacing(pos));
+        float3 headroom = saturate(1 - s);
+        s += headroom * headroom * float3(1,0.94,0.83)
+           * incident * (0.045 + 0.15 * facing + 0.34 * facing * facing);
+    }
     float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
     float masked = backdrop;
-    // The shaft lights the floor around the feet: on the dark room it read as a grey pool. The floor (the backdrop
-    // with a surface) takes the dark wall's tone just above the floor's edge, averaged over a wide span around its
-    // column so it follows the room's falloff without the wall's panel lines; where the figure hides the wall, only
-    // the open samples count. The edge's height is found on the right of the room, which the figure never covers, so
-    // the wall and the floor meet without a step. A seam between the floor's pieces (a row or two where the far
-    // wall shows through) is floor too. Coloured light on the floor (the Warlock's energy) is kept.
-    float2 seam = float2(0, 3 * emblemBox.z);
-    bool floorHere = depthAt(pos) > 0 || (depthAt(pos + seam) > 0 && depthAt(pos - seam) > 0);
-    [branch] if (wallDark && masked > 0.5 && floorHere)
+    // Use one continuous neutral layer across the wall/floor join. Preserve
+    // coloured spill and the original antialiased coverage at the silhouette.
+    // Leave the upper wall and depthless energy effects intact above the join.
+    float floorBlend = smoothstep(440, 640, q.y + 540);
+    [branch] if (wallDark && cover < 1 && floorBlend > 0)
     {
-        float edge = 1080;
-        [loop] for (int c = 0; c < 3; ++c)
-        {
-            float column = 1560 + 120 * c;
-            float found = 1080;
-            [loop] for (int y = 1072; y >= 360; y -= 8)
-            {
-                float2 probe = (float2(column, y) - float2(960,540)) * emblemBox.z + emblemBox.xy;
-                if (depthAt(probe) <= 0 && depthAt(probe - float2(0, 16 * emblemBox.z)) <= 0)
-                {
-                    found = y;
-                    break;
-                }
-            }
-            edge = min(edge, found);
-        }
-        float wallY = clamp(edge - 6, 360, 1072);
-        float3 sum = 0;
-        float weight = 0;
-        float x = q.x + 960;
-        [loop] for (int k = -8; k <= 8; ++k)
-        {
-            float2 at = (float2(clamp(x + 40 * k, 8, 1912), wallY) - float2(960,540)) * emblemBox.z + emblemBox.xy;
-            float open = (depthAt(at) <= 0 ? 1 : 0) * saturate(backdropAt(at) * 2 - 1);
-            sum += sceneAt(at) * open;
-            weight += open;
-        }
-        float3 tone = weight > 0 ? sum / weight : 0.035;
-        float low = min(raw.r, min(raw.g, raw.b));
-        float chroma = max(raw.r, max(raw.g, raw.b)) - low;
-        base = tone + (raw - low) * smoothstep(0.05, 0.12, chroma);
+        float tone = 0.036 + 0.012 * exp2(-dot(q, q) / 460000.0);
+        float low = min(wall.r, min(wall.g, wall.b));
+        float chroma = max(wall.r, max(wall.g, wall.b)) - low;
+        float3 room = tone + (wall - low) * smoothstep(0.05, 0.12, chroma);
+        base = lerp(base, lerp(room, s, cover), floorBlend);
     }
     backdrop = 1 - cover;
     base = selectionBackdrop(q, base, true, backdrop);
@@ -692,6 +695,24 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
+    // Keep the airborne light behind the antialiased figure. Nearby
+    // silhouettes upstream also attenuate the beam over the background.
+    if (creation)
+    {
+        float visibility = saturate(groundMask);
+        [branch] if (beam > 0 && visibility > 0)
+        {
+            float2 pos = q * emblemBox.z + emblemBox.xy;
+            float blocked = 0;
+            [unroll] for (int j = 1; j <= 8; ++j)
+            {
+                float2 at = pos - float2(0.36, 1) * (j * 12 * emblemBox.z);
+                blocked += (1 - backdropAt(at)) * (9 - j);
+            }
+            visibility *= 1 - 0.75 * blocked / 36;
+        }
+        veil *= visibility;
+    }
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
