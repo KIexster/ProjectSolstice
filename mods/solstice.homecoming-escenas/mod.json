@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 3,
+  "id": "solstice.homecoming-escenas",
+  "version": "0.2.0",
+  "name": "Homecoming: escenas de Underwatch",
+  "description": "Restores the Underwatch scene choreography of Homecoming (Cayde's Golden Gun, Shaxx's armory door, wall breach, Centurion entry, civilian runs, hero moment, post-gun frames), following Dawn's native Homecoming beat order. Based on SunriseMissions f360baf.",
+  "authors": [
+    "Project Solstice"
+  ],
+  "src": "https://github.com/stanuwu/SunriseMissions/tree/f360baf"
+}

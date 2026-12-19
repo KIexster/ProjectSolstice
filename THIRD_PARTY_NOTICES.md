@@ -28,6 +28,9 @@ author, stan (stanuwu), confirmed to the Project Solstice maintainer that it is 
 Gage Fulwood. The full installer adds the unmodified `.lua` files to `bin\x64\Solstice\scripts` when
 they are missing.
 
+`mods/solstice.homecoming-escenas` holds a modified copy of `mission_towerfall/mission_towerfall.lua` from
+that revision. The changes are in `mods/patches/homecoming-escenas.diff` and are licensed under GPL-3.0.
+
 ## SQLite
 
 Sunrise compiles SQLite 3.53.4 into the production DLL. SQLite is dedicated to the public domain.
