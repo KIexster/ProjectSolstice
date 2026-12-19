@@ -344,6 +344,68 @@ void test_key_light_turn() {
     CHECK(!light::turn_lighting(otherLighting.data(), key.data(), yaw));
 }
 
+void test_creation_rig_turn() {
+    // Character creation's rig is aimed at the figure, away from the origin: it turns about the point it aims at.
+    const float centre[3] = {-0.62F, 0.65F, 2.72F};
+    const float eye[3] = {0.25F, 0.43F, 1.61F};
+    const float direction[3] = {-0.403F, -0.484F, -0.777F};
+    const std::array<float, 16> key = make_light(centre, direction);
+    CHECK(light::is_spot(key.data()));
+    light::Pivot pivot{};
+    CHECK(light::aim(key.data(), eye[2], pivot));
+    const float along = (eye[2] - centre[2]) / key[11];
+    CHECK(close(pivot.x, centre[0] + key[3] * along) && close(pivot.y, centre[1] + key[7] * along));
+
+    std::array<float, 56> depth{};
+    std::copy(key.begin(), key.end(), depth.begin());
+    std::array<float, 320> lighting{};
+    const std::array<float, 4> atEye = apply(key.data(), eye);
+    for (std::size_t i = 0; i < 16; ++i) {
+        lighting[light::kLightingMatrix + i] = i >= 12 ? atEye[i - 12] : key[i];
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        lighting[light::kLightingDirection + k] = key[k * 4 + 3];
+        lighting[light::kLightingPositions[0] + k] = centre[k] - eye[k];
+    }
+    lighting[light::kLightingPositions[1]] = 9.0F;  // not the light's position: left alone
+
+    const light::Yaw yaw = light::yaw(60.0F);
+    light::turn_depth_about(depth.data(), yaw, pivot);
+    CHECK(light::turn_lighting_about(lighting.data(), yaw, eye, pivot));
+
+    // A point turned about the pivot projects where the original point did, in both passes.
+    const float point[3] = {0.3F, -0.4F, 1.1F};
+    const float dx = point[0] - pivot.x;
+    const float dy = point[1] - pivot.y;
+    const float turned[3] = {pivot.x + yaw.cosine * dx - yaw.sine * dy, pivot.y + yaw.sine * dx + yaw.cosine * dy,
+                             point[2]};
+    const float relative[3] = {turned[0] - eye[0], turned[1] - eye[1], turned[2] - eye[2]};
+    const std::array<float, 4> before = apply(key.data(), point);
+    const std::array<float, 4> afterDepth = apply(depth.data(), turned);
+    const std::array<float, 4> afterLighting = apply(lighting.data() + light::kLightingMatrix, relative);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(close(afterDepth[i], before[i]));
+        CHECK(close(afterLighting[i], before[i]));
+    }
+    // The pivot stays where the light aims; the light's position turns about it.
+    light::Pivot still{};
+    CHECK(light::aim(depth.data(), eye[2], still));
+    CHECK(close(still.x, pivot.x) && close(still.y, pivot.y));
+    const float cx = centre[0] - pivot.x;
+    const float cy = centre[1] - pivot.y;
+    CHECK(close(lighting[light::kLightingPositions[0]] + eye[0], pivot.x + yaw.cosine * cx - yaw.sine * cy));
+    CHECK(close(lighting[light::kLightingPositions[0] + 1] + eye[1], pivot.y + yaw.sine * cx + yaw.cosine * cy));
+    CHECK(lighting[light::kLightingPositions[1]] == 9.0F);
+    CHECK(close(lighting[light::kLightingDirection], depth[3]));
+    CHECK(close(lighting[light::kLightingDirection + 1], depth[7]));
+
+    // A point light's shadow faces point along an axis: they are not spotlights.
+    const float down[3] = {0.0F, 0.0001F, -1.0F};
+    CHECK(!light::is_spot(make_light(centre, down).data()));
+    std::array<float, 320> empty{};
+    CHECK(!light::turn_lighting_about(empty.data(), yaw, eye, pivot));
+}
+
 // ---------------------------------------------------------------- client identity
 
 using namespace solstice::compatibility;
@@ -431,6 +493,7 @@ int main() {
     test_config_newer_schema_is_left_alone();
     test_config_character_select();
     test_key_light_turn();
+    test_creation_rig_turn();
     test_client_identity();
     test_persona_name();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -5,6 +5,7 @@
 struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
 struct D3D11_TEXTURE2D_DESC;
@@ -29,11 +30,25 @@ draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* conte
  * @param scene The scene as composited, before the interface.
  * @param depth The scene depth.
  * @param stencilView The scene stencil, with the figure bit (select_key_light::scene_stencil()).
+ * @param wallDark The room was drawn dark this frame (its light scaled as the game drew it).
  * @return True when it was drawn; false before the first selection frame or without the shader.
  */
 [[nodiscard]] bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene,
                                  ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* stencilView, unsigned width,
-                                 unsigned height) noexcept;
+                                 unsigned height, bool wallDark) noexcept;
+
+/**
+ * Scales character creation's ambient light on the figure to the dark room's, brighter and warm where the shaft
+ * falls (called by select_key_light right after the game's ambient light pass, into its targets). Saves and
+ * restores the state it changes.
+ * @param targets The ambient pass's render targets; each is multiplied in turn.
+ * @param depth The scene depth.
+ * @param stencilView The scene stencil, with the figure bit (select_key_light::scene_stencil()).
+ * @return True when it was drawn; false before the first selection frame or without the shader.
+ */
+[[nodiscard]] bool draw_ambient(ID3D11DeviceContext* context, ID3D11RenderTargetView* const* targets,
+                                unsigned targetCount, ID3D11ShaderResourceView* depth,
+                                ID3D11ShaderResourceView* stencilView, unsigned width, unsigned height) noexcept;
 
 /** Frees the layer's device objects. Presentation thread, before the device is released. */
 void release() noexcept;

@@ -150,7 +150,7 @@ constexpr UINT kSceneSlot = 3;
 /** The scene stencil, whose figure bit tells character creation's floor from the figure. */
 constexpr UINT kStencilSlot = 4;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 24576;
+constexpr std::size_t kShaderSourceCapacity = 32768;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -419,35 +419,238 @@ float backdropAt(float2 pos)
 
 float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask);
 
+// Relative reversed-depth slope toward the shaft. Prefer the smaller
+// one-sided difference to avoid treating the far wall as a helmet normal.
+float shaftFacing(float2 pos)
+{
+    float z = max(depthAt(pos), 1e-7);
+    float2 ray = normalize(float2(-0.36, -1)) * emblemBox.z;
+    float a = (depthAt(pos + ray * 3) - z) / z;
+    float b = (z - depthAt(pos - ray * 3)) / z;
+    float slope = abs(a) < abs(b) ? a : b;
+    float facing = 1.22 - 1.06 * smoothstep(-0.005, 0.003, slope);
+    // A closer lip above a recessed surface screens the extra warm light.
+    float shadow = 0;
+    [unroll] for (int i = 1; i <= 4; ++i)
+    {
+        float t = 3.0 * i * i;
+        float rise = depthAt(pos + ray * t) / z - 1;
+        shadow = max(shadow, smoothstep(0.005 + t * 0.0009, 0.028 + t * 0.0016, rise));
+    }
+    return facing * (1 - 0.8 * shadow);
+}
+// Character creation's room is lit as a white room: its ambient light and reflections come from it, so the figure
+// looked evenly lit and pasted on the dark backdrop. On the figure the game's ambient light is scaled down to the
+// dark room's, and up again where the shaft falls on it, warm like the shaft; its own lights (the key light turned
+// to the shaft's side) then shape it. Elsewhere it is left alone.
+float3 creationAmbient(float2 pos, float2 q, bool specular)
+{
+    if (backdropAt(pos) > 0.5)
+        return 1;
+    float2 p = q + float2(960,540);
+    float u = shaftAcross(p);
+    float beam = exp2(-0.9*u*u) * (1-smoothstep(120,1080,p.y));
+    float facing = shaftFacing(pos);
+    float3 warm = facing * beam * float3(1,0.92,0.78);
+    // A continuous penumbra in scene coordinates. Counting silhouette samples on
+    // each row made the shading jump whenever a gun or limb entered that row.
+    float side = lerp(1.95, 0.32, smoothstep(255, 590, p.x - 0.055 * (p.y - 360)));
+    // Reflections of the white room on metal and visors are the strongest tell: they keep less of it.
+    if (specular)
+        return side * (0.24 + 0.6 * warm);
+    // Use the animated shaft for diffuse light without projecting airborne dust.
+    float unusedDust;
+    float incident = shaft(p, unusedDust);
+    return side * (0.5 + 0.7 * warm + 0.84 * facing * incident * float3(1, 0.94, 0.84));
+}
+
 // Character creation's dark backdrop, from the scene as it was before the interface drew
 // over it: the wall and the floor take the selector's dark marble, the figure keeps its
 // colours. Drawn into the frame before the interface (mode 3, frame = scene), so the
 // shields, the class symbol, the text and the cursor are drawn over it by the game and
 // keep their edges; their colours are changed as they are drawn. Anything that differs from
 // the scene copy is kept as it is.
-float3 creationOverlay(float2 pos, float2 q, float3 d)
+float3 sceneAt(float2 pos)
 {
     uint fw, fh, sw, sh;
     frame.GetDimensions(fw, fh);
     sceneColor.GetDimensions(sw, sh);
-    float3 s = sceneColor.Load(int3(pos * float2(sw, sh) / float2(fw, fh), 0)).rgb;
-    float backdrop = backdropAt(pos);
-    float3 base = lerp(s, dimWall(s), backdrop);
-    [branch] if (backdrop < 1)
+    return sceneColor.Load(int3(pos * float2(sw, sh) / float2(fw, fh), 0)).rgb;
+}
+
+float sceneLum(float2 pos)
+{
+    return dot(sceneAt(pos), float3(0.3,0.59,0.11));
+}
+
+// The light wall behind a pixel, without the light the figure gives off: the brightest grey wall around it, on two
+// rings (wider than the Warlock's orb), so the wall's own shading never reads as light. Grey: the room is neutral and
+// that light is coloured. Raw when none is found.
+float3 wallBehind(float2 pos, float3 raw)
+{
+    float3 best = raw;
+    float bestLum = -1;
+    uint fw, fh;
+    frame.GetDimensions(fw, fh);
+    float2 size = float2(fw, fh);
+    [unroll] for (int ring = 0; ring < 2; ++ring)
     {
-        // Edge pixels blend the figure with the white wall and floor: dim them too.
-        float far = 0.25 * (backdropAt(pos + float2(1.5,0)) + backdropAt(pos - float2(1.5,0))
-                          + backdropAt(pos + float2(0,1.5)) + backdropAt(pos - float2(0,1.5)));
-        base = lerp(base, dimWall(s), 0.7 * far * (1 - backdrop));
+        float radius = ring == 0 ? 90.0 : 170.0;
+        [unroll] for (int k = 0; k < 8; ++k)
+        {
+            float angle = (k + 0.5 * ring) * 0.785398;
+            float2 at = pos + radius * float2(cos(angle), sin(angle));
+            if (any(at < 0) || any(at >= size))
+                continue;
+            float3 c = sceneAt(at);
+            float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+            float lum = dot(c, float3(0.3,0.59,0.11));
+            if (backdropAt(at) > 0.5 && chroma < 0.03 && lum > bestLum)
+            {
+                best = c;
+                bestLum = lum;
+            }
+        }
     }
+    return best;
+}
+
+// Light the figure gives off over the wall (the Warlock's orb and its sparks, effects that write no depth): added to
+// the light wall by the game, so it is what the pixel has above that wall. Its colour alone (above the pixel's grey)
+// keeps saturated light that clipped on the white wall; its excess over the wall keeps the orb's white-hot core; and
+// the gaps between sparks, which only showed the wall, take part of the light around them so the orb stays whole.
+float3 wallGlow(float2 pos, float3 raw)
+{
+    float3 wall = wallBehind(pos, raw);
+    float low = min(raw.r, min(raw.g, raw.b));
+    float chroma = max(raw.r, max(raw.g, raw.b)) - low;
+    float3 colour = (raw - low) * 1.8 * smoothstep(0.03, 0.09, chroma);
+    float3 excess = max(raw - wall, 0);
+    float3 glow = max(colour, excess * 3.0 * smoothstep(0.06, 0.18, dot(excess, float3(0.3,0.59,0.11))));
+    float3 around = 0;
+    [unroll] for (int k = 0; k < 8; ++k)
+    {
+        float angle = k * 0.785398;
+        float2 at = pos + 3 * float2(cos(angle), sin(angle));
+        if (backdropAt(at) < 0.5)
+            continue;
+        float3 c = sceneAt(at);
+        float cLow = min(c.r, min(c.g, c.b));
+        float cChroma = max(c.r, max(c.g, c.b)) - cLow;
+        float3 e = max(c - wall, 0);
+        around = max(around, max((c - cLow) * 1.8 * smoothstep(0.03, 0.09, cChroma),
+                                 e * 3.0 * smoothstep(0.06, 0.18, dot(e, float3(0.3,0.59,0.11)))));
+    }
+    return max(glow, 0.6 * around);
+}
+
+// wallDark: the game drew the room dark (select_key_light scales its light as it is drawn), with the figure's light,
+// glow and bloom over it; the wall is kept as drawn, and the edges, mixed with the dark wall, need no unmixing.
+float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
+{
+    const float3 raw = sceneAt(pos);
+    float backdrop = backdropAt(pos);
+    // The game anti-aliases the silhouette against the white wall, so a pixel at the edge is part figure and part
+    // wall: c = a F + (1 - a) W. With the wall W just outside the edge and the figure F just inside, its coverage a
+    // is recovered, and only the wall's part is replaced by the backdrop. The edge stays soft, with no white in it.
+    float3 wall = raw;
+    float cover = 1 - backdrop;
+    float2 dir = float2(backdropAt(pos + float2(1,0)) - backdropAt(pos - float2(1,0)),
+                        backdropAt(pos + float2(0,1)) - backdropAt(pos - float2(0,1)))
+               + 0.5 * float2(backdropAt(pos + float2(2,0)) - backdropAt(pos - float2(2,0)),
+                              backdropAt(pos + float2(0,2)) - backdropAt(pos - float2(0,2)));
+    [branch] if (!wallDark && dot(dir, dir) > 0)
+    {
+        dir = normalize(dir);
+        float2 outside = pos + dir * 3;
+        float2 inside = pos - dir * 3;
+        float3 w = sceneAt(outside);
+        float3 f = sceneAt(inside);
+        float3 wf = w - f;
+        float spread = dot(wf, wf);
+        if (spread > 0.004 && backdropAt(outside) > 0.5 && backdropAt(inside) < 0.5)
+        {
+            wall = w;
+            cover = saturate(dot(w - raw, wf) / spread);
+        }
+    }
+    // The figure's own colour at this pixel, without the wall's part.
+    float3 s = cover > 0.02 ? saturate((raw - (1 - cover) * wall) / cover) : raw;
+    // The filters below are for the white room's reflections, which are grey; coloured light on the figure (the
+    // Warlock's energy and its glow on the armour) is left alone.
+    float sChroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+    [branch] if (cover > 0.02 && sChroma < 0.12)
+    {
+        float lum = dot(s, float3(0.3,0.59,0.11));
+        // Sparkles: the armour's bevels catch the bright room in single pixels, which flicker as white specks and
+        // dashes on the dark figure. A pixel far brighter than its neighbours along both axes (a speck, or a line one
+        // pixel thin) is brought down near them; edges and bright areas, bright on one side at least, are kept.
+        float across = min(max(sceneLum(pos + float2(1,0)), sceneLum(pos - float2(1,0))),
+                           max(sceneLum(pos + float2(0,1)), sceneLum(pos - float2(0,1))));
+        float limit = 1.6 * across + 0.003;
+        if (backdrop < 0.5 && lum > limit)
+        {
+            s *= limit / lum;
+            lum = limit;
+        }
+        // The white room lit the silhouette's grazing faces to a band a few pixels wide, brighter than the armour
+        // just inside it; on the dark backdrop that band reads as a glowing cut-out outline. Near the edge, the
+        // figure is held close to its colour a few pixels further in.
+        float2 rim = float2(backdropAt(pos + float2(4,0)) - backdropAt(pos - float2(4,0)),
+                            backdropAt(pos + float2(0,4)) - backdropAt(pos - float2(0,4)))
+                   + float2(backdropAt(pos + float2(2,0)) - backdropAt(pos - float2(2,0)),
+                            backdropAt(pos + float2(0,2)) - backdropAt(pos - float2(0,2)));
+        [branch] if (dot(rim, rim) > 0)
+        {
+            float2 deeper = pos - normalize(rim) * 7;
+            if (backdropAt(deeper) < 0.5)
+            {
+                float rimLimit = 1.25 * sceneLum(deeper) + 0.02;
+                if (lum > rimLimit)
+                    s *= lerp(1, rimLimit / lum, 0.75);
+            }
+        }
+    }
+    // Dark metal has little room light to multiply. Reflect the broad shaft
+    // after edge cleanup, using the same depth slope and lip shadow as ambient.
+    float2 crownPos = q + float2(960,540);
+    float upper = 1 - smoothstep(104, 211, crownPos.y);
+    [branch] if (wallDark && cover > 0 && upper > 0)
+    {
+        float dustUnused;
+        float direct = shaft(crownPos, dustUnused);
+        float across = shaftAcross(crownPos);
+        float incident = upper * (0.74 * exp2(-0.52 * across * across) + 0.6 * direct);
+        float facing = saturate(shaftFacing(pos));
+        float3 headroom = saturate(1 - s);
+        s += headroom * headroom * float3(1,0.94,0.83)
+           * incident * (0.045 + 0.15 * facing + 0.34 * facing * facing);
+    }
+    float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
+    float masked = backdrop;
+    // Use one continuous neutral layer across the wall/floor join. Preserve
+    // coloured spill and the original antialiased coverage at the silhouette.
+    // Leave the upper wall and depthless energy effects intact above the join.
+    float floorBlend = smoothstep(440, 640, q.y + 540);
+    [branch] if (wallDark && cover < 1 && floorBlend > 0)
+    {
+        float tone = 0.036 + 0.012 * exp2(-dot(q, q) / 460000.0);
+        float low = min(wall.r, min(wall.g, wall.b));
+        float chroma = max(wall.r, max(wall.g, wall.b)) - low;
+        float3 room = tone + (wall - low) * smoothstep(0.05, 0.12, chroma);
+        base = lerp(base, lerp(room, s, cover), floorBlend);
+    }
+    backdrop = 1 - cover;
     base = selectionBackdrop(q, base, true, backdrop);
     // Light the figure gives off over the wall (the Warlock's energy, effects that write no depth) would read as wall
     // and be dimmed away at the silhouette. The light wall is grey (chroma under 0.03), so the colour it carries is
     // that light: it is added back over the dark wall.
-    float low = min(s.r, min(s.g, s.b));
-    float glowChroma = max(s.r, max(s.g, s.b)) - low;
-    base += backdrop * (s - low) * 1.8 * smoothstep(0.03, 0.09, glowChroma);
-    float3 diff = abs(d - s);
+    // At the silhouette the colour is the figure's own, already put back by the unmixing above.
+    float nearFigure = dot(dir, dir) > 0 ? 1 : 0;
+    [branch] if (masked > 0.5 && !wallDark)
+        base += backdrop * (1 - nearFigure) * wallGlow(pos, raw);
+    // Where the frame differs from the scene, the interface was drawn over it and is kept.
+    float3 diff = abs(d - raw);
     return lerp(base, d, smoothstep(0.008, 0.03, max(diff.r, max(diff.g, diff.b))));
 }
 
@@ -492,6 +695,24 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
+    // Keep the airborne light behind the antialiased figure. Nearby
+    // silhouettes upstream also attenuate the beam over the background.
+    if (creation)
+    {
+        float visibility = saturate(groundMask);
+        [branch] if (beam > 0 && visibility > 0)
+        {
+            float2 pos = q * emblemBox.z + emblemBox.xy;
+            float blocked = 0;
+            [unroll] for (int j = 1; j <= 8; ++j)
+            {
+                float2 at = pos - float2(0.36, 1) * (j * 12 * emblemBox.z);
+                blocked += (1 - backdropAt(at)) * (9 - j);
+            }
+            visibility *= 1 - 0.75 * blocked / 36;
+        }
+        veil *= visibility;
+    }
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
@@ -506,7 +727,8 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     etching += stroke((diamond - 276) * 0.707) * 4;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 274) * 0.707) * 6;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 366) * 0.707) * 4;
-    etching += stroke(abs(q.y) - 415) * 4;
+    // The registration lines cross character creation's whole screen, at the figure's feet: left out there.
+    etching += creation ? 0 : stroke(abs(q.y) - 415) * 4;
     etching += stroke(length(q - float2(0,54)) - 26) * 7;
     float2 meshUV = float2(q.x + q.y * 0.577, q.x - q.y * 0.577);
     float2 lines = abs(frac(meshUV / 27) - 0.5);
@@ -543,7 +765,11 @@ float4 main(PS_INPUT input) : SV_Target
         // caller knows it is creation) and must not run: some poses (the Hunter's knife throw) darken the corners it
         // samples, which left the white wall undimmed for those frames. No dialog is in the scene yet either.
         if (emblemTint.w > 2.5 && emblemTint.w < 3.5)
-            return float4(lerp(d, creationOverlay(input.pos.xy, q, d), emblemBox.w), 1);
+            return float4(lerp(d, creationOverlay(input.pos.xy, q, d, emblemTint.w > 3.1), emblemBox.w), 1);
+        // Modes 5 and 6: character creation's ambient light, diffuse and specular, multiplied into the game's
+        // (frame = depth).
+        if (emblemTint.w > 4.5)
+            return float4(creationAmbient(input.pos.xy, q, emblemTint.w > 5.5), 1);
         // Leave the entire dialog untouched and suppress all three badges,
         // including the bottom badge that extends below the dialog.
         [branch] if (abs(q.y) <= 122 || (q.x > 110 && abs(q.y - 26) <= 171))
@@ -680,6 +906,8 @@ bool g_backdropTried{};
 ID3D11Buffer* g_backdropParams{};
 ID3D11RasterizerState* g_backdropRaster{};
 ID3D11DepthStencilState* g_backdropDepth{};
+/** Character creation's ambient light pass: multiplies the game's ambient light by the shader's output. */
+ID3D11BlendState* g_ambientBlend{};
 SRWLOCK g_selectionLock{SRWLOCK_INIT};
 EmblemParams g_selectionParams{};
 bool g_haveSelection{};
@@ -1308,7 +1536,8 @@ VS_OUTPUT main(uint id : SV_VertexID)
 /** Makes the backdrop pass's own objects, once. @return True when they are ready. */
 [[nodiscard]] bool ensure_backdrop(ID3D11Device* device) noexcept {
     if (g_backdropVertex != nullptr) {
-        return g_backdropParams != nullptr && g_backdropRaster != nullptr && g_backdropDepth != nullptr;
+        return g_backdropParams != nullptr && g_backdropRaster != nullptr && g_backdropDepth != nullptr
+               && g_ambientBlend != nullptr;
     }
     if (g_backdropTried) {
         return false;
@@ -1339,8 +1568,18 @@ VS_OUTPUT main(uint id : SV_VertexID)
     depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
     depth.StencilEnable = FALSE;
     (void)device->CreateDepthStencilState(&depth, &g_backdropDepth);
+    D3D11_BLEND_DESC multiply{};
+    multiply.RenderTarget[0].BlendEnable = TRUE;
+    multiply.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+    multiply.RenderTarget[0].DestBlend = D3D11_BLEND_SRC_COLOR;
+    multiply.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    multiply.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    multiply.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    multiply.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    multiply.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    (void)device->CreateBlendState(&multiply, &g_ambientBlend);
     const bool ready = g_backdropVertex != nullptr && g_backdropParams != nullptr && g_backdropRaster != nullptr
-                       && g_backdropDepth != nullptr;
+                       && g_backdropDepth != nullptr && g_ambientBlend != nullptr;
     core::log::writef(core::log::Channel::client, ready ? core::log::Level::info : core::log::Level::warn,
                       "ev=splash_invert stage=creation_backdrop result=%s", ready ? "ok" : "fail");
     return ready;
@@ -1603,16 +1842,25 @@ bool draw(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* 
     return drawn;
 }
 
-bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene, ID3D11ShaderResourceView* depth,
-                   ID3D11ShaderResourceView* stencilView, unsigned width, unsigned height) noexcept {
-    if (context == nullptr || scene == nullptr || depth == nullptr || stencilView == nullptr || g_shader == nullptr
-        || g_opaqueBlend == nullptr) {
+namespace {
+
+/**
+ * Draws one of character creation's passes inside the game's frame with the shader: a full-screen triangle, with its
+ * own states, the last selection frame's parameters and the given mode. Saves and restores the state it changes.
+ * @param ours The frame, depth, scene and stencil views the shader reads.
+ * @param passTargets Render targets to draw into one at a time, or none for the bound ones (without their depth).
+ */
+[[nodiscard]] bool draw_pass(ID3D11DeviceContext* context, const std::array<ID3D11ShaderResourceView*, 4>& ours,
+                             float mode, ID3D11BlendState* passBlend, ID3D11RenderTargetView* const* passTargets,
+                             UINT passTargetCount, unsigned width, unsigned height) noexcept {
+    if (context == nullptr || g_shader == nullptr || passBlend == nullptr) {
         return false;
     }
     AcquireSRWLockShared(&g_selectionLock);
     const bool haveSelection = g_haveSelection;
-    const EmblemParams params = g_selectionParams;
+    EmblemParams params = g_selectionParams;
     ReleaseSRWLockShared(&g_selectionLock);
+    params.sceneDepth = mode;
     ID3D11Device* device = nullptr;
     context->GetDevice(&device);
     const bool ready = haveSelection && device != nullptr && ensure_backdrop(device);
@@ -1651,7 +1899,7 @@ bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets{};
     ID3D11DepthStencilView* depthTarget = nullptr;
     context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depthTarget);
-    if (depthTarget != nullptr) {
+    if (depthTarget != nullptr && passTargetCount == 0) {
         context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
     }
 
@@ -1661,16 +1909,21 @@ bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene
     context->VSSetShader(g_backdropVertex, nullptr, 0);
     context->GSSetShader(nullptr, nullptr, 0);
     context->PSSetShader(g_shader, nullptr, 0);
-    // The scene is both the frame (mode 3 reads no interface) and the scene the backdrop is made from.
-    std::array<ID3D11ShaderResourceView*, 4> ours{scene, depth, scene, stencilView};
     context->PSSetShaderResources(kFrameSlot, static_cast<UINT>(ours.size()), ours.data());
     context->PSSetConstantBuffers(kParamsSlot, 1, &g_backdropParams);
-    context->OMSetBlendState(g_opaqueBlend, nullptr, kAllSamples);
+    context->OMSetBlendState(passBlend, nullptr, kAllSamples);
     context->OMSetDepthStencilState(g_backdropDepth, 0);
     context->RSSetState(g_backdropRaster);
     const D3D11_VIEWPORT viewport{0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height), 0.0F, 1.0F};
     context->RSSetViewports(1, &viewport);
-    context->Draw(3, 0);
+    if (passTargetCount == 0) {
+        context->Draw(3, 0);
+    }
+    for (UINT index = 0; index < passTargetCount; ++index) {
+        ID3D11RenderTargetView* target = passTargets[index];
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->Draw(3, 0);
+    }
 
     context->IASetInputLayout(layout);
     context->IASetPrimitiveTopology(topology);
@@ -1683,7 +1936,7 @@ bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene
     context->OMSetDepthStencilState(depthState, stencil);
     context->RSSetState(raster);
     context->RSSetViewports(viewportCount, viewports.data());
-    if (depthTarget != nullptr) {
+    if (depthTarget != nullptr || passTargetCount != 0) {
         context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depthTarget);
     }
     for (auto*& target : targets) {
@@ -1704,12 +1957,41 @@ bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene
     return true;
 }
 
+} // namespace
+
+bool draw_backdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene, ID3D11ShaderResourceView* depth,
+                   ID3D11ShaderResourceView* stencilView, unsigned width, unsigned height, bool wallDark) noexcept {
+    if (scene == nullptr || depth == nullptr || stencilView == nullptr) {
+        return false;
+    }
+    // The scene is both the frame (mode 3 reads no interface) and the scene the backdrop is made from.
+    const std::array<ID3D11ShaderResourceView*, 4> ours{scene, depth, scene, stencilView};
+    return draw_pass(context, ours, wallDark ? 3.25F : 3.0F, g_opaqueBlend, nullptr, 0, width, height);
+}
+
+bool draw_ambient(ID3D11DeviceContext* context, ID3D11RenderTargetView* const* targets, unsigned targetCount,
+                  ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* stencilView, unsigned width,
+                  unsigned height) noexcept {
+    if (targets == nullptr || targetCount == 0 || depth == nullptr || stencilView == nullptr) {
+        return false;
+    }
+    // Only the depth and the stencil are read; the depth also stands in for the frame's size. The first target
+    // holds the diffuse light and the second its reflections (specular).
+    const std::array<ID3D11ShaderResourceView*, 4> ours{depth, depth, depth, stencilView};
+    bool drawn = draw_pass(context, ours, 5.0F, g_ambientBlend, targets, 1, width, height);
+    if (drawn && targetCount > 1) {
+        drawn = draw_pass(context, ours, 6.0F, g_ambientBlend, targets + 1, 1, width, height);
+    }
+    return drawn;
+}
+
 /** Frees the layer's device objects. The phase survives, so a device change mid-boot carries on. */
 void release() noexcept {
     release_com(g_backdropVertex);
     release_com(g_backdropParams);
     release_com(g_backdropRaster);
     release_com(g_backdropDepth);
+    release_com(g_ambientBlend);
     g_backdropTried = false;
     release_com(g_frameView);
     release_com(g_frameCopy);

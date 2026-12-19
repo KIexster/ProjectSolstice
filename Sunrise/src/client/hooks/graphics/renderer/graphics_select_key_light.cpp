@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "../../../../core/logging/log.h"
@@ -93,6 +94,20 @@ constexpr std::size_t kTaggedCount = 32;
 std::array<Tagged, kTaggedCount> g_tagged{};
 /** frame + 1 of the last frame whose floor was drawn with the bit: the stencil can be read for that frame. */
 std::atomic_uint g_floorFrame{};
+/** frame + 1 of the last frame whose ambient light was scaled on the figure (once a frame). */
+unsigned g_ambientFrame{};
+/** Frame (plus one) whose room quads were drawn dark (dim_wall()). Game thread. */
+unsigned g_wallFrame{};
+/** Frame (plus one) whose room quads are done: an effect other than them was drawn. Game thread. */
+unsigned g_wallDone{};
+/** Frame (plus one) whose first effect after the room quads was seen (skip_fog()). Game thread. */
+unsigned g_fogFrame{};
+/** Our copy of the room quads' blend state, with their light scaled, and the game state it copies. */
+ID3D11BlendState* g_wallBlend{};
+const ID3D11BlendState* g_wallBlendFor{};
+std::atomic_bool g_loggedAmbient{};
+std::atomic_bool g_loggedWall{};
+std::atomic_bool g_loggedCreation{};
 
 /**
  * The game's frame just before its interface draws: the scene composite and the passes after it, copied at the first
@@ -157,6 +172,11 @@ thread_local void* t_colourData{};
 std::atomic_uint g_armedFrame{};
 /** frame + 1 of the last frame that drew a class shield's tip (an 85x57 sprite): character creation. */
 std::atomic_uint g_creationFrame{};
+/** The last frame that drew a class shield (g_creationFrame is also set by the intro). */
+std::atomic_uint g_shieldFrame{};
+/** The last frame that lit creation's right spotlight, and the frame its scene started (see note_creation_spot()). */
+std::atomic_uint g_spotFrame{};
+std::atomic_uint g_introFrame{};
 /** frame + 1 of the last frame whose backdrop was drawn before its interface. */
 std::atomic_uint g_backdropFrame{};
 /** Set while our own backdrop pass draws, which the draw hooks leave alone. */
@@ -182,6 +202,8 @@ void release_copy() noexcept {
     release_com(g_scene);
     g_sceneDesc = {};
     release_com(g_colourCopy);
+    release_com(g_wallBlend);
+    g_wallBlendFor = nullptr;
 }
 
 /** @return The colour format a view of this back buffer format reads. */
@@ -345,6 +367,7 @@ thread_local Pending t_pending{};
 
 std::atomic_bool g_loggedDepth{};
 std::atomic_bool g_loggedLighting{};
+std::atomic_bool g_loggedIntro{};
 
 template <typename Function> [[nodiscard]] Function original(std::size_t index) noexcept {
     return reinterpret_cast<Function>(g_handles[index].original);
@@ -440,6 +463,7 @@ void texture_size(ID3D11ShaderResourceView* view, UINT& width, UINT& height) noe
     texture_size(view, width, height);
     release_com(view);
     if (width == 85U && height == 57U) {
+        g_shieldFrame.store(frame + 1U, std::memory_order_release);
         g_creationFrame.store(frame + 1U, std::memory_order_release);
     }
     if (!creation()) {
@@ -457,7 +481,17 @@ void texture_size(ID3D11ShaderResourceView* view, UINT& width, UINT& height) noe
     UINT offset = 0;
     context->IAGetVertexBuffers(0, 1, &vertices, &stride, &offset);
     release_com(vertices);
-    if (seen == nullptr || !dark_colour(colour, stride, width, height)) {
+    // Creation's intro fades in under a light grey veil (a 1 by 1 sprite and a 128 by 1 gradient stretched over the
+    // screen), before any shield: on the dark room it fades from black instead.
+    const bool intro = g_shieldFrame.load(std::memory_order_acquire) < g_introFrame.load(std::memory_order_acquire);
+    const bool fade = intro && seen != nullptr && stride == 16U && height == 1U && (width == 1U || width == 128U)
+                      && (std::min)({colour[0], colour[1], colour[2]}) > 0.45F;
+    if (fade) {
+        colour[0] = 0.0F;
+        colour[1] = 0.0F;
+        colour[2] = 0.0F;
+    }
+    if (seen == nullptr || (!fade && !dark_colour(colour, stride, width, height))) {
         source->Release();
         return nullptr;
     }
@@ -523,11 +557,175 @@ void restore_colour(ID3D11DeviceContext* context, ID3D11Buffer* source) noexcept
     return (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0 && desc.ByteWidth == kColourBytes;
 }
 
+[[nodiscard]] bool creation_recent() noexcept;
+[[nodiscard]] bool customize() noexcept;
+
+/**
+ * Character creation's shaft falls from the top left, but the game lights the figure from the right, so its visor and
+ * armour shone on the side away from the shaft. Its light rig (the key light and the other spotlights aimed at the
+ * figure) is turned by kCreationTurnDegrees about the figure: the vertical axis through the point the key light aims
+ * at, at the camera's height. Turned about the world's origin, as on character select, it missed the figure. The
+ * angle and the gains were chosen in the game, with the three classes, against the shaft (2026-12-18): the key light
+ * comes from the figure's left as seen, and the ambient light is shaded across the figure in graphics_splash_invert.
+ */
+constexpr float kCreationTurnDegrees = -115.0F;
+/**
+ * The key light's colour is scaled by this: on the dark room the figure is lit by it alone, without the white room's
+ * light and reflections. Floats kKeyColourFirst..kKeyColourLast of its lighting buffer hold its colour, scaled by its
+ * intensity (two rows, 80 and a warm 80, 67, 55 on character creation).
+ */
+constexpr float kCreationKeyGain = 1.16F;
+/**
+ * The other spotlights of the rig fill the figure's right side, which is to stay dark: their colour is scaled by this.
+ * Light the figure gives off (the Warlock's orb) is not theirs and is left alone.
+ */
+constexpr float kCreationFillGain = 0.08F;
+constexpr std::size_t kKeyColourFirst = 56;
+constexpr std::size_t kKeyColourLast = 62;
+/** Directions of the rig's other spotlights this visit, as the game gives them, to know their depth buffers. */
+constexpr std::size_t kRigLights = 8;
+/** Two buffers of one light, a frame apart, may differ this much in direction (summed per axis): the rig moves. */
+constexpr float kRigMatch = 0.05F;
+
+/** Under g_depthLock. */
+struct CreationRig {
+    math::Pivot pivot{};
+    std::array<float, 3> eye{};
+    bool ready{};
+    std::array<std::array<float, 3>, kRigLights> lights{};
+    std::size_t count{};
+    std::size_t next{};
+};
+CreationRig g_rig{};
+
+/** @return The direction of a light matrix: (m[3], m[7], m[11]). */
+[[nodiscard]] std::array<float, 3> light_direction(const float* matrix) noexcept {
+    return {matrix[3], matrix[7], matrix[11]};
+}
+
+/** @return The index of the rig light within kRigMatch of a direction, or kRigLights. Under g_depthLock. */
+[[nodiscard]] std::size_t rig_light(const std::array<float, 3>& direction) noexcept {
+    for (std::size_t index = 0; index < g_rig.count; ++index) {
+        const std::array<float, 3>& light = g_rig.lights[index];
+        if (std::abs(light[0] - direction[0]) + std::abs(light[1] - direction[1]) + std::abs(light[2] - direction[2])
+            < kRigMatch) {
+            return index;
+        }
+    }
+    return kRigLights;
+}
+
+/** Notes a rig light's direction from its lighting buffer. Under g_depthLock. */
+void note_rig_light(const std::array<float, 3>& direction) noexcept {
+    std::size_t index = rig_light(direction);
+    if (index == kRigLights) {
+        index = g_rig.count < kRigLights ? g_rig.count++ : (g_rig.next++ % kRigLights);
+    }
+    g_rig.lights[index] = direction;
+}
+
+/**
+ * Turns character creation's light rig in one upload, in place. The key light's lighting buffer gives the camera and
+ * the pivot; its depth buffer comes first in a frame, so the depth buffers use the latest pivot.
+ * @return True when the data changed.
+ */
+bool turn_creation(float* data, UINT bytes) noexcept {
+    static const math::Yaw yaw = math::yaw(kCreationTurnDegrees);
+    AcquireSRWLockExclusive(&g_depthLock);
+    bool turned = false;
+    if (bytes == math::kDepthBytes) {
+        if (math::is_key(data)) {
+            std::memcpy(g_depth, data, sizeof(g_depth));
+            g_haveDepth = true;
+            turned = g_rig.ready;
+        } else {
+            turned = g_rig.ready && math::is_spot(data) && rig_light(light_direction(data)) != kRigLights;
+        }
+        if (turned) {
+            math::turn_depth_about(data, yaw, g_rig.pivot);
+        }
+    } else {
+        const float* matrix = data + math::kLightingMatrix;
+        if (math::is_key(matrix)) {
+            float eye[3];
+            math::Pivot pivot{};
+            if (g_haveDepth && math::eye(g_depth, matrix, eye) && math::aim(g_depth, eye[2], pivot)) {
+                g_rig.eye = {eye[0], eye[1], eye[2]};
+                g_rig.pivot = pivot;
+                g_rig.ready = true;
+                turned = math::turn_lighting_about(data, yaw, eye, pivot);
+                for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
+                    data[index] *= kCreationKeyGain;
+                }
+            }
+        } else if (g_rig.ready && math::is_spot(matrix)) {
+            const std::array<float, 3> direction = light_direction(matrix);
+            turned = math::turn_lighting_about(data, yaw, g_rig.eye.data(), g_rig.pivot);
+            for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
+                data[index] *= kCreationFillGain;
+            }
+            if (turned) {
+                note_rig_light(direction);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_depthLock);
+    if (turned && !g_loggedCreation.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=creation degrees=%.1f gain=%.1f pivot=%.2f,%.2f",
+                          kCreationTurnDegrees, kCreationKeyGain, g_rig.pivot.x, g_rig.pivot.y);
+    }
+    return turned;
+}
+
+/**
+ * Character creation opens with the camera closing in on the figure, a second and a half before the class shields
+ * show, and the room was left white for those frames. Its rig's spotlight on the right (kCreationSpot) is lit from
+ * the scene's first frame, so a scene that starts with it is creation's: it is treated as creation until its shields
+ * show, for at most kCreationIntroFrames. Customize keeps the same lights, but it is never a scene's start: it opens
+ * from creation, with the spotlight lit throughout.
+ */
+constexpr std::array<float, 3> kCreationSpot{0.964F, -0.031F, -0.263F};
+constexpr float kCreationSpotTolerance = 0.03F;
+/** A gap this long without the spotlight starts a new scene. */
+constexpr unsigned kCreationSceneGap = 30;
+constexpr unsigned kCreationIntroFrames = 240;
+
+/** Notes creation's spotlight in a lighting upload, and marks the frame as creation while its intro runs. */
+void note_creation_spot(const float* data, UINT bytes) noexcept {
+    if (bytes == math::kDepthBytes) {
+        return;
+    }
+    const float* matrix = data + math::kLightingMatrix;
+    if (!math::is_light(matrix) || std::abs(matrix[3] - kCreationSpot[0]) > kCreationSpotTolerance
+        || std::abs(matrix[7] - kCreationSpot[1]) > kCreationSpotTolerance
+        || std::abs(matrix[11] - kCreationSpot[2]) > kCreationSpotTolerance) {
+        return;
+    }
+    const unsigned frame = g_frame.load(std::memory_order_acquire) + 1U;
+    const unsigned before = g_spotFrame.exchange(frame, std::memory_order_acq_rel);
+    if (before == 0U || before + kCreationSceneGap < frame) {
+        g_introFrame.store(frame, std::memory_order_release);
+    }
+    const unsigned intro = g_introFrame.load(std::memory_order_acquire);
+    const unsigned shield = g_shieldFrame.load(std::memory_order_acquire);
+    if (intro != 0U && frame < intro + kCreationIntroFrames && shield < intro) {
+        g_creationFrame.store(frame, std::memory_order_release);
+        if (!g_loggedIntro.exchange(true)) {
+            core::log::write(core::log::Channel::client, core::log::Level::info, "ev=select_key_light stage=intro");
+        }
+    }
+}
+
 /**
  * Turns the key light in one upload, in place.
  * @return True when the data changed.
  */
 bool turn(float* data, UINT bytes) noexcept {
+    note_creation_spot(data, bytes);
+    if (creation_recent()) {
+        return turn_creation(data, bytes);
+    }
     const math::Yaw yaw{g_cosine.load(std::memory_order_relaxed), g_sine.load(std::memory_order_relaxed)};
     if (bytes == math::kDepthBytes) {
         float before[16];
@@ -661,6 +859,15 @@ constexpr unsigned kCreationGrace = 60;
     return seen != 0 && seen + kCreationGrace >= g_frame.load(std::memory_order_acquire) + 1U;
 }
 
+/**
+ * @return True on Customize: creation's room (its right spotlight lit this frame or the one before) with no class
+ * shield for a second. Only its backdrop is darkened there; the figure's lights, which light the face, are the game's.
+ */
+[[nodiscard]] bool customize() noexcept {
+    const unsigned spot = g_spotFrame.load(std::memory_order_acquire);
+    return spot != 0 && spot + 2U >= g_frame.load(std::memory_order_acquire) + 1U && !creation_recent();
+}
+
 /** @return Our copy of a game depth-stencil state, as described, cached per state, or null. Game thread. */
 [[nodiscard]] ID3D11DepthStencilState* tagged_state(ID3D11DeviceContext* context, ID3D11DepthStencilState* game,
                                                     const D3D11_DEPTH_STENCIL_DESC& ours) noexcept {
@@ -751,7 +958,7 @@ struct Untag {
  */
 [[nodiscard]] Untag tag_surface(ID3D11DeviceContext* context, bool floor) noexcept {
     Untag untag{};
-    if (t_ownDraw || !creation_recent()) {
+    if (t_ownDraw || (!creation_recent() && !customize())) {
         return untag;
     }
     std::array<ID3D11RenderTargetView*, 3> targets{};
@@ -795,6 +1002,244 @@ struct Untag {
     return untag;
 }
 
+/** The game's ambient light pass found before a draw: its two targets, to scale after it. */
+struct Ambient {
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    UINT width{};
+    UINT height{};
+};
+
+/** Releases what find_ambient() holds. */
+void release_ambient(Ambient& ambient) noexcept {
+    for (ID3D11RenderTargetView*& target : ambient.targets) {
+        release_com(target);
+    }
+}
+
+/**
+ * Before a full-screen draw on character creation, once the figure bit is in this frame's stencil: the game's ambient
+ * light pass, which lights every surface from the room's environment (a cube map, in pixel-shader slot 6), into two
+ * full-size R11G11B10 targets (its diffuse and specular light) with no depth buffer bound. The pass before it, with a
+ * third target, is overwritten by it.
+ * @return Its targets, or none.
+ */
+[[nodiscard]] Ambient find_ambient(ID3D11DeviceContext* context, UINT count) noexcept {
+    Ambient ambient{};
+    constexpr UINT kAmbientSlot = 6;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    if (t_ownDraw || count != 4U || g_ambientFrame == frame + 1U || !creation_recent()
+        || g_floorFrame.load(std::memory_order_acquire) != frame + 1U || g_depthView == nullptr
+        || g_stencilView == nullptr) {
+        return ambient;
+    }
+    std::array<ID3D11RenderTargetView*, 3> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    bool found = depth == nullptr && targets[0] != nullptr && targets[1] != nullptr && targets[2] == nullptr;
+    D3D11_TEXTURE2D_DESC scene{};
+    if (found && g_depthTexture != nullptr) {
+        g_depthTexture->GetDesc(&scene);
+    }
+    for (std::size_t index = 0; found && index < 2; ++index) {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        targets[index]->GetDesc(&view);
+        ID3D11Resource* resource = nullptr;
+        targets[index]->GetResource(&resource);
+        D3D11_TEXTURE2D_DESC shape{};
+        D3D11_RESOURCE_DIMENSION dimension{};
+        if (resource != nullptr) {
+            resource->GetType(&dimension);
+        }
+        if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            static_cast<ID3D11Texture2D*>(resource)->GetDesc(&shape);
+        }
+        release_com(resource);
+        found = view.Format == DXGI_FORMAT_R11G11B10_FLOAT && shape.Width == scene.Width
+                && shape.Height == scene.Height && shape.Width != 0;
+    }
+    if (found) {
+        ID3D11ShaderResourceView* environment = nullptr;
+        context->PSGetShaderResources(kAmbientSlot, 1, &environment);
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        if (environment != nullptr) {
+            environment->GetDesc(&view);
+        }
+        release_com(environment);
+        found = view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE;
+    }
+    release_com(depth);
+    release_com(targets[2]);
+    if (!found) {
+        release_com(targets[0]);
+        release_com(targets[1]);
+        return ambient;
+    }
+    g_ambientFrame = frame + 1U;
+    ambient.targets = {targets[0], targets[1]};
+    ambient.width = scene.Width;
+    ambient.height = scene.Height;
+    return ambient;
+}
+
+/** After the ambient light pass: scales it on the figure (splash_invert::draw_ambient()). */
+void scale_ambient(ID3D11DeviceContext* context, Ambient& ambient) noexcept {
+    if (ambient.targets[0] == nullptr) {
+        return;
+    }
+    t_ownDraw = true;
+    const bool drawn = splash_invert::draw_ambient(context, ambient.targets.data(),
+                                                   static_cast<unsigned>(ambient.targets.size()), g_depthView,
+                                                   g_stencilView, ambient.width, ambient.height);
+    t_ownDraw = false;
+    release_ambient(ambient);
+    if (drawn && !g_loggedAmbient.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=ambient width=%u height=%u result=ok", ambient.width,
+                          ambient.height);
+    }
+}
+
+/**
+ * Character creation's white room is painted into the scene's light buffer by two blended quads, the first effects
+ * drawn once the room and the figure are lit (one R11G11B10 target the depth buffer's size, with the depth bound,
+ * pre-multiplied blending). Drawn as they are, the Warlock's energy and its glow land on a white wall, and the
+ * backdrop drawn later could only guess them back. Their light is scaled down as they are drawn instead, so the game
+ * draws the energy, its glow and its bloom over a dark room itself.
+ */
+struct WallPaint {
+    ID3D11BlendState* game{};
+    std::array<float, 4> factor{};
+    UINT mask{};
+};
+
+/** Before an indexed draw: when it is one of the room's quads, draws it with its light scaled (kWallLight). */
+[[nodiscard]] WallPaint dim_wall(ID3D11DeviceContext* context, UINT count) noexcept {
+    WallPaint paint{};
+    constexpr float kWallLight = 0.03F;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    // After this frame's ambient light pass, and only the quads before the first other effect.
+    if (t_ownDraw || g_wallDone == frame + 1U || g_ambientFrame != frame + 1U || !creation_recent()
+        || g_depthTexture == nullptr) {
+        return paint;
+    }
+    ID3D11BlendState* blend = nullptr;
+    std::array<float, 4> factor{};
+    UINT mask = 0;
+    context->OMGetBlendState(&blend, factor.data(), &mask);
+    D3D11_BLEND_DESC blending{};
+    if (blend != nullptr) {
+        blend->GetDesc(&blending);
+    }
+    if (blending.RenderTarget[0].BlendEnable == FALSE) {
+        release_com(blend);
+        return paint;
+    }
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    D3D11_TEXTURE2D_DESC scene{};
+    g_depthTexture->GetDesc(&scene);
+    D3D11_TEXTURE2D_DESC shape{};
+    D3D11_RENDER_TARGET_VIEW_DESC view{};
+    if (targets[0] != nullptr) {
+        targets[0]->GetDesc(&view);
+        ID3D11Resource* resource = nullptr;
+        targets[0]->GetResource(&resource);
+        D3D11_RESOURCE_DIMENSION dimension{};
+        if (resource != nullptr) {
+            resource->GetType(&dimension);
+        }
+        if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            static_cast<ID3D11Texture2D*>(resource)->GetDesc(&shape);
+        }
+        release_com(resource);
+    }
+    const bool lightBuffer = targets[0] != nullptr && targets[1] == nullptr && depth != nullptr
+                             && view.Format == DXGI_FORMAT_R11G11B10_FLOAT && shape.Width == scene.Width
+                             && shape.Height == scene.Height;
+    release_com(targets[0]);
+    release_com(targets[1]);
+    release_com(depth);
+    if (!lightBuffer) {
+        release_com(blend);
+        return paint;
+    }
+    const D3D11_RENDER_TARGET_BLEND_DESC& room = blending.RenderTarget[0];
+    if (count != 4U || room.SrcBlend != D3D11_BLEND_ONE || room.DestBlend != D3D11_BLEND_INV_SRC_ALPHA) {
+        // The first other effect: the room is done for this frame.
+        g_wallDone = frame + 1U;
+        release_com(blend);
+        return paint;
+    }
+    if (g_wallBlend == nullptr || g_wallBlendFor != blend) {
+        release_com(g_wallBlend);
+        D3D11_BLEND_DESC scaled = blending;
+        scaled.RenderTarget[0].SrcBlend = D3D11_BLEND_BLEND_FACTOR;
+        ID3D11Device* device = nullptr;
+        context->GetDevice(&device);
+        if (device != nullptr) {
+            (void)device->CreateBlendState(&scaled, &g_wallBlend);
+            device->Release();
+        }
+        g_wallBlendFor = blend;
+    }
+    if (g_wallBlend == nullptr) {
+        release_com(blend);
+        return paint;
+    }
+    const std::array<float, 4> light{kWallLight, kWallLight, kWallLight, 1.0F};
+    context->OMSetBlendState(g_wallBlend, light.data(), mask);
+    paint.game = blend;
+    paint.factor = factor;
+    paint.mask = mask;
+    g_wallFrame = frame + 1U;
+    if (!g_loggedWall.exchange(true)) {
+        core::log::writef(core::log::Channel::client, core::log::Level::info,
+                          "ev=select_key_light stage=wall width=%u height=%u result=ok", shape.Width, shape.Height);
+    }
+    return paint;
+}
+
+/**
+ * Before an instanced draw: the first effect drawn into the scene's light buffer after the room quads is the room's
+ * ground fog (6 indices, a few hundred instances). Invisible on the white room, it showed as grey smoke at the
+ * figure's feet on the dark one: it is not drawn.
+ * @return True to skip the draw.
+ */
+[[nodiscard]] bool skip_fog(ID3D11DeviceContext* context, UINT count, UINT instances) noexcept {
+    constexpr UINT kFogIndices = 6;
+    constexpr UINT kFogInstances = 100;
+    const unsigned frame = g_frame.load(std::memory_order_acquire);
+    if (t_ownDraw || g_wallFrame != frame + 1U || g_fogFrame == frame + 1U) {
+        return false;
+    }
+    std::array<ID3D11RenderTargetView*, 2> targets{};
+    ID3D11DepthStencilView* depth = nullptr;
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), &depth);
+    D3D11_RENDER_TARGET_VIEW_DESC view{};
+    if (targets[0] != nullptr) {
+        targets[0]->GetDesc(&view);
+    }
+    const bool lightBuffer = targets[0] != nullptr && targets[1] == nullptr && depth != nullptr
+                             && view.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+    release_com(targets[0]);
+    release_com(targets[1]);
+    release_com(depth);
+    if (!lightBuffer) {
+        return false;
+    }
+    g_fogFrame = frame + 1U;
+    return count == kFogIndices && instances >= kFogInstances;
+}
+
+/** After a room quad: puts the game's blend state back. */
+void restore_wall(ID3D11DeviceContext* context, WallPaint& paint) noexcept {
+    if (paint.game != nullptr) {
+        context->OMSetBlendState(paint.game, paint.factor.data(), paint.mask);
+        release_com(paint.game);
+    }
+}
+
 /** After a tagged draw: puts the game's depth-stencil state back. */
 void untag_surface(ID3D11DeviceContext* context, Untag& untag) noexcept {
     if (untag.state != nullptr) {
@@ -817,7 +1262,7 @@ void arm_scene(ID3D11DeviceContext* context) noexcept {
     // On character creation the first frames of a class turning have no lighting pass of their own: the depth buffer
     // found by the last one is still the scene's.
     const bool lit = g_depthFrame.load(std::memory_order_acquire) == frame + 1U
-                     || (creation() && g_depthView != nullptr);
+                     || ((creation() || customize()) && g_depthView != nullptr);
     if (!lit || g_armedFrame.load(std::memory_order_acquire) == frame + 1U || interface_draw(context)) {
         return;
     }
@@ -855,10 +1300,10 @@ void capture_scene(ID3D11DeviceContext* context) noexcept {
             context->CopyResource(g_scene, texture);
             copied = true;
             // The figure bit is only there once this frame's floor was drawn with it.
-            if (creation() && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
+            if ((creation() || customize()) && g_floorFrame.load(std::memory_order_acquire) == frame + 1U) {
                 t_ownDraw = true;
                 if (splash_invert::draw_backdrop(context, g_sceneView, g_depthView, g_stencilView, shape.Width,
-                                                 shape.Height)) {
+                                                 shape.Height, g_wallFrame == frame + 1U)) {
                     g_backdropFrame.store(frame + 1U, std::memory_order_release);
                 }
                 t_ownDraw = false;
@@ -880,10 +1325,12 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_body(ID3D11DeviceContex
                                                                INT base) noexcept {
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
+    WallPaint wall = dim_wall(context, count);
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, count == 4U);
     original<DrawIndexedFn>(3)(context, count, start, base);
     untag_surface(context, untag);
+    restore_wall(context, wall);
     restore_colour(context, colour);
     arm_scene(context);
     g_calls.fetch_sub(1, std::memory_order_acq_rel);
@@ -893,7 +1340,9 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_body(ID3D11DeviceContext* conte
     capture_scene(context);
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, false);
+    Ambient ambient = find_ambient(context, count);
     original<DrawFn>(4)(context, count, start);
+    scale_ambient(context, ambient);
     untag_surface(context, untag);
     restore_colour(context, colour);
     arm_scene(context);
@@ -904,6 +1353,10 @@ __declspec(noinline) void STDMETHODCALLTYPE draw_indexed_instanced_body(ID3D11De
                                                                          UINT first) noexcept {
     g_calls.fetch_add(1, std::memory_order_acq_rel);
     capture_scene(context);
+    if (skip_fog(context, count, instances)) {
+        g_calls.fetch_sub(1, std::memory_order_acq_rel);
+        return;
+    }
     ID3D11Buffer* colour = recolour(context);
     Untag untag = tag_surface(context, false);
     original<DrawIndexedInstancedFn>(5)(context, count, instances, start, base, first);
