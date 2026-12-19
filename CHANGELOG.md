@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Nightly conserva las notas bilingües editadas en GitHub al publicar una nueva compilación.
+
 - El haz añade un reflejo cálido a los cascos y capuchas oscuros en la selección de clase.
 - La creación de personajes usa la profundidad de la armadura para atenuar el haz y deja la neblina detrás de la figura. También refuerza el foco superior izquierdo, suaviza la transición entre luz y sombra en la armadura y usa un mismo degradado para el suelo y la pared.
 
