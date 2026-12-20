@@ -39,3 +39,13 @@ Assert-Result 'idempotent' ($once -eq $twice)
 Assert-Result 'nightly marker kept' ($twice.Contains("solstice-nightly:0.2.9.39:$('a' * 40):"))
 $newer = Set-SolsticeDownloadSection -Body $once -Section $old
 Assert-Result 'section replaced' ($newer.Contains('v0.2.8/') -and !$newer.Contains('v0.2.8.2/') -and $newer.Contains('## English'))
+$manual = '### English' + [char]10 + 'Custom notes · Español · ' + [char]96 + 'config' + [char]96
+$marker = $body.Substring($body.IndexOf('<!-- solstice-nightly:'))
+$page = @('Header', $section, $manual, $marker) -join [char]10
+$updated = Set-SolsticeDownloadSection $page $old
+Assert-Result 'manual notes survive download changes' ((Get-SolsticeNightlyDescription $updated) -ceq $manual)
+foreach ($bad in @($body, ($page + 'extra text'), ($page + $section), $section)) {
+    $failed = $false
+    try { Get-SolsticeNightlyDescription $bad | Out-Null } catch { $failed = $true }
+    Assert-Result 'reject unsafe replacement' $failed
+}

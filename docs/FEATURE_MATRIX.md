@@ -1,5 +1,9 @@
 # Project Solstice — Matriz de funcionalidades
 
+## Publicación de Nightly
+
+El publicador conserva las notas de GitHub entre el cierre de solstice-downloads y el marcador solstice-nightly. Editá ambos idiomas dentro de ese espacio. NightlyNotes.md solo se usa para crear la publicación inicial. Si cambian las notas durante la subida o faltan los delimitadores, la publicación se detiene. Pruebas en tools/install/tests/Test-SolsticeReleasePage.ps1.
+
 ## Selección de personaje
 
 En `character:signin` se ocultan el logo, el estado y la ayuda inicial de Solstice sin cambiar la configuración guardada. Los avisos de campaña se conservan. La iluminación, los grabados, el fondo y los rombos decorativos usan el búfer SDR de 8 bits. En formatos no compatibles se usa una banda estática inclinada en la misma dirección.

@@ -76,4 +76,16 @@ function Set-SolsticeDownloadSection {
     return "$Section`n`n---`n`n$($text.TrimStart())"
 }
 
-Export-ModuleMember -Function Get-SolsticeAssetLabel, Get-SolsticeDownloadSection, Set-SolsticeDownloadSection
+function Get-SolsticeNightlyDescription {
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Body)
+    # Only the header, downloads and launcher marker belong to the publisher.
+    $parts = $Body -csplit [regex]::Escape($script:End)
+    if ($parts.Count -ne 2) { throw 'Missing or duplicate download boundary' }
+    $tail = $parts[1] -csplit '<!-- solstice-nightly:'
+    if ($tail.Count -ne 2 -or $tail[1] -cnotmatch '^[0-9.]+:[a-f0-9]{40}:[a-f0-9]{40} -->\s*$' -or
+        !$tail[0].Trim()) { throw 'Unexpected Nightly description or marker' }
+    return $tail[0].Trim()
+}
+
+Export-ModuleMember -Function Get-SolsticeNightlyDescription, Get-SolsticeAssetLabel, Get-SolsticeDownloadSection, Set-SolsticeDownloadSection
