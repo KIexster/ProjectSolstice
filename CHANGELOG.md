@@ -3,6 +3,8 @@
 ## Sin publicar
 
 - Nightly conserva las notas bilingües editadas en GitHub al publicar una nueva compilación.
+- Seleccionar clase comparte la iluminación direccional y las líneas del fondo de Elegir personaje, con más luz sobre la armadura. Los símbolos conservan su posición original y se atenúa el destello gris de la transición. Al pasar el cursor por los banderines de Titán y Cazador, el símbolo ampliado tiene más contraste.
+
 - El mod «Homecoming: escenas de Underwatch» 0.2.0 (`solstice.homecoming-escenas`) pasa al repositorio en `mods/`, idéntico byte a byte a la copia instalada, con el parche sobre SunriseMissions `f360baf` y su origen y licencia. No cambia su comportamiento. Sin probar todavía en el juego.
 - El haz añade un reflejo cálido a los cascos y capuchas oscuros en la selección de clase.
 - La creación de personajes usa la profundidad de la armadura para atenuar el haz y deja la neblina detrás de la figura. También refuerza el foco superior izquierdo, suaviza la transición entre luz y sombra en la armadura y usa un mismo degradado para el suelo y la pared.

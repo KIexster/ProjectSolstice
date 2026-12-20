@@ -6,6 +6,8 @@ El publicador conserva las notas de GitHub entre el cierre de solstice-downloads
 
 ## Selección de personaje
 
+Seleccionar clase usa el mismo cálculo de luz y grabados que el selector. La figura se compensa 110 píxeles en el lienzo de 1080p para el cálculo lateral sin mover la cámara. Cada símbolo se dibuja en su posición original detrás de la descripción. Durante el fundido gris, tres muestras de fondo permiten suspender el realce del nombre y la armadura. El fondo de creación reconstruye el grano sobre una base continua y conserva la luz del orbe por encima del suelo. Las poses y el equipo pueden variar.
+
 En `character:signin` se ocultan el logo, el estado y la ayuda inicial de Solstice sin cambiar la configuración guardada. Los avisos de campaña se conservan. La iluminación, los grabados, el fondo y los rombos decorativos usan el búfer SDR de 8 bits. En formatos no compatibles se usa una banda estática inclinada en la misma dirección.
 
 Con `invertSplashScreens` activo se cambia el RGB de las tres texturas originales de clase (697 × 400) antes de la carga gráfica. Se desplaza la máscara alfa 24 columnas a la derecha dentro del margen transparente de cada textura. El juego conserva la composición de personajes y partículas. La prueba local de las tres texturas verificó los 836 400 valores alfa, el relleno y el rechazo de tamaños incorrectos.

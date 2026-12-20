@@ -457,11 +457,11 @@ float3 creationAmbient(float2 pos, float2 q, bool specular)
     float side = lerp(1.95, 0.32, smoothstep(255, 590, p.x - 0.055 * (p.y - 360)));
     // Reflections of the white room on metal and visors are the strongest tell: they keep less of it.
     if (specular)
-        return side * (0.24 + 0.6 * warm);
+        return side * (0.42 + 0.9 * warm);
     // Use the animated shaft for diffuse light without projecting airborne dust.
     float unusedDust;
     float incident = shaft(p, unusedDust);
-    return side * (0.5 + 0.7 * warm + 0.84 * facing * incident * float3(1, 0.94, 0.84));
+    return side * (0.72 + 0.88 * warm + 0.84 * facing * incident * float3(1, 0.94, 0.84));
 }
 
 // Character creation's dark backdrop, from the scene as it was before the interface drew
@@ -628,19 +628,24 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
     }
     float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
     float masked = backdrop;
-    // Use one continuous neutral layer across the wall/floor join. Preserve
-    // coloured spill and the original antialiased coverage at the silhouette.
-    // Leave the upper wall and depthless energy effects intact above the join.
-    float floorBlend = smoothstep(440, 640, q.y + 540);
-    [branch] if (wallDark && cover < 1 && floorBlend > 0)
-    {
-        float tone = 0.036 + 0.012 * exp2(-dot(q, q) / 460000.0);
-        float low = min(wall.r, min(wall.g, wall.b));
-        float chroma = max(wall.r, max(wall.g, wall.b)) - low;
-        float3 room = tone + (wall - low) * smoothstep(0.05, 0.12, chroma);
-        base = lerp(base, lerp(room, s, cover), floorBlend);
-    }
     backdrop = 1 - cover;
+    // Replace both planes with a single dark canvas. Only the luminous
+    // effects from the room survive, including the white core of the orb.
+    [branch] if (wallDark && backdrop > 0)
+    {
+        float high = max(raw.r,max(raw.g,raw.b));
+        float low = min(raw.r,min(raw.g,raw.b));
+        float energy = max(smoothstep(0.018,0.075,high-low), smoothstep(0.075,0.23,high));
+        // The dark room still draws spotlights on its floor. Only keep
+        // depthless glow above the floor, fading before the native pools.
+        energy *= 1 - smoothstep(530,690,crownPos.y);
+        float vignette = saturate(1-dot(q/float2(1070,760),q/float2(1070,760)));
+        float grainLayer = grain(floor(crownPos)) + cloud(crownPos/2.4) - 1;
+        float charcoal = (3.6 + 2.8*vignette + 3.7*grainLayer
+                         + 4*(cloud(crownPos/30)-0.5))/255;
+        float3 canvas = charcoal;
+        base = lerp(lerp(canvas,raw,energy),s,cover);
+    }
     base = selectionBackdrop(q, base, true, backdrop);
     // Light the figure gives off over the wall (the Warlock's energy, effects that write no depth) would read as wall
     // and be dimmed away at the silhouette. The light wall is grey (chroma under 0.03), so the colour it carries is
@@ -679,40 +684,33 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     // The SDR frame already includes cast shadows. Compress highlights on
     // the fill side while keeping dark folds and the charcoal crests intact.
     float3 lit = d;
-    [branch] if (!creation && p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010)
+    // The creation camera centres the shoulders about 110 canvas pixels
+    // further left. Keep the shaft anchored to the room in both views.
+    float2 actor = p + (creation ? float2(110, 0) : float2(0, 0));
+    [branch] if (creation ? groundMask < 1 : (p.x > 310 && p.x < 815 && p.y > 0 && p.y < 1010))
     {
         float bounds = smoothstep(310,420,p.x) * (1-smoothstep(715,815,p.x))
                      * smoothstep(0,45,p.y) * (1-smoothstep(905,1010,p.y));
         // Preserve the hand effect without exposing the entire far shoulder.
-        float2 halo = (p - float2(710,258)) / float2(110,113);
+        float2 halo = (actor - float2(710,258)) / float2(110,113);
         float spark = 1-smoothstep(0.38,1.05,dot(halo,halo));
-        float surface = bounds * (1-spark) * smoothstep(43,96,high);
-        float side = smoothstep(478,640,p.x + 0.026*(p.y-250));
+        float surface = (creation ? 1-groundMask : bounds) * (1-spark) * smoothstep(43,96,high);
+        float side = smoothstep(478,640,actor.x + 0.026*(p.y-250));
         float key = exp2(-0.27*u*u) * (1-side) * (0.9+0.1*sin(5*angle));
         float shade = side * (0.44 + 0.16*saturate(high/255));
+        if (creation) shade *= 0.35; // The rig already attenuates the fill lights.
+        if (creation)
+        {
+            // Match the brighter selector exposure on the illuminated side.
+            float exposure = (1-groundMask) * (1-spark) * (1-side) * exp2(-0.25*u*u);
+            lit += exposure * (0.32*d + 0.53*d*(1-d)) * float3(0.90,0.95,1.0);
+        }
         lit += surface * (float3(1,0.91,0.77) * key * d * (1-d) - shade * d);
     }
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
-    // Keep the airborne light behind the antialiased figure. Nearby
-    // silhouettes upstream also attenuate the beam over the background.
-    if (creation)
-    {
-        float visibility = saturate(groundMask);
-        [branch] if (beam > 0 && visibility > 0)
-        {
-            float2 pos = q * emblemBox.z + emblemBox.xy;
-            float blocked = 0;
-            [unroll] for (int j = 1; j <= 8; ++j)
-            {
-                float2 at = pos - float2(0.36, 1) * (j * 12 * emblemBox.z);
-                blocked += (1 - backdropAt(at)) * (9 - j);
-            }
-            visibility *= 1 - 0.75 * blocked / 36;
-        }
-        veil *= visibility;
-    }
+    veil *= groundMask;
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
@@ -727,16 +725,15 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
     etching += stroke((diamond - 276) * 0.707) * 4;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 274) * 0.707) * 6;
     etching += stroke((abs(q.x) + abs(q.y - 278) - 366) * 0.707) * 4;
-    // The registration lines cross character creation's whole screen, at the figure's feet: left out there.
-    etching += creation ? 0 : stroke(abs(q.y) - 415) * 4;
+    etching += stroke(abs(q.y) - 415) * 4;
     etching += stroke(length(q - float2(0,54)) - 26) * 7;
     float2 meshUV = float2(q.x + q.y * 0.577, q.x - q.y * 0.577);
     float2 lines = abs(frac(meshUV / 27) - 0.5);
     float mesh = min(lines.x, lines.y);
     etching += stroke(mesh * 27) * 2 * smoothstep(490, 880, abs(q.x));
     light += etching * (0.6 + 0.85 * mottling);
-    float listFade = creation ? 1 : max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
-    float footerFade = creation ? 1 : max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
+    float listFade = max(smoothstep(171,202,abs(q.y - 26)),1-smoothstep(65,110,q.x));
+    float footerFade = max(1-smoothstep(426,460,q.y), 1-smoothstep(465,510,abs(q.x+55)));
     return saturate(lit + listFade * footerFade * ((1-lit) * veil + ground * light) / 255);
 }
 
@@ -755,6 +752,23 @@ bool exitPrompt()
     return exitRule(-850) + exitRule(-120) + exitRule(850) >= 2;
 }
 
+// Boost only the faint tint of the native hover watermark on neutral fabric.
+float3 classBannerHover(float2 q, float3 d)
+{
+    bool titan = abs(q.x - 140) < 98;
+    if ((!titan && abs(q.x - 400) >= 98) || abs(q.y + 196) >= 156)
+        return d;
+
+    float3 rgb = d * 255;
+    float tint = titan ? rgb.r - rgb.g : rgb.b - rgb.r;
+    float deviation = titan ? abs(rgb.g - rgb.b) : abs(rgb.r + rgb.b - 2 * rgb.g);
+    float weight = smoothstep(48, 64, rgb.g) * (1 - smoothstep(102, 118, rgb.g))
+                 * (1 - smoothstep(2, 5, deviation));
+    weight *= titan ? smoothstep(1, 5, tint) * (1 - smoothstep(7, 13, tint))
+                    : smoothstep(2, 9, tint) * (1 - smoothstep(12, 19, tint));
+    return d + weight * (titan ? float3(15, -3, -3) : float3(-3, 3, 9)) / 255;
+}
+
 float4 main(PS_INPUT input) : SV_Target
 {
     float3 d = frame.Load(int3(input.pos.xy, 0)).rgb;
@@ -770,6 +784,20 @@ float4 main(PS_INPUT input) : SV_Target
         // (frame = depth).
         if (emblemTint.w > 4.5)
             return float4(creationAmbient(input.pos.xy, q, emblemTint.w > 5.5), 1);
+        // The game's neutral transition veil crosses both menus. Measure it
+        // outside the cards, figure, shaft, footer and central exit dialog.
+        // Bypass name/armor enhancement before it turns grey into rectangles.
+        float3 edgeA = frame.Load(int3(emblemBox.xy + float2(775,-370)*emblemBox.z,0)).rgb;
+        float3 edgeB = frame.Load(int3(emblemBox.xy + float2(790,290)*emblemBox.z,0)).rgb;
+        float3 edgeC = frame.Load(int3(emblemBox.xy + float2(-40,-350)*emblemBox.z,0)).rgb;
+        float3 veil = min(edgeA,min(edgeB,edgeC));
+        float level = min(veil.r,min(veil.g,veil.b));
+        float spread = max(veil.r,max(veil.g,veil.b))-level;
+        [branch] if (level > 0.065 && level < 0.52 && spread < 0.055)
+        {
+            float fade = smoothstep(0.065,0.105,level);
+            return float4(max(d - fade * (level - 0.025), 0), 1);
+        }
         // Leave the entire dialog untouched and suppress all three badges,
         // including the bottom badge that extends below the dialog.
         [branch] if (abs(q.y) <= 122 || (q.x > 110 && abs(q.y - 26) <= 171))
@@ -778,7 +806,7 @@ float4 main(PS_INPUT input) : SV_Target
         }
         // Mode 4: character creation's backdrop was drawn before its interface; the frame is done.
         if (emblemTint.w > 3.5)
-            return float4(d, 1);
+            return float4(classBannerHover(q, d), 1);
         if (brightBackdrop())
         {
             // Without the figure mask (no light turn, or not creation's class choice), the shaft over the game's light
