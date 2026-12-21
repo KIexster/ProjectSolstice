@@ -10,7 +10,7 @@ namespace sunrise::state {
 namespace investment::store {
 
 // Only a successful query with no row means a veteran or a completed introduction.
-enum class IntroStage : int { unavailable = -1, none = 0, newLight = 1, tower = 2 };
+enum class IntroStage : int { unavailable = -1, none = 0, newLight = 1, tower = 2, homecoming = 3 };
 [[nodiscard]] bool begin_intro(std::uint64_t character, std::size_t slot) noexcept;
 [[nodiscard]] bool clear_intro(std::uint64_t character) noexcept;
 [[nodiscard]] IntroStage intro_stage(std::uint64_t character) noexcept;

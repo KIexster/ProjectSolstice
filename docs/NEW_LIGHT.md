@@ -1,18 +1,20 @@
-# Creador de personajes y Nueva Luz
+# Creador de personajes y Homecoming
 
 Adaptación del flujo de [Dawn PR 10](https://github.com/isinternets/Dawn/pull/10) a la base SQLite de Solstice.
 
 ## Recorrido
 
 Con una cuenta nueva, usar el creador del juego. En una cuenta existente, crear un personaje en una ranura
-libre. Al confirmar, Solstice guarda la apariencia, selecciona al personaje y prepara Nueva Luz.
-Cuando el cliente está en órbita, el Director solicita `mission_launchpad` automáticamente. Si se interrumpe
-la misión, queda pendiente para la siguiente sesión. Una vez que el servidor confirma la finalización,
-la siguiente entrada en órbita solicita `city_tower_social_d2`. El viaje termina al confirmar la llegada.
+libre. Al confirmar, Solstice guarda la apariencia y selecciona al personaje. En cuanto el Director
+está disponible en órbita y el SDK publicó su catálogo, solicita Homecoming (`mission_towerfall`, `0x62D85FB3`) sin cuenta
+regresiva ni encargo previo. Si se interrumpe, queda pendiente para la siguiente sesión.
+La confirmación de la misión cierra esta introducción. La campaña de Amanda mantiene su propio progreso.
+
+Los personajes que ya tenían pendiente Nueva Luz conservan el viaje a la Torre al terminarla.
 En la Torre se puede aceptar el encargo de Amanda Holliday para [la Guerra Roja](RED_WAR.md).
 
 Hace falta la carpeta de [SunriseMissions](https://github.com/stanuwu/SunriseMissions/tree/f360baf)
-en `bin\x64\Solstice\scripts` (antes `bin\x64\Sunrise\scripts`, que se sigue leyendo mientras no exista la nueva), incluido `mission_launchpad\mission_launchpad.lua` y las bibliotecas de
+en `bin\x64\Solstice\scripts` (antes `bin\x64\Sunrise\scripts`, que se sigue leyendo mientras no exista la nueva), incluido `mission_towerfall\mission_towerfall.lua` y las bibliotecas de
 `lib`. El guion de referencia todavía carece de algunas escenas, movimientos y entregas de objetos.
 Se conserva el equipo inicial de clase para evitar depender de las entregas pendientes.
 
@@ -33,7 +35,8 @@ Si el aviso indica guardado pendiente, esperar sin cerrar el juego. Se reintenta
 
 Los personajes existentes conservan sus identificadores, sus objetos y su cabecera de apariencia.
 La base añade los desbloqueos de plantilla y la tabla `solstice_intro`. Solo las creaciones nuevas
-reciben una fila en ella. La etapa 1 espera el final de Nueva Luz y la 2 espera la llegada a la Torre.
+reciben una fila en ella y una marca en `solstice_homecoming` que se elimina en cascada.
+Sin marca, la etapa 1 espera el final de Nueva Luz y la 2 espera la llegada a la Torre.
 Al eliminar un personaje se elimina también su fila dentro de la transacción del borrado.
 El personaje provisional de la pantalla inicial solo se usa para la presentación de una cuenta vacía.
 
@@ -41,7 +44,12 @@ El personaje provisional de la pantalla inicial solo se usa para la presentació
 
 `scripts/run-unit-tests.ps1` crea una base temporal de SQLite y prueba el gestor de personajes con un
 catálogo simulado. Cubre las tres clases, la cabecera de apariencia, el borrado, la reutilización de
-identificadores, una actualización desde la versión 3, la reversión de transacciones y el viaje a la Torre.
-El inicio del Director y las señales de misión se simulan. Falta comprobar en el cliente 86657 la primera
-pantalla, la transición desde el creador, las cinemáticas, los objetivos y la llegada a la Torre.
+identificadores, una actualización desde la versión 3, la reversión de transacciones, Homecoming y el viaje anterior a la Torre.
+La prueba simula el Director y una espera de tres minutos por el catálogo. Comprueba que el
+personaje conserva la introducción pendiente y que el lanzamiento se solicita al estar disponible.
+
+En el cliente 86657, una cuenta vacía con un Titán reprodujo `porpoise` al recibir una actualización
+incremental de la lista con versión 1 cuando ya esperaba la 2. La primera resincronización que incluye
+la lista ahora envía una copia completa. Se verificaron el paso a órbita, el lanzamiento automático
+y la entrada en `mission_towerfall`. Quedan por comprobar las cinemáticas completas, los objetivos y la llegada a la Torre.
 Revisar `ev=new_light` y `ev=mission_launch` si el lanzamiento se detiene.

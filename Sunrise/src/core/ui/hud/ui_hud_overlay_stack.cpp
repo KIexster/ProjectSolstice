@@ -337,7 +337,7 @@ bool draw(bool interfaceEnabled, bool selecting) noexcept {
             } else {
                 const char* reason = "No se pudo iniciar la actividad.";
                 switch (notice) {
-                case Notice::readFailed: reason = "No se pudo leer el progreso de Nueva Luz."; break;
+                case Notice::readFailed: reason = "No se pudo leer el progreso de la introducción."; break;
                 case Notice::missingScript: reason = "Falta el guion de la misión. Revisa Campañas en el launcher."; break;
                 case Notice::noActivity: reason = "La actividad de campaña no está disponible."; break;
                 case Notice::ambiguous: reason = "Hay más de un destino para esta actividad."; break;

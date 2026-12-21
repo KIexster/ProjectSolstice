@@ -555,7 +555,9 @@ bool begin_intro(std::uint64_t character, std::size_t slot) noexcept {
     Transaction transaction;
     Statement seed("INSERT OR IGNORE INTO unlocks SELECT ?,bank,slot,lane,value FROM solstice_starter_unlocks");
     Statement start("INSERT INTO solstice_intro VALUES (?,1)");
-    return transaction.ready() && seed.write(slot) && start.write(character) && transaction.commit();
+    Statement route("INSERT INTO solstice_homecoming VALUES (?)");
+    return transaction.ready() && seed.write(slot) && start.write(character)
+           && route.write(character) && transaction.commit();
 }
 
 bool clear_intro(std::uint64_t character) noexcept {
@@ -566,14 +568,16 @@ bool clear_intro(std::uint64_t character) noexcept {
 
 IntroStage intro_stage(std::uint64_t character) noexcept {
     const std::lock_guard lock(g_mutex);
-    Statement query("SELECT stage FROM solstice_intro WHERE character_soid=?");
+    Statement query("SELECT CASE WHEN h.character_soid IS NOT NULL THEN 3 ELSE i.stage END "
+                    "FROM solstice_intro i LEFT JOIN solstice_homecoming h USING(character_soid) "
+                    "WHERE i.character_soid=?");
     IntroStage stage{};
     if (!query.parameters(character)) {
         return IntroStage::unavailable;
     }
     const int result = query.step();
     if (result == SQLITE_ROW && query.column(0, stage)
-        && (stage == IntroStage::newLight || stage == IntroStage::tower)) {
+        && (stage == IntroStage::newLight || stage == IntroStage::tower || stage == IntroStage::homecoming)) {
         return stage;
     }
     return result == SQLITE_DONE ? IntroStage::none : IntroStage::unavailable;
@@ -581,6 +585,9 @@ IntroStage intro_stage(std::uint64_t character) noexcept {
 
 bool advance_intro(std::uint64_t character, IntroStage stage) noexcept {
     const std::lock_guard lock(g_mutex);
+    if (stage == IntroStage::homecoming) {
+        return intro_stage(character) == stage && clear_intro(character) && sqlite3_changes(g_database) == 1;
+    }
     if ((stage != IntroStage::newLight && stage != IntroStage::tower) || intro_stage(character) != stage) {
         return false;
     }

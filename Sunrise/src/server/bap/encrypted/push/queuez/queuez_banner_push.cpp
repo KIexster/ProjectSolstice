@@ -325,10 +325,24 @@ bool append_account_resync_roster_notification(Scratch& scratch,
     queuez::RosterAppearanceRefresh refresh{};
     snapshot::Prepared prepared{};
     if (characterIndex >= account.characterCount
-        || !queuez::stage_roster_appearance_refresh(before, selected, includeRoster, refresh)
-        || !snapshot::prepare_roster_appearance_refresh(
-            scratch, refresh, account.characters[characterIndex], characterIndex, prepared)
-        || !queuez_frame::append_prepared_frame(scratch, prepared, key, nonce, response, written)) {
+        || !queuez::stage_roster_appearance_refresh(before, selected, includeRoster, refresh)) {
+        return false;
+    }
+    // A fresh server subscription can coexist with a retained client roster during
+    // character creation. Establish membership before sending incremental records.
+    if (before.family3Version == queuez::kInitialFamilyVersion && includeRoster) {
+        const middleware::queuez::Subscription roster{queuez::kRosterFamilyType,
+                                                       before.family3RootSoid};
+        if (!snapshot::prepare_initial(scratch, roster, {}, prepared)
+            || prepared.family.objects.empty()) {
+            return false;
+        }
+        prepared.family.version = refresh.after.family3Version;
+    } else if (!snapshot::prepare_roster_appearance_refresh(
+                   scratch, refresh, account.characters[characterIndex], characterIndex, prepared)) {
+        return false;
+    }
+    if (!queuez_frame::append_prepared_frame(scratch, prepared, key, nonce, response, written)) {
         return false;
     }
     after = refresh.after;

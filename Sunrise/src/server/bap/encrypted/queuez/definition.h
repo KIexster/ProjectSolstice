@@ -103,6 +103,8 @@ struct SelectCharacter {
      * character, a resent account body wipes the settings block, so only the one field goes out.
      */
     bool patchAccount{};
+    // Opcode 501 introduces a new roster entry and its equipment together.
+    bool created{};
 };
 
 /** Validated opcode-403 after-image for a single resident character upsert. */

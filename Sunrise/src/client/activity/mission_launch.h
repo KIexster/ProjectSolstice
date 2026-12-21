@@ -29,6 +29,8 @@ struct Snapshot {
 [[nodiscard]] bool install() noexcept;
 /** Forgets the entry points, so a pending request fails instead of calling into a gone image. */
 void uninstall() noexcept;
+/** Whether the mission host has a published SDK catalog. */
+[[nodiscard]] bool catalog_ready() noexcept;
 /** Render thread: enqueue one immutable public activity ordinal. No native calls here. */
 [[nodiscard]] bool request(std::uint16_t index) noexcept;
 /** Enqueues a copied draft; the game-frame owner validates and publishes it before launch. */

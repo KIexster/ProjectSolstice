@@ -458,16 +458,35 @@ bool stage_service_outcome(Scratch& scratch,
     } else if (outcome.hasSelectCharacter) {
         // The reply is the Client's task completion and the move is a separate frame. A move that
         // cannot be built leaves the selection where it is, instead of holding back that reply.
-        if (selectCharacter == nullptr
-            || !push::append_select_character_notification(
-                scratch, *selectCharacter, key, nonce, response, written)) {
-            core::log::write(core::log::Channel::server,
-                             core::log::Level::warn,
-                             "ev=queuez stage=select result=fail");
+        if (selectCharacter == nullptr) {
             return true;
         }
-        middleware::secure_channel::advance_nonce(nonce);
-        after = selectCharacter->after;
+        if (selectCharacter->created) {
+            // Publish the starter items at the revision promised by 501. A selection-only
+            // move would expose references to items absent until the deferred refresh.
+            // Carry the pick's phase (also after 505), but advance the version only once.
+            auto roster = before;
+            roster.family3Phase = selectCharacter->after.family3Phase;
+            if (!push::append_account_resync_notification(
+                    scratch, roster, {}, key, nonce, response, written, after)) {
+                // The complete refresh is already armed. Keep its version available.
+                core::log::write(core::log::Channel::server, core::log::Level::warn,
+                                 "ev=queuez stage=create result=deferred");
+                publication.after = roster;
+                publication.hasState = valid(roster);
+                return true;
+            }
+        } else {
+            if (!push::append_select_character_notification(
+                    scratch, *selectCharacter, key, nonce, response, written)) {
+                core::log::write(core::log::Channel::server,
+                                 core::log::Level::warn,
+                                 "ev=queuez stage=select result=fail");
+                return true;
+            }
+            middleware::secure_channel::advance_nonce(nonce);
+            after = selectCharacter->after;
+        }
         // The banner pair follows the family-four move, so it is sent against the state that move
         // made. A pair that cannot be built leaves the emblem where it is.
         const SessionState& bannerBefore = after;

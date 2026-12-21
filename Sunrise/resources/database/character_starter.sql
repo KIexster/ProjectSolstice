@@ -203,3 +203,8 @@ CREATE TABLE IF NOT EXISTS solstice_intro (
     character_soid INTEGER PRIMARY KEY,
     stage INTEGER NOT NULL CHECK (stage IN (1, 2))
 ) STRICT;
+
+-- A separate marker preserves existing stage 1 (New Light) saves without rebuilding their table.
+CREATE TABLE IF NOT EXISTS solstice_homecoming (
+    character_soid INTEGER PRIMARY KEY REFERENCES solstice_intro(character_soid) ON DELETE CASCADE
+) STRICT;
