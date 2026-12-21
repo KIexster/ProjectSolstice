@@ -94,7 +94,7 @@ nada se marca **IV**. Lo que se apoya solo en código, README o notas de los aut
 | Strikes | IP — `strike_pact.lua`, `strike_bond.lua` | IP — `strike_pact`, `strike_bond` (huecos listados) | IP | Integrar | `DAWN_MISSION_GAPS.md` |
 | Raids | NI | EX — `raid_gluttony_0` | ? | Investigar | `scripts/raid_gluttony_0` |
 | Patrullas | IP — `*_freeroam.json` | IP — `*_freeroam` (EDZ, Luna, Mercurio, Nessus, Tangled Shore, Dreaming City…) | IP | Integrar | carpetas de scripts |
-| Personajes | IP — `state/account`, editor | IP — `state/account` (25) | IP | IP — creador nativo, apariencia y Nueva Luz automática. SQLite probado con catálogo simulado, prueba en juego pendiente | [Nueva Luz](NEW_LIGHT.md) |
+| Personajes | IP — `state/account`, editor | IP — `state/account` (25) | IP | IP — creador nativo, apariencia y Homecoming automático. Tres clases probadas en SQLite. Titán verificado en el cliente hasta la entrada en la misión | [Nueva Luz](NEW_LIGHT.md) |
 | Inventario | IP — Loadout Studio | IP — `state/investment` | IP — Loadout Studio sobre `investment::store` | Unificar (almacén Sunrise) | `PROJECT-RISING.md` Fase 3 |
 | Equipamiento | IP — `core/ui/modules/loadout` (27) | IP — `state/equipment`, `middleware/datagen/family4/loadout` | IP — probado: un arma de mod se da y aparece en el inventario | Unificar | `PROJECT-RISING.md` |
 | Subclases | IP — selección de subclase y sintonía en Loadout | IP | IP | Unificar | README Dawn |

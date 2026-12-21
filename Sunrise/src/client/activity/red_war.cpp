@@ -71,7 +71,7 @@ Attempt g_late{};
 
 // A confirmed step that is not on disk yet. Nothing launches until it is written, so a failed
 // save can neither drop the step nor send the player back into the mission they finished.
-enum class Save { none, newLight, tower, redWar };
+enum class Save { none, newLight, tower, homecoming, redWar };
 struct Unsaved {
     Save kind{};
     unsigned next{};
@@ -115,6 +115,8 @@ void clear_hint() noexcept {
 
 [[nodiscard]] bool write_unsaved() noexcept {
     switch (g_unsaved.kind) {
+    case Save::homecoming:
+        return store::advance_intro(g_quest.character, Stage::homecoming);
     case Save::newLight:
         return store::advance_intro(g_quest.character, Stage::newLight);
     case Save::tower:
@@ -164,7 +166,10 @@ void accept(const campaign::Completion& event, std::uint64_t now) noexcept {
         updated = late;
     }
     g_late = {};
-    if (g_quest.intro == Stage::newLight) {
+    if (g_quest.intro == Stage::homecoming) {
+        g_progress = {};
+        g_unsaved = {Save::homecoming};
+    } else if (g_quest.intro == Stage::newLight) {
         g_progress = {};
         g_unsaved = {Save::newLight};
     } else {
@@ -305,11 +310,20 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel, bool retry) noe
     // The first trip uses the same validated Director request as the campaign. No Hub or quest
     // acquisition is required. A failed request never consumes the saved introduction.
     if (quest.intro != Stage::none) {
-        const std::string_view package = quest.intro == Stage::newLight
-                                             ? "mission_launchpad" : "city_tower_social_d2";
+        const bool homecoming = quest.intro == Stage::homecoming;
+        // On a cold start the SDK can take longer than the Director launch timeout.
+        // Wait in orbit without occupying the Director or consuming the introduction.
+        if (homecoming && !launch::catalog_ready()) {
+            g_checked = false;
+            g_due = now + 1000;
+            return;
+        }
+        const std::string_view package = homecoming ? campaign::kRoute.front().package
+            : quest.intro == Stage::newLight ? "mission_launchpad" : "city_tower_social_d2";
         const state::build_data::activities::Definition* match = nullptr;
         for (const auto& row : state::build_data::activities::entries()) {
-            if (row.name() != package || state::build_data::activities::plays_movie(row)) {
+            if (row.name() != package || (homecoming && row.hash != campaign::kRoute.front().hash)
+                || state::build_data::activities::plays_movie(row)) {
                 continue;
             }
             if (match) {
@@ -326,7 +340,7 @@ void poll(bool orbit, bool busy, std::uint64_t now, bool cancel, bool retry) noe
                         "ev=new_light missing_activity=%s", package.data());
             return;
         }
-        if (quest.intro == Stage::newLight && !has_script(package)) {
+        if (quest.intro != Stage::tower && !has_script(package)) {
             g_notice.store(Notice::missingScript);
             log::write(log::Channel::client, log::Level::warn, "ev=new_light result=missing_script");
             return;

@@ -13,6 +13,7 @@
 #include "../../core/logging/log.h"
 #include "../../state/activity/forced/activity_forced_destination.h"
 #include "../../state/activity/runtime.h"
+#include "../../state/activity_sdk/runtime.h"
 #include "../../state/build_data/activities/activity_catalog.h"
 #include "../../state/build_data/runtime.h"
 #include "../patterns/image_scan.h"
@@ -433,6 +434,11 @@ Snapshot snapshot() noexcept {
     const auto result = g_state;
     ReleaseSRWLockShared(&g_lock);
     return result;
+}
+
+/** Whether the mission host has a published SDK catalog. */
+bool catalog_ready() noexcept {
+    return state::activity_sdk::snapshot() != nullptr;
 }
 
 /** Queues an orbit launch of one catalog row. @return False while a request is pending. */

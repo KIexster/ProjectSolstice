@@ -776,6 +776,7 @@ bool process(const ServiceRoute& route,
             if (selectCharacter != nullptr
                 && queuez::stage_select_character(
                     queuezState, webOutcome.selectedCharacterSoid, *selectCharacter)) {
+                selectCharacter->created = webOutcome.createdCharacterSoid != 0;
                 outcome.hasSelectCharacter = true;
                 // A patched account carries no flags, so perks the pick earned need the image.
                 if (webOutcome.selectionEarnedPerks && selectCharacter->patchAccount) {

@@ -73,6 +73,11 @@ void write(Channel, Level, std::string_view) noexcept {}
 void writef(Channel, Level, const char*, ...) noexcept {}
 }
 
+static bool catalogReady = true;
+bool launch::catalog_ready() noexcept {
+    return catalogReady;
+}
+
 bool launch::request(std::uint16_t index) noexcept {
     assert(requested == -1);
     requested = index;
@@ -157,7 +162,7 @@ static void test_migrations(const fs::path& database) {
                    == 0);
             assert(scalar("SELECT count(*) FROM starter_items") == 3);
             assert(scalar("SELECT count(*) FROM solstice_starter_unlocks") > 0);
-            assert(db::intro_stage(id) == (version == 6 ? Stage::none : Stage::newLight));
+            assert(db::intro_stage(id) == (version == 6 ? Stage::none : Stage::homecoming));
             const auto saved = db::account();
             assert(saved.characterCount == 1 && saved.characters[0].soid == id);
             assert(saved.characters[0].equipment.slots[0]);
@@ -177,6 +182,16 @@ static void test_intro(const fs::path& database) {
     assert(state::banner_account_snapshot().characterCount == 1);
     assert(db::account().characterCount == 0);
     std::array<std::uint64_t, 3> ids{};
+    // A failed intro insert must roll back the entire creation, including the starter kit.
+    assert(db::execute("CREATE TRIGGER block_intro BEFORE INSERT ON solstice_homecoming "
+                       "BEGIN SELECT RAISE(ABORT,'test failure'); END"));
+    std::uint64_t refused = 0;
+    assert(!state::create_character(0, 0, 0, {}, refused) && !refused);
+    assert(db::account().characterCount == 0);
+    assert(scalar("SELECT count(*) FROM characters") == 0);
+    assert(scalar("SELECT count(*) FROM solstice_intro") == 0);
+    assert(scalar("SELECT count(*) FROM unlocks WHERE character_slot>=0") == 0);
+    assert(db::execute("DROP TRIGGER block_intro"));
     const std::array<std::uint32_t, 3> hashes{3105935002U, 3635991036U, 3481861797U};
     for (std::uint8_t i = 0; i < 3; ++i) {
         state::AppearanceHeader face{};
@@ -186,8 +201,12 @@ static void test_intro(const fs::path& database) {
         assert(saved.characterCount == static_cast<std::size_t>(i) + 1);
         assert(saved.characters[i].selected && saved.characters[i].appearanceHeader == face);
         assert(saved.characters[i].equipment.slots[0]->definitionHash == hashes[i]);
-        assert(db::intro_stage(ids[i]) == Stage::newLight);
+        assert(db::intro_stage(ids[i]) == Stage::homecoming);
     }
+    assert(!state::create_character(0, 0, 0, {}, refused) && !refused);
+    assert(db::account().characterCount == 3 && db::account().characters[2].selected);
+    assert(scalar("SELECT count(*) FROM solstice_homecoming") == 3);
+    std::puts("PASS creation rollback and full roster refusal");
     db::shutdown();
     open_save(database);
     bool selectionMoved = false;
@@ -197,7 +216,7 @@ static void test_intro(const fs::path& database) {
     assert(survivor.soid == ids[2] && survivor.appearanceHeader[0] == 13);
     std::uint64_t reused{};
     assert(state::create_character(1, 0, 1, {}, reused));
-    assert(reused == ids[1] && db::intro_stage(reused) == Stage::newLight);
+    assert(reused == ids[1] && db::intro_stage(reused) == Stage::homecoming);
     for (const auto id : ids) {
         assert(state::delete_character(id, selectionMoved));
     }
@@ -221,6 +240,9 @@ static void test_intro(const fs::path& database) {
     assert(scalar("SELECT count(*) FROM unlocks WHERE character_slot=1") == 161);
     db::shutdown();
     open_save(database);
+    assert(db::intro_stage(8) == Stage::homecoming);
+    // Simulate a pending New Light character created by the previous release.
+    assert(db::execute("DELETE FROM solstice_homecoming WHERE character_soid=8"));
     assert(db::intro_stage(8) == Stage::newLight);
     assert(db::intro_stage(7) == Stage::none);
     auto& guardian = account.characters[0];
@@ -319,7 +341,46 @@ static void test_intro(const fs::path& database) {
     std::puts("PASS intro read failure, retry, ambiguous route, interrupted saves, Tower to Homecoming to Adieu");
     assert(db::begin_intro(9, 2) && db::clear_intro(9));
     assert(db::intro_stage(9) == Stage::none);
+    assert(db::begin_intro(9, 2));
+    guardian.soid = 9;
+    const auto display = rows[16];
+    rows[16] = rows[0];
+    rows[16].hash = 0;
+    rows[16].index = 16;
+    fs::rename("Solstice/scripts/mission_towerfall", "Solstice/scripts/paused");
+    orbit(-1);
+    assert(client::notice() == client::Notice::missingScript);
+    assert(db::intro_stage(9) == Stage::homecoming);
+    fs::rename("Solstice/scripts/paused", "Solstice/scripts/mission_towerfall");
+    catalogReady = false;
+    orbit(-1);
+    client::poll(true, false, 180000);
+    assert(requested == -1 && db::intro_stage(9) == Stage::homecoming);
+    catalogReady = true;
+    client::poll(true, false, 181000);
+    assert(requested == 0);
+    client::result(launch::Status::descriptorRejected, {});
+    assert(db::intro_stage(9) == Stage::homecoming);
+    automatic(0);
+    arrive(104);
+    campaign::completed.store({123, 103});
+    client::poll(false, false, 0);
+    assert(db::intro_stage(9) == Stage::homecoming);
+    orbit(-1); // Returning before completion must not immediately launch a second time.
+    assert(db::execute("CREATE TRIGGER block_finish BEFORE DELETE ON solstice_intro "
+                       "BEGIN SELECT RAISE(IGNORE); END"));
+    campaign::completed.store({123, 104});
+    client::poll(true, false, 6001); // The error notice is only visible in orbit.
+    assert(client::notice() == client::Notice::saveFailed);
+    assert(db::intro_stage(9) == Stage::homecoming);
+    assert(db::execute("DROP TRIGGER block_finish"));
+    client::poll(false, false, GetTickCount64() + 3000);
+    assert(db::intro_stage(9) == Stage::none);
+    assert(scalar("SELECT count(*) FROM solstice_homecoming") == 0);
+    orbit(-1);
+    rows[16] = display;
     guardian.soid = 7;
+    std::puts("PASS Homecoming: automatic launch, display row, retry, completion and cleanup");
     std::puts("PASS New Light: empty save, upgrade, appearance, rollback, resume, Tower and deletion");
 }
 

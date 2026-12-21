@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Los personajes nuevos inician Homecoming automáticamente desde órbita. Los anteriores conservan su introducción. El servidor sincroniza el equipo inicial y envía la lista completa al iniciar su resincronización para evitar el error `porpoise`. El lanzamiento espera en órbita mientras se prepara el catálogo del SDK.
+
 - Nightly conserva las notas bilingües editadas en GitHub al publicar una nueva compilación.
 - Seleccionar clase comparte la iluminación direccional y las líneas del fondo de Elegir personaje, con más luz sobre la armadura. Los símbolos conservan su posición original y se atenúa el destello gris de la transición. Al pasar el cursor por los banderines de Titán y Cazador, el símbolo ampliado tiene más contraste.
 
