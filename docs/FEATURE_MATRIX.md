@@ -1,5 +1,7 @@
 # Project Solstice — Matriz de funcionalidades
 
+[Archivo de Project Sunrise](reference/project-sunrise/) · 101 páginas de referencia y 55 capturas históricas. La compatibilidad con Solstice se indica en cada sección de esta matriz.
+
 ## Publicación de Nightly
 
 El publicador conserva las notas de GitHub entre el cierre de solstice-downloads y el marcador solstice-nightly. Editá ambos idiomas dentro de ese espacio. NightlyNotes.md solo se usa para crear la publicación inicial. Si cambian las notas durante la subida o faltan los delimitadores, la publicación se detiene. Pruebas en tools/install/tests/Test-SolsticeReleasePage.ps1.

@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Se añadió el [archivo completo de Project Sunrise](docs/reference/project-sunrise/) con búsqueda local y capturas históricas.
+
 - Los personajes nuevos inician Homecoming automáticamente desde órbita. Los anteriores conservan su introducción. El servidor sincroniza el equipo inicial y envía la lista completa al iniciar su resincronización para evitar el error `porpoise`. El lanzamiento espera en órbita mientras se prepara el catálogo del SDK.
 
 - Nightly conserva las notas bilingües editadas en GitHub al publicar una nueva compilación.
