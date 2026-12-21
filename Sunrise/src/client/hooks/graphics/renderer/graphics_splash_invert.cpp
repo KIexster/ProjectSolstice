@@ -150,7 +150,7 @@ constexpr UINT kSceneSlot = 3;
 /** The scene stencil, whose figure bit tells character creation's floor from the figure. */
 constexpr UINT kStencilSlot = 4;
 /** Shader-source buffer; the template below fits with room to spare. */
-constexpr std::size_t kShaderSourceCapacity = 32768;
+constexpr std::size_t kShaderSourceCapacity = 36864;
 /** Longest compiler message that is copied into the log. */
 constexpr int kCompilerMessageLimit = 200;
 
@@ -342,14 +342,14 @@ float shaft(float2 p, out float motes)
     float u = shaftAcross(p);
     float beam = 0;
     motes = 0;
-    [branch] if (p.x > 0 && p.x < 625 && p.y >= 0 && p.y < 760)
+    [branch] if (abs(u) < 2.2 && p.y < 760)
     {
         float2 drift = float2(sin(4*angle), cos(3*angle));
         float streaks = cloud(float2(u*5.2,1.3) + drift*0.65);
         float haze = cloud(p / float2(87,124) + drift);
         float core = exp2(-32 * (u+0.28)*(u+0.28));
         float spread = exp2(-1.38*u*u);
-        float edge = smoothstep(0,95,p.x) * (1-smoothstep(445,625,p.x));
+        float edge = smoothstep(-2.1,-1.1,u) * (1-smoothstep(1.0,2.2,u));
         beam = (spread * (0.53 + 0.35*streaks + 0.35*haze) + 0.29*core)
              * edge * (1-smoothstep(30,760,p.y)) * (1-0.40*saturate(p.y/600));
         float2 dust = float2(p.x - 0.19*p.y,p.y);
@@ -359,8 +359,7 @@ float shaft(float2 p, out float motes)
     return beam;
 }
 
-// Character creation shares the selection state but keeps the native light
-// backdrop. Sample three empty corners of the unmodified frame to tell them apart.
+// Detect the native bright room when the pre-interface backdrop pass is unavailable.
 bool brightBackdrop()
 {
     float3 a = frame.Load(int3(emblemBox.xy + float2(-900,-500) * emblemBox.z, 0)).rgb;
@@ -398,10 +397,15 @@ float depthAt(float2 pos)
     return sceneDepth.Load(int3(pos * float2(w,h) / float2(fw,fh), 0));
 }
 
-// The selection backdrop's own rule for its marble (the bootflow dim), applied to the frame.
-float3 dimWall(float3 c)
+// Both rooms use the same canvas coordinates, including the floor. No native wall
+// colour or camera offset enters the grain, vignette or etched pattern.
+float3 roomCanvas(float2 q)
 {
-    return 3.0/255 + 18.0/255 * pow(saturate(c / 0.878), 2.2);
+    float2 p = q + float2(960,540);
+    float2 uv = q / float2(1070,760);
+    float vignette = saturate(1-dot(uv,uv));
+    float grainLayer = grain(floor(p)) + cloud(p/2.4) - 1;
+    return (3.6 + 2.8*vignette + 3.7*grainLayer + 4*(cloud(p/30)-0.5))/255;
 }
 
 // 1 where a pixel shows the backdrop, 0 on the figure, as the game drew them: the far wall has no surface (depth
@@ -439,6 +443,34 @@ float shaftFacing(float2 pos)
     }
     return facing * (1 - 0.8 * shadow);
 }
+// Estimate a view-space normal from reversed depth. Drop samples across
+// folds and silhouette breaks instead of reflecting the far wall.
+float beamSlope(float2 pos, float2 axis, float z)
+{
+    float a = (depthAt(pos + axis) - z) / z;
+    float b = (z - depthAt(pos - axis)) / z;
+    float delta = abs(a) < abs(b) ? a : b;
+    return lerp(delta, 0.5*(a+b), 1-smoothstep(0.001,0.008,abs(a-b)));
+}
+
+float2 beamResponse(float2 pos, float2 p)
+{
+    float z = max(depthAt(pos), 1e-7);
+    float stepSize = max(1, 3*emblemBox.z);
+    float2 slope = float2(beamSlope(pos,float2(stepSize,0),z),
+                          beamSlope(pos,float2(0,stepSize),z));
+    float3 n = normalize(float3(-slope * (820*emblemBox.z/stepSize), 1));
+    float3 lightDir = normalize(float3(-0.36,-1,0.58));
+    float3 h = normalize(lightDir + float3(0,0,1));
+    float nh = saturate(dot(n,h));
+    float broad = saturate(dot(n,lightDir));
+    float unused;
+    float u = shaftAcross(p);
+    float incoming = shaft(p, unused) + 0.62*exp2(-0.55*u*u)*(1-smoothstep(120,920,p.y));
+    float visibility = saturate(shaftFacing(pos));
+    return incoming * visibility * float2(broad, pow(nh,36));
+}
+
 // Character creation's room is lit as a white room: its ambient light and reflections come from it, so the figure
 // looked evenly lit and pasted on the dark backdrop. On the figure the game's ambient light is scaled down to the
 // dark room's, and up again where the shaft falls on it, warm like the shaft; its own lights (the key light turned
@@ -455,13 +487,16 @@ float3 creationAmbient(float2 pos, float2 q, bool specular)
     // A continuous penumbra in scene coordinates. Counting silhouette samples on
     // each row made the shading jump whenever a gun or limb entered that row.
     float side = lerp(1.95, 0.32, smoothstep(255, 590, p.x - 0.055 * (p.y - 360)));
-    // Reflections of the white room on metal and visors are the strongest tell: they keep less of it.
+    // Keep the narrow reflection on the game's specular target. The wider
+    // response follows cloth folds on the diffuse target.
+    float2 response = beamResponse(pos,p);
+    float3 tint = float3(1,0.94,0.83);
     if (specular)
-        return side * (0.42 + 0.9 * warm);
+        return side * (0.42 + 0.9 * warm) + 4.2 * response.y * tint;
     // Use the animated shaft for diffuse light without projecting airborne dust.
     float unusedDust;
     float incident = shaft(p, unusedDust);
-    return side * (0.72 + 0.88 * warm + 0.84 * facing * incident * float3(1, 0.94, 0.84));
+    return side * (0.72 + 0.88 * warm + 0.72 * facing * incident * tint) + 0.65 * response.x * tint;
 }
 
 // Character creation's dark backdrop, from the scene as it was before the interface drew
@@ -614,7 +649,7 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
     // Dark metal has little room light to multiply. Reflect the broad shaft
     // after edge cleanup, using the same depth slope and lip shadow as ambient.
     float2 crownPos = q + float2(960,540);
-    float upper = 1 - smoothstep(104, 211, crownPos.y);
+    float upper = 1 - smoothstep(105, 255, crownPos.y);
     [branch] if (wallDark && cover > 0 && upper > 0)
     {
         float dustUnused;
@@ -623,15 +658,20 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
         float incident = upper * (0.74 * exp2(-0.52 * across * across) + 0.6 * direct);
         float facing = saturate(shaftFacing(pos));
         float3 headroom = saturate(1 - s);
-        s += headroom * headroom * float3(1,0.94,0.83)
-           * incident * (0.045 + 0.15 * facing + 0.34 * facing * facing);
+        float2 response = beamResponse(pos,crownPos);
+        float3 tint = float3(1,0.94,0.83);
+        float soft = incident * (0.012 + 0.19*facing + 0.25*facing*facing);
+        s += headroom * headroom * tint * (soft + 0.19*upper*response.x);
+        // A nearly black visor has little environment light to multiply.
+        // Roll off the glint smoothly as the available range shrinks.
+        s += saturate(1-s) * tint * (1-exp2(-1.7*upper*response.y));
     }
-    float3 base = cover * s + (1 - cover) * (wallDark ? raw : dimWall(wall));
+    float3 base = s;
     float masked = backdrop;
     backdrop = 1 - cover;
     // Replace both planes with a single dark canvas. Only the luminous
     // effects from the room survive, including the white core of the orb.
-    [branch] if (wallDark && backdrop > 0)
+    [branch] if (backdrop > 0)
     {
         float high = max(raw.r,max(raw.g,raw.b));
         float low = min(raw.r,min(raw.g,raw.b));
@@ -639,11 +679,8 @@ float3 creationOverlay(float2 pos, float2 q, float3 d, bool wallDark)
         // The dark room still draws spotlights on its floor. Only keep
         // depthless glow above the floor, fading before the native pools.
         energy *= 1 - smoothstep(530,690,crownPos.y);
-        float vignette = saturate(1-dot(q/float2(1070,760),q/float2(1070,760)));
-        float grainLayer = grain(floor(crownPos)) + cloud(crownPos/2.4) - 1;
-        float charcoal = (3.6 + 2.8*vignette + 3.7*grainLayer
-                         + 4*(cloud(crownPos/30)-0.5))/255;
-        float3 canvas = charcoal;
+        float3 canvas = roomCanvas(q);
+        if (!wallDark) energy = 0;
         base = lerp(lerp(canvas,raw,energy),s,cover);
     }
     base = selectionBackdrop(q, base, true, backdrop);
@@ -703,15 +740,28 @@ float3 selectionBackdrop(float2 q, float3 d, bool creation, float groundMask)
         {
             // Match the brighter selector exposure on the illuminated side.
             float exposure = (1-groundMask) * (1-spark) * (1-side) * exp2(-0.25*u*u);
-            lit += exposure * (0.32*d + 0.53*d*(1-d)) * float3(0.90,0.95,1.0);
+            // Spend only the remaining highlight range. Adding a fixed fraction
+            // of white clipped the Hunter hood and Titan plates before the key.
+            float3 lift = exposure * d * (0.32 + 0.53*(1-d)) * float3(0.90,0.95,1.0);
+            lit += lift * (1-d) / max(1-d + lift, 0.001);
         }
-        lit += surface * (float3(1,0.91,0.77) * key * d * (1-d) - shade * d);
+        lit += surface * (float3(1,0.91,0.77) * key * d * (1-lit) - shade * d);
     }
     float2 foot = (q - float2(-206,485)) / float2(720,480);
     float floorLight = saturate(1 - dot(foot,foot));
     float3 veil = float3(1,0.94,0.84) * (80 * beam + 38 * motes + 8 * floorLight * floorLight);
     veil *= groundMask;
     float ground = (1 - smoothstep(12, 45, high)) * (1 - smoothstep(2, 14, chroma)) * groundMask;
+    // Selection is already composited. Keep chromatic effects, crests, UI and
+    // dark cloth, replacing only neutral room pixels outside the silhouette.
+    if (!creation)
+    {
+        float body = smoothstep(235,370,p.x) * (1-smoothstep(675,770,p.x))
+                   * smoothstep(0,78,p.y) * (1-smoothstep(925,1020,p.y));
+        float room = (1-body) * (1-smoothstep(12,24,high)) * (1-smoothstep(2,6,chroma));
+        lit = lerp(lit, roomCanvas(q), room);
+        ground = lerp(ground, 1, room);
+    }
     float mottling = cloud(p / 54) * 0.65 + cloud(p / 15) * 0.35;
     float grainFine = grain(floor(p));
     float fleck = smoothstep(0.79, 0.99, cloud(p / 3.4)) * (0.3 + grainFine);

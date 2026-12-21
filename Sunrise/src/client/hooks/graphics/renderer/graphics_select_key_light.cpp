@@ -590,6 +590,9 @@ constexpr float kRigMatch = 0.05F;
 /** Under g_depthLock. */
 struct CreationRig {
     math::Pivot pivot{};
+    math::Pivot nextPivot{};
+    unsigned depthFrame{};
+    bool depthTurned{};
     std::array<float, 3> eye{};
     bool ready{};
     std::array<std::array<float, 3>, kRigLights> lights{};
@@ -634,12 +637,20 @@ bool turn_creation(float* data, UINT bytes) noexcept {
     AcquireSRWLockExclusive(&g_depthLock);
     bool turned = false;
     if (bytes == math::kDepthBytes) {
+        // Freeze the pivot before the first shadow map, including fill lights
+        // uploaded before the key. The lighting pass estimates next frame's pivot.
+        const unsigned frame = g_frame.load(std::memory_order_acquire) + 1U;
+        if (g_rig.depthFrame != frame) {
+            g_rig.depthFrame = frame;
+            g_rig.pivot = g_rig.nextPivot;
+            g_rig.depthTurned = g_rig.ready;
+        }
         if (math::is_key(data)) {
             std::memcpy(g_depth, data, sizeof(g_depth));
             g_haveDepth = true;
-            turned = g_rig.ready;
+            turned = g_rig.depthTurned;
         } else {
-            turned = g_rig.ready && math::is_spot(data) && rig_light(light_direction(data)) != kRigLights;
+            turned = g_rig.depthTurned && math::is_spot(data) && rig_light(light_direction(data)) != kRigLights;
         }
         if (turned) {
             math::turn_depth_about(data, yaw, g_rig.pivot);
@@ -651,14 +662,15 @@ bool turn_creation(float* data, UINT bytes) noexcept {
             math::Pivot pivot{};
             if (g_haveDepth && math::eye(g_depth, matrix, eye) && math::aim(g_depth, eye[2], pivot)) {
                 g_rig.eye = {eye[0], eye[1], eye[2]};
-                g_rig.pivot = pivot;
+                g_rig.nextPivot = pivot;
                 g_rig.ready = true;
-                turned = math::turn_lighting_about(data, yaw, eye, pivot);
+                turned = g_rig.depthTurned
+                         && math::turn_lighting_about(data, yaw, eye, g_rig.pivot);
                 for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
                     data[index] *= kCreationKeyGain;
                 }
             }
-        } else if (g_rig.ready && math::is_spot(matrix)) {
+        } else if (g_rig.depthTurned && math::is_spot(matrix)) {
             const std::array<float, 3> direction = light_direction(matrix);
             turned = math::turn_lighting_about(data, yaw, g_rig.eye.data(), g_rig.pivot);
             for (std::size_t index = kKeyColourFirst; turned && index <= kKeyColourLast; ++index) {
@@ -1425,6 +1437,7 @@ void attach(IDXGISwapChain* swapChain, float degrees) noexcept {
     g_sine.store(yaw.sine, std::memory_order_relaxed);
     AcquireSRWLockExclusive(&g_depthLock);
     g_haveDepth = false;
+    g_rig = {};
     ReleaseSRWLockExclusive(&g_depthLock);
     const bool installed = hooking::detour::install(specs, g_handles);
     core::log::writef(core::log::Channel::client, installed ? core::log::Level::info : core::log::Level::warn,
